@@ -153,7 +153,7 @@ def allocate(width, height):
     matte = Frame(x, y)
 
 
-def paint(im, look, height, parts, eyes, pose, bounds, features, lids):
+def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -190,12 +190,13 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids):
         FaceCount=len(eyes) // 8,
         Eyes=eyes,
         Lids=lids,
+        EyeStyle=eye_style,
         Pose=pose,
     )
     return out.read()
 
 
-def run(path, dest, preset, sample_ms=0, track_only=False):
+def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -207,6 +208,10 @@ def run(path, dest, preset, sample_ms=0, track_only=False):
     )
     cp = os.pathsep.join([str(root / "app/build/tmp/kotlin-classes/debug"), str(lib)])
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
+    if eye is not None:
+        args.append(eye.upper())
+        if strength is not None:
+            args.append(str(strength))
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise ValueError("Cannot open input")
@@ -253,6 +258,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False):
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape\n")
+        eye_style = get(">i")
         look = np.concatenate((arr(),arr()))
         while True:
             ok, im = cap.read()
@@ -295,7 +301,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False):
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids)
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style)
                 log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
@@ -319,7 +325,11 @@ if __name__ == "__main__":
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
+    ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
+    ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
     args = ap.parse_args()
+    if args.strength is not None and (args.eye is None or not 0 <= args.strength <= 100):
+        ap.error("--strength requires --eye and a value from 0 to 100")
     if args.sample_ms < 0:
         ap.error("--sample-ms must be nonnegative")
-    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only)
+    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only, args.eye, args.strength)

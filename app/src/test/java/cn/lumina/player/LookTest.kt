@@ -30,9 +30,9 @@ class LookTest {
             "嘴巴宽度" to -20,"丰上唇" to 20,"白牙" to 20,"西柚色" to 50,
             "日常腮红" to 40,"经典眼妆" to 45,"减龄立体" to 60)
         val values=Controls(frozen).effective.values()
-        val actual=Knob.entries.associate{frozen.finish.label(it) to (values[it.ordinal]*100).roundToInt()}
+        val actual=Knob.entries.associate{frozen.label(it) to (values[it.ordinal]*100).roundToInt()}
         assertEquals(recorded+mapOf("红润" to 0,"唇色" to 0,"清晰" to 0),actual)
-        assertEquals("豆沙粉",native.finish.label(Knob.ROSE))
+        assertEquals("豆沙粉",native.label(Knob.ROSE))
     }
 
     private val youth=Look.looks.getValue("幼态")
@@ -45,7 +45,7 @@ class LookTest {
             "嘴巴宽度" to -10,"丰上唇" to 10,"白牙" to 20,"西柚色" to 50,
             "韩漫眼妆" to 60,"减龄立体" to 40)
         val values=Controls(youth).effective.values()
-        val actual=Knob.entries.associate{youth.finish.label(it) to (values[it.ordinal]*100).roundToInt()}
+        val actual=Knob.entries.associate{youth.label(it) to (values[it.ordinal]*100).roundToInt()}
         assertEquals(expected+mapOf("腮红" to 0,"红润" to 0,"唇色" to 0,"清晰" to 0),actual)
     }
 
@@ -56,7 +56,7 @@ class LookTest {
         val restored=Look.restore(saved)
         assertEquals("自定" to edited,restored)
         val half=Controls(restored.second,amount=50).effective
-        assertEquals("韩漫眼妆",half.finish.label(Knob.SHADOW))
+        assertEquals("韩漫眼妆",half.label(Knob.SHADOW))
         assertArrayEquals(floatArrayOf(.165f,.20f,0f,2f),half.uniforms.copyOfRange(20,24),.00001f)
         assertEquals(-.05f,half.uniforms[Knob.WIDTH.ordinal-8],.00001f)
         assertFalse(youth.scaled(0).extended)
@@ -67,7 +67,7 @@ class LookTest {
     private fun checkRecording(name:String,expected:Map<String,Int>){
         val look=Look.looks.getValue(name)
         val values=Controls(look).effective.values()
-        val actual=Knob.entries.associate{look.finish.label(it) to (values[it.ordinal]*100).roundToInt()}
+        val actual=Knob.entries.associate{look.label(it) to (values[it.ordinal]*100).roundToInt()}
         assertEquals(27,expected.size)
         assertEquals(expected+mapOf("红润" to 0,"唇色" to 0,"清晰" to 0),actual)
     }
@@ -150,7 +150,7 @@ class LookTest {
         edited.values().forEachIndexed{i,v->prefs["v"+i]=v}
         val restored=Look.restore(prefs)
         assertEquals("自定" to edited,restored)
-        assertEquals("西柚色",restored.second.finish.label(Knob.ROSE))
+        assertEquals("西柚色",restored.second.label(Knob.ROSE))
         val legacy=mapOf("preset" to "自定","nativeCurve" to true,"v13" to -.29f)
         val original=Look.restore(legacy).second
         assertEquals(Finish.NATIVE,original.finish)

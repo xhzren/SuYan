@@ -11,7 +11,8 @@ uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
 uniform bool uExtended;
 uniform vec4 uAdjust[6], uFeatures[4];
-uniform int uFaceCount;
+uniform int uFaceCount, uEyeStyle;
+const int CLASSIC=1, ICE=2, MOCHA=3, MANHWA=4;
 uniform vec4 uEyes[4], uPose[8], uLids[4];
 
 float luma(vec3 c) { return dot(c, vec3(.299,.587,.114)); }
@@ -29,7 +30,7 @@ float soft(vec2 d) {
 
 // Work in source eye widths after the inverse warp. The corner heights set
 // the slope of each lid, while the two midpoints follow blinks independently.
-vec3 lidMakeup(vec2 d, vec4 lids, float outward, float width, bool mocha) {
+vec3 lidMakeup(vec2 d, vec4 lids, float outward, float width) {
     float opening=lids.y-lids.w;
     float fade=smoothstep(.045,.19,opening)*smoothstep(6.,18.,width);
     if(fade<=0. || abs(d.x)>.76 || abs(d.y)>.65)return vec3(0.);
@@ -43,7 +44,15 @@ vec3 lidMakeup(vec2 d, vec4 lids, float outward, float width, bool mocha) {
     float wing=max(0.,x-.5);
     float feather=max(.052,1.45/width);
     float liner=soft(vec2((x-.17)/.52,(top+.022+.48*wing)/feather));
-    if(mocha){
+    if(uEyeStyle==ICE){
+        // A translucent pink wash and a cool highlight just below the lashes.
+        float wash=soft(vec2((x-.08)/.64,(top+.115)/.18));
+        float pearl=soft(vec2((x+.09)/.39,(bottom-.068)/max(.06,feather)));
+        float inner=soft(vec2((x+.40)/.145,(bottom-.02)/.095));
+        return fade*(wash*vec3(.079,-.041,.004)-liner*vec3(.136,.167,.151)
+                    +pearl*vec3(.110,.114,.142)+inner*vec3(.127,.128,.143));
+    }
+    if(uEyeStyle==MOCHA){
         // Warm brown crease, deeper outer corner and a soft lower lash line.
         float crease=soft(vec2((x-.07)/.60,(top+.126)/.188));
         float outer=soft(vec2((x-.38)/.30,(top+.055)/.185));
@@ -80,7 +89,7 @@ void main(){
     float natural=min(1.,palette);
     bool coral=palette==3. || palette==4.;
     bool advanced=palette==5.;
-    bool followsLids=palette==2. || palette==4. || advanced;
+    bool followsLids=uEyeStyle==ICE || uEyeStyle==MOCHA || uEyeStyle==MANHWA;
     vec3 eyePaint=vec3(0.);
     for(int i=0;i<2;i++){
         if(i>=uFaceCount)break;
@@ -179,15 +188,13 @@ void main(){
                 if(followsLids){
                     if(makeup.x>0.){
                         vec2 mapped=((p-e.xy)*rot+local)/e.z;
-                        eyePaint+=front*lidMakeup(mapped,uLids[2*i+j],j==0?-1.:1.,e.z,advanced);
+                        eyePaint+=front*lidMakeup(mapped,uLids[2*i+j],j==0?-1.:1.,e.z);
                     }
-                }else{
+                }else if(uEyeStyle==CLASSIC){
                     float lidShade=soft((d+vec2(0.,.206))/vec2(.82,.27));
-                    if(natural>0.){
-                        // Warm lash line and a softer lower lid. Follow eye closure.
-                        float rim=soft(vec2(d.x/.64,(abs(d.y)-.16*e.w)/.17));
-                        lidShade+=rim*e.w*mix(1.10,.63,smoothstep(-.08,.08,d.y));
-                    }
+                    // Warm lash line and a softer lower lid. Follow eye closure.
+                    float rim=soft(vec2(d.x/.64,(abs(d.y)-.16*e.w)/.17));
+                    lidShade+=rim*e.w*mix(1.10,.63,smoothstep(-.08,.08,d.y));
                     shadow=max(shadow,lidShade);
                 }
             }
@@ -273,7 +280,7 @@ void main(){
         if(followsLids){
             col+=eyePaint*makeup.x*mid;
         }else{
-            vec3 shade=mix(vec3(.067,.123,.115),vec3(.091,.160,.153),natural);
+            vec3 shade=vec3(.091,.160,.153);
             col-=zone*shadow*(1.-eye)*makeup.x*mid*shade;
         }
         // Keep the source lip luminance variation. Exclude

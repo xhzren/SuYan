@@ -33,6 +33,11 @@ public class MeshStream {
     var input = new DataInputStream(new BufferedInputStream(System.in));
     var look= new Look();
     if(args.length>0)look=Look.Companion.getLooks().get(args[0]);
+    if(args.length>1) {
+      EyeStyle style=EyeStyle.valueOf(args[1]);
+      look=look.withEye(style,args.length>2?Integer.parseInt(args[2]):style.getInitial());
+    }
+    out.writeInt(look.getEye().getCode());
     write(Arrays.copyOf(look.values(),8));write(look.getUniforms());out.flush();
     FaceMesh mesh=new FaceMesh();
     FaceSearch search=new FaceSearch();

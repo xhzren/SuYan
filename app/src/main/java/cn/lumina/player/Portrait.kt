@@ -221,7 +221,7 @@ class FaceMesh {
                 features[feat+side*2+1]=if(a.size>=956)y(iris)*h else eyes[i+1]
                 eyes[i+2]=max(1f,d(loop[0],loop[8]))
                 eyes[i+3]=(d(loop[4],loop[12])/eyes[i+2]*4.5f).coerceIn(.15f,1f)
-                if(p.finish.followsLids){
+                if(p.eye.followsLids){
                     for(k in 0..3){
                         val point=loop[4*k]
                         val dx=x(point)*w-eyes[i]

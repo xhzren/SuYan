@@ -33,8 +33,8 @@ class MainActivity: Activity() {
     private var portraitMode=true
     private var settings=Controls(Look())
     private var preset=Look.defaultName
-    private var section="肤质"
-    private var setting:Knob?=null
+    private val page=BeautyPage()
+    private val eyeLevels by lazy { EyeLevels(prefs.all) }
     private var framing=VideoWindow()
     private lateinit var touch:FrameLayout
     private lateinit var restore:View
@@ -72,7 +72,7 @@ class MainActivity: Activity() {
         preset=name
         settings=Controls(look,prefs.getBoolean("on",true),
             amount=prefs.getInt("amount",100).coerceIn(0,100))
-        if(prefs.contains("preset") && prefs.getInt("lookVersion",0)<4)remember()
+        if(prefs.contains("preset") && prefs.getInt("lookVersion",0)<5)remember()
         val requested=state?.getString("current")?.let(Uri::parse)?:external(intent)
         if(requested!=null && valid(requested))open(requested,state?.getLong("time")?:0,state?.getBoolean("play")?:true)
         else home()
@@ -103,7 +103,9 @@ class MainActivity: Activity() {
         prefs.edit().apply {
             settings.look.values().forEachIndexed{i,v->putFloat("v"+i,v)}
             putString("finish",settings.look.finish.name);remove("nativeCurve")
-            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",4);putInt("amount",settings.amount)
+            putString("eyeStyle",settings.look.eye.name)
+            eyeLevels.save{key,value->putInt(key,value)}
+            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",5);putInt("amount",settings.amount)
         }.apply()
     }
     private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
@@ -181,7 +183,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.4.3  ·  个人自用版
+        val note="""映柔  0.5.0  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -487,7 +489,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val f=film
         touch.layoutParams=FrameLayout.LayoutParams(F,F)
         if(f!=null) {
-            val bottom=if(editor&&!side)dp(330) else 0
+            val bottom=if(editor&&!side)dp(BeautyPanel.HEIGHT+64) else 0
             f.layoutParams=FrameLayout.LayoutParams(F,F).apply{
                 rightMargin=right
                 bottomMargin=bottom
@@ -539,124 +541,8 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     }
     private fun rightToDp(n:Int)=(n/resources.displayMetrics.density).roundToInt()
     private fun decimal(f:Float)=f.toString().removeSuffix(".0")
-    private fun makePanel():LinearLayout {
-        val panel=row(true)
-        val title=row()
-        title.put(label("美颜",17,paper,true));title.gap(6)
-        title.put(symbol("reset","恢复高级设置",dim,17).tap{
-            preset=Look.defaultName;section="肤质";setting=null;adjust(settings.copy(look=Look(),on=true,amount=100));remember();controls()
-        },39,40)
-        title.gap()
-        title.put(label("按住画面看原片",11,dim))
-        title.gap(6)
-        title.put(label("完成",14,accent,true).tap{editor=false;controls()},46,42)
-        panel.put(title,F,44)
-        val presets=row()
-        val tags=mutableMapOf<String,TextView>()
-        val tabs=row()
-        val tabViews=mutableMapOf<String,TextView>()
-        val grid=row(true)
-        val items=mutableMapOf<Knob?,TextView>()
-        val rail=row()
-        fun knobLabel(text:String)=label(text,13).apply{
-            setHorizontallyScrolling(false)
-            setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP)
-        }
-        val param=rail.put(knobLabel(""),76,40)
-        val slider=rail.put(SeekBar(this).apply{
-            thumbTintList=ColorStateList.valueOf(accent);progressTintList=ColorStateList.valueOf(accent)
-        },0,46,1f)
-        val number=rail.put(label("",14,accent,true),34,40)
-        fun refresh(){
-            tags.forEach{(s,v)->
-                v.setTextColor(if(preset==s)ink else paper)
-                v.background=shape(if(preset==s)accent else tile,12)
-                v.isSelected=preset==s
-            }
-            tabViews.forEach{(s,v)->
-                v.setTextColor(if(s==section)accent else dim)
-                v.isSelected=s==section
-            }
-            items.forEach{(k,v)->
-                v.setTextColor(if(k==setting)accent else paper)
-                v.background=shape(if(k==setting)plum else 0,10)
-                v.isSelected=k==setting
-            }
-            val k=setting
-            param.text=settings.look.finish.label(k)
-            slider.contentDescription=param.text
-            val value=if(k==null)settings.amount else (settings.look.values()[k.ordinal]*100).roundToInt()
-            slider.max=(k?.max?:100)-(k?.min?:0)
-            slider.progress=value-(k?.min?:0)
-            number.text=value.toString()
-        }
-        fun select(group:String,item:Knob?){
-            section=group;setting=item
-            grid.removeAllViews();items.clear()
-            val keys=mutableListOf<Knob?>()
-            if(group=="肤质")keys.add(null)
-            keys.addAll(Knob.sections.getValue(group))
-            repeat(2){rowIndex->
-                val line=row()
-                repeat(4){column->
-                    val index=rowIndex*4+column
-                    if(index<keys.size){
-                        val key=keys[index]
-                        val button=knobLabel(settings.look.finish.label(key))
-                        line.put(button,0,38,1f);items[key]=button
-                        button.setOnClickListener{setting=key;refresh()}
-                    }else line.gap()
-                }
-                grid.put(line,F,40)
-            }
-            refresh()
-        }
-        Look.looks.forEach{(s,look)->
-            if(tags.isNotEmpty())presets.gap(4)
-            val item=label(s,13,paper,true).apply{minimumWidth=dp(46)}
-            tags[s]=item
-            presets.put(item,W,39,1f)
-            item.setOnClickListener{
-                preset=s;adjust(settings.copy(look=look,on=true,amount=100))
-                remember();select("肤质",null)
-            }
-        }
-        Knob.sections.forEach{(s,keys)->
-            val tab=label(s,14,dim,true)
-            tabs.put(tab,0,40,1f);tabViews[s]=tab
-            tab.setOnClickListener{select(s,if(s=="肤质")null else keys.first())}
-        }
-        // Keep all seven labels readable in a narrow landscape side panel.
-        val strip=HorizontalScrollView(this).apply{
-            isFillViewport=true
-            addView(presets)
-        }
-        panel.put(strip,F,44)
-        tags[preset]?.let{selected->
-            strip.post{strip.scrollTo(selected.left-(strip.width-selected.width)/2,0)}
-        }
-        panel.put(tabs,F,42)
-        panel.put(grid,F,W)
-        panel.put(rail,F,48)
-        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-            override fun onProgressChanged(bar:SeekBar,value:Int,user:Boolean){
-                if(!user)return
-                val k=setting
-                val n=value+(k?.min?:0)
-                if(k==null)adjust(settings.copy(amount=n,on=true))
-                else {
-                    if(preset!="自定"){
-                        tags[preset]?.apply{setTextColor(paper);background=shape(tile,12);isSelected=false}
-                        preset="自定"
-                    }
-                    adjust(settings.copy(look=settings.look.edit(k.ordinal,n/100f),on=true))
-                }
-                number.text=n.toString()
-            }
-            override fun onStartTrackingTouch(bar:SeekBar){}
-            override fun onStopTrackingTouch(bar:SeekBar){remember()}
-        })
-        select(section,setting)
-        return panel
-    }
+    private fun makePanel()=BeautyPanel(this,page,eyeLevels,
+        current={settings},preset={preset},
+        change={name,next->preset=name;adjust(next)},
+        save=::remember,done={editor=false;controls()})
 }

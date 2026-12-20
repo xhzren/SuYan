@@ -11,18 +11,18 @@ features = np.float32([80, 54, 176, 54, 30, 0, 5, 0])
 bounds = np.float32([0, 0, 1, 1])
 
 
-def render(strength=.60, width=40, opening=.28, front=1, palette=2, index=28):
+def render(strength=.60, width=40, opening=.28, front=1, palette=2, index=28, eye=4):
     look = np.zeros(32, np.float32)
     look[index], look[31] = strength, palette
     pose = np.float32([128, 54, 1, 0, 210, 112, 0, 0, 128, 86, 128, 111, 0, 1, front, 50])
     eyes = np.float32([80, 54, width, 1, 176, 54, width, 1])
     lids = np.float32([0, opening/2, 0, -opening/2] * 2)
-    return replay.paint(source, look, 160, parts, eyes, pose, bounds, features, lids)
+    return replay.paint(source, look, 160, parts, eyes, pose, bounds, features, lids, eye)
 
 
 full = render()
 assert np.array_equal(full, full[:, ::-1]), "outer tips should mirror each other"
-assert not np.array_equal(full, render(palette=1)), "must differ from classic shadow"
+assert not np.array_equal(full, render(eye=1)), "must differ from classic shadow"
 for neutral in (render(0), render(opening=0), render(width=6), render(front=0)):
     assert np.array_equal(neutral, source)
 dark = source.astype(float) - full
@@ -36,12 +36,18 @@ print("Youth eye makeup checks passed")
 # Classic reuses the manhwa eye paint. Advanced uses a brown crease with
 # the same aperture and angular limits but a different colour/shape.
 assert np.array_equal(full, render(palette=4))
-brown = render(palette=5)
+brown = render(eye=3)
 assert not np.array_equal(full, brown)
 assert np.array_equal(brown, brown[:, ::-1])
 assert np.all(brown[42:54, 60:100, 0] <= brown[42:54, 60:100, 2])
 for case in (dict(opening=0), dict(front=0), dict(width=6), dict(strength=0)):
-    assert np.array_equal(render(palette=5, **case), source)
+    assert np.array_equal(render(eye=3, **case), source)
+
+ice = render(eye=2)
+assert np.max(ice[60:68, 60:100, 0]) > 155, "missing ice highlight"
+assert np.array_equal(ice, ice[:, ::-1])
+for case in (dict(opening=0), dict(front=0), dict(width=6)):
+    assert np.array_equal(render(eye=2, **case), source)
 
 # A constant colour and mask let us compare pigments and contour placement
 # independently of the input portrait. The texture readback is BGR.
@@ -64,3 +70,12 @@ natural = paint_only(3, 29)
 assert np.array_equal(natural, paint_only(4, 29))
 assert paint_only(5, 29)[117, 194, 1] < natural[117, 194, 1] < source[117, 194, 1]
 print("Innocent, classic and advanced palette checks passed")
+
+# Classic shadow needs the skin mask. Compare all styles with the same
+# palette, eye position, strength and non-empty skin mask.
+images = [render(eye=kind) for kind in range(5)]
+assert np.array_equal(images[0], source)
+for kind in (1, 2, 3, 4):
+    assert np.array_equal(render(eye=kind, strength=0), source)
+    assert all(not np.array_equal(images[kind], other) for other in images[:kind])
+print("Independent eye styles passed")
