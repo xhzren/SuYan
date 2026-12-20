@@ -1,6 +1,5 @@
 package cn.lumina.player
 
-import java.nio.ByteBuffer
 import kotlin.math.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -8,7 +7,7 @@ import org.junit.Test
 class LivePolicyTest {
     private val screen=Box(0,0,1440,3200)
     private val safe=Box(0,92,1440,3048)
-    @Test fun onlyExplicitAppModesUseTheLayer(){
+    @Test fun stableModesAreSingleAppOnly(){
         assertEquals(setOf(Sharing.IN_PLACE,Sharing.ROOT_PRIORITY),Sharing.entries.filter{it.inPlace}.toSet())
         assertTrue(Sharing.entries.filter{it.inPlace}.all{it.appOnly && !it.framed})
     }
@@ -41,12 +40,20 @@ class LivePolicyTest {
         assertNull(taskBounds(screen,safe,3200,1440))
         assertEquals(Box(100,0,3010,1440),taskBounds(Box(0,0,3200,1440),Box(100,0,3010,1440),3010,1440))
     }
-    @Test fun touchOpacityRespectsSystem(){
-        for(limit in listOf(0f,.01f,.45f,.8f,1f)){
-            assertTrue(layerOpacity(limit) in 0f..limit)
-            assertTrue(layerOpacity(limit)<=.78f)
+    @Test fun fullApplicationPixelsAreNeverCroppedOrScaled(){
+        for((w,h) in listOf(1440 to 3200, 3200 to 1440, 2160 to 3840, 3901 to 4601, 721 to 1601)){
+            val src=CaptureInput(w,h,fullApp=true)
+            assertEquals(w,src.bufferW)
+            assertEquals(h,src.bufferH)
+            assertEquals(w,src.videoW)
+            assertEquals(h,src.videoH)
+            assertEquals(listOf(0f,0f,1f,1f),listOf(src.u,src.v,src.du,src.dv))
+            val dst=VideoWindow().fit(w,h,src.videoW,src.videoH)
+            assertEquals(Crop(0,0,w,h,0f,0f,1f,1f,.5f),dst)
         }
-        assertEquals(0f,layerOpacity(Float.NaN),0f)
+        assertThrows(IllegalArgumentException::class.java){
+            CaptureInput(800,1200,Box(0,0,700,1000),fullApp=true)
+        }
     }
     @Test fun rateUsesElapsedTimeAndExpires(){
         val rate=SampleRate()
@@ -59,69 +66,63 @@ class LivePolicyTest {
         rate.reset()
         assertNull(rate.fps(3300))
     }
-    @Test fun paceDoesNotOscillateOnIsolatedSlowFrames(){
-        val p=LivePace()
-        repeat(40){p.measured(20);p.measured(9)}
-        assertEquals(16,p.interval)
-        repeat(5){p.measured(27)}
-        assertEquals(33,p.interval)
-        repeat(89){p.measured(9)}
-        assertEquals(33,p.interval)
-        p.measured(12)
-        assertEquals(16,p.interval)
-    }
-    private fun frame(value:Int,background:Int=0):Guide {
-        val buffer=ByteBuffer.allocate(120*120*4)
-        for(y in 0 until 120)for(x in 0 until 120)
-            buffer.put((y*120+x)*4+1,(if(x in 30..89 && y in 30..89)value else background).toByte())
-        return Guide.from(buffer,120,120)
-    }
-    private val face=Box(10,10,20,20)
-    @Test fun staticHeadshotsAndMovingUiDoNotTrigger(){
-        val motion=LiveMotion()
-        repeat(20){assertFalse(motion.moving(frame(100+it%3,10*it),face,40L*it))}
-        assertFalse(motion.moving(frame(120),face,820))
-        assertFalse(motion.moving(frame(130),face,1720))
-    }
-    @Test fun playsThroughShortHoldsAndClearsOnCut(){
-        val motion=LiveMotion()
-        assertFalse(motion.moving(frame(80),face,0))
-        assertFalse(motion.moving(frame(90),face,40))
-        val image=frame(100)
-        assertTrue(motion.moving(image,face,80))
-        assertTrue(motion.moving(image,face,270))
-        assertTrue(motion.moving(frame(100),face,450))
-        assertFalse(motion.moving(frame(244),face,500))
-        assertFalse(motion.moving(frame(237),face,540))
-        assertTrue(motion.moving(frame(230),face,580))
-        motion.reset()
-        assertFalse(motion.moving(frame(220),face,620))
-    }
-    @Test fun stalePortraitExpires(){
-        val motion=LiveMotion()
-        repeat(3){motion.moving(frame(100+it*6),face,it*45L)}
-        assertTrue(motion.moving(frame(112),face,400))
-        assertFalse(motion.moving(frame(112),face,950))
-    }
-    @Test fun rotatedFaceScissorMatchesShaderDomain(){
-        val pose=FloatArray(32)
-        assertNull(faceBounds(pose,0,1440,3200))
-        for(k in 0..35){
-            val r=Math.PI*k/18
-            val u=cos(r).toFloat();val v=sin(r).toFloat()
-            floatArrayOf(720f,1700f,u,v,500f,345f).copyInto(pose)
-            val b=faceBounds(pose,1,1440,3200)!!
-            assertTrue(b.inside(screen))
-            for(x in listOf(-.83,.83))for(y in listOf(-.82,1.62)){
-                val px=720+x*500*u-y*345*v
-                val py=1700+x*500*v+y*345*u
-                assertTrue(px>=b.x && px<b.right && py>=b.y && py<b.bottom)
+    @Test fun sharedPlaybackStaysOneFrameBehindRegardlessOfInference(){
+        val q=FrameTimeline()
+        val player=FrameTimeline()
+        var latest:Sample?=null
+        var previous:Sample?=null
+        assertEquals(33L,FrameTimeline.SAMPLE_MS)
+        for(ms in listOf(0L,33L,68L,139L,174L,242L)){
+            val stamp=(1000+ms)*1_000_000L
+            assertTrue(q.append(stamp,ms,true))
+            player.append(stamp,ms,true)
+            if(ms!=68L && ms!=174L){
+                previous=latest
+                latest=Sample(1,ms,emptyList())
             }
+            val data=Results(latest!!,previous).forFrame(1,q.target)
+            assertTrue(data==null || data.time<=q.target)
+            assertEquals(player.target,q.target)
+            assertEquals(player.usePrevious,q.usePrevious)
+            assertFalse(q.captureIdle(ms+20))
+            assertFalse(q.append(stamp,ms+21,true))
+            assertEquals(player.target,q.target)
         }
-        floatArrayOf(1400f,3200f,1f,0f,250f,200f).copyInto(pose,16)
-        val both=faceBounds(pose,2,1440,3200)!!
-        assertEquals(1440,both.right)
-        assertEquals(3200,both.bottom)
-        assertTrue(both.x<720)
+    }
+
+    @Test fun idleDrainsLastImageOnceAndResumeKeepsOrder(){
+        val q=FrameTimeline()
+        assertFalse(q.captureIdle(4000))
+        q.append(1000000,0,true)
+        q.append(34000000,33,true)
+        assertTrue(q.usePrevious)
+        assertFalse(q.captureIdle(33+FrameTimeline.IDLE_MS-1))
+        assertTrue(q.captureIdle(33+FrameTimeline.IDLE_MS))
+        q.drain()
+        assertFalse(q.usePrevious)
+        assertEquals(33L,q.target)
+        q.append(1200000000,1180,true)
+        assertFalse(q.captureIdle(1190))
+        assertEquals(33L,q.target)
+        q.append(1233000000,1213,true)
+        assertTrue(q.target>33)
+        q.reset()
+        assertFalse(q.captureIdle(4000))
+        assertEquals(-1L,q.target)
+        assertFalse(q.usePrevious)
+    }
+
+    @Test fun sameFrameIsSelectedOnBothSidesOfAnEmptyResult(){
+        val q=FrameTimeline()
+        val seen=Sample(5,0,listOf(FloatArray(956)))
+        val empty=Sample(5,33,emptyList())
+        q.append(1000000,0,true)
+        q.append(34000000,33,true)
+        assertSame(seen,Results(empty,seen).forFrame(5,q.target))
+        q.append(67000000,66,true)
+        assertTrue(q.usePrevious)
+        assertEquals(33L,q.target)
+        assertSame(empty,Results(seen.copy(time=66),empty).forFrame(5,q.target))
+        assertNull(Results(empty,seen).forFrame(6,q.target))
     }
 }

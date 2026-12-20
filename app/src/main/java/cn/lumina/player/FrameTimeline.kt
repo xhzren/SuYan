@@ -29,6 +29,15 @@ internal class FrameTimeline {
         return true
     }
     fun drain(){delayed=false}
+
+    // A projection has no playback-state callback. A repaint or an inference
+    // completion must not drain the one-frame queue while samples are flowing.
+    fun captureIdle(elapsed:Long):Boolean = latest>=0 && elapsed-wall>=IDLE_MS
+
+    companion object {
+        const val SAMPLE_MS=33L
+        const val IDLE_MS=160L
+    }
 }
 
 internal class Results(val newest:Sample,val older:Sample?) {

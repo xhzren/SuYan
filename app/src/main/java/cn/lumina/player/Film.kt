@@ -27,7 +27,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile private var epoch=0
     private val pending=AtomicBoolean()
     private val transform=FloatArray(16)
-    private val face=FaceMesh(live=inPlace)
+    private val face=FaceMesh(requireFace=inPlace)
     private lateinit var finder:Portrait
     private var oes=0
     @Volatile private var st:SurfaceTexture?=null
@@ -37,18 +37,15 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     internal val layerEpoch get()=epoch
     @Volatile internal var layerSuspended=true
     internal val sampleRate=SampleRate()
-    private val pace=LivePace()
-    private val motionGate=LiveMotion()
     private var notifiedEpoch=-1
-    private var lastInput=-1L
     private var askedPriority=false
-    private val expire=Runnable{if(!closed)requestRender()}
+    private val drainCapture=Runnable{if(!closed && !layerSuspended)requestRender()}
     private var nextCaptureFrame=0L
     private var scheduled=false
     private val drawCapture=Runnable{
         scheduled=false
         if(!closed && !broken){
-            nextCaptureFrame=SystemClock.uptimeMillis()+(if(inPlace)pace.interval else 33)
+            nextCaptureFrame=SystemClock.uptimeMillis()+FrameTimeline.SAMPLE_MS
             pending.set(true)
             requestRender()
         }
@@ -58,9 +55,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     // GL crop must describe the same projection before the producer starts.
     internal fun prepareCapture(input:CaptureInput,surface:Surface):Surface{
         legacy?.close()
-        removeCallbacks(drawCapture)
-        scheduled=false
-        pending.set(false)
+        cancelCaptureCallbacks()
         st?.setDefaultBufferSize(input.bufferW,input.bufferH)
         capture=input
         legacy=if(Build.VERSION.SDK_INT<=28)LegacyCapture(input,{
@@ -69,7 +64,29 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         flush()
         return legacy?.surface ?: surface
     }
-    private var surface:Surface?=null
+    private fun cancelCaptureCallbacks(){
+        removeCallbacks(drawCapture)
+        removeCallbacks(drainCapture)
+        scheduled=false;pending.set(false);nextCaptureFrame=0
+    }
+
+    // After detaching a VirtualDisplay, even an already posted frame callback
+    // can belong to the old size or task. Give every rebind a fresh queue.
+    internal fun renewCapture(){
+        cancelCaptureCallbacks()
+        flush()
+        queueEvent {
+            if(closed || broken)return@queueEvent
+            try{
+                st?.setOnFrameAvailableListener(null)
+                surface?.release();st?.release()
+                glDeleteTextures(1,intArrayOf(oes),0)
+                createInput()
+            }catch(e:Throwable){fail(e)}
+        }
+    }
+
+    @Volatile private var surface:Surface?=null
     private var screenW=1
     private var screenH=1
     private var w=0;private var h=0
@@ -130,16 +147,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
 
     private fun info(msg:String){post{if(!closed)notice(msg)}}
     init{
-        if(inPlace){
-            setZOrderOnTop(true)
-            holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
-        }
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8,8,8,8,0,0)
         preserveEGLContextOnPause=true
         setRenderer(this)
         renderMode=RENDERMODE_WHEN_DIRTY
-        finder=Portrait(context,::info){if(!closed && !inPlace && (!running || waiting || lastAnalyze<0))requestRender()}
+        finder=Portrait(context,::info){if(!closed && (!running || waiting || lastAnalyze<0))requestRender()}
     }
     fun configure(c:Controls){
         if(c.motion && !strength.motion && !preparingMotion && model==null){
@@ -163,8 +176,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     fun flush(){epoch++;count=0;requestRender()}
     fun dispose(){
         closed=true
-        removeCallbacks(expire)
-        removeCallbacks(drawCapture)
+        cancelCaptureCallbacks()
         legacy?.close()
         finder.close()
         queueEvent {
@@ -194,36 +206,39 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             shrink=pass("DOWN_FRAG");box=pass("BOX_FRAG");coeff=pass("AB_FRAG");pores=pass("NEIGHBOURS")
             mask=pass("MASK_FRAG");beauty=pass("FINAL_FRAG");mid=pass("MID")
             field=texture();mix=texture()
-            oes=texture(GL_TEXTURE_EXTERNAL_OES)
-            val stream=SurfaceTexture(oes)
-            st=stream
-            stream.setOnFrameAvailableListener({
-                if(!closed && !broken && st===stream){
-                    if(capture==null){pending.set(true);requestRender()}
-                    else if(!scheduled && !pending.get()){
-                        // A repaint requested by inference must not advance
-                        // the producer ahead of the next sampling interval.
-                        scheduled=true
-                        val now=SystemClock.uptimeMillis()
-                        postDelayed(drawCapture,max(0L,nextCaptureFrame-now))
-                    }
-                }
-            },Handler(Looper.getMainLooper()))
-            val sink=Surface(stream)
-            surface=sink
-            // Start the player with the model warm, without blocking the UI
-            // or holding up an unsupported device indefinitely.
-            val deadline=SystemClock.uptimeMillis()+650
-            post(object:Runnable {
-                override fun run(){
-                    if(closed || surface!==sink)return
-                    if(!strength.on || finder.ready || SystemClock.uptimeMillis()>=deadline)attach(sink)
-                    else postDelayed(this,16)
-                }
-            })
-            glClearColor(0f,0f,0f,if(inPlace)0f else 1f)
+            createInput()
+            glClearColor(0f,0f,0f,1f)
             Log.i("Lumina","Video shaders ready")
         }catch(e:Throwable){fail(e)}
+    }
+    private fun createInput(){
+        oes=texture(GL_TEXTURE_EXTERNAL_OES)
+        val stream=SurfaceTexture(oes)
+        st=stream
+        stream.setOnFrameAvailableListener({
+            if(!closed && !broken && st===stream){
+                if(capture==null){pending.set(true);requestRender()}
+                else if(!scheduled && !pending.get()){
+                    // A repaint requested by inference must not advance
+                    // the producer ahead of the next sampling interval.
+                    scheduled=true
+                    val now=SystemClock.uptimeMillis()
+                    postDelayed(drawCapture,max(0L,nextCaptureFrame-now))
+                }
+            }
+        },Handler(Looper.getMainLooper()))
+        val sink=Surface(stream)
+        surface=sink
+        // Start the player with the model warm, without blocking the UI
+        // or holding up an unsupported device indefinitely.
+        val deadline=SystemClock.uptimeMillis()+650
+        post(object:Runnable {
+            override fun run(){
+                if(closed || surface!==sink)return
+                if(!strength.on || finder.ready || SystemClock.uptimeMillis()>=deadline)attach(sink)
+                else postDelayed(this,16)
+            }
+        })
     }
     override fun onSurfaceChanged(gl:GL10?,width:Int,height:Int){
         screenW=width;screenH=height
@@ -232,14 +247,16 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         fbos.forEach{it.free()};fbos.clear()
         w=width;h=height
         fun frame(x:Int,y:Int,fp:Boolean=false)=Frame(x,y,fp).also{fbos.add(it)}
-        raw=frame(w,h)
         if(inPlace){
-            // No interpolation or delayed video copy in this mode.
-            previous=raw
-            out=arrayOf(frame(w,h))
-        }else{
-            previous=frame(w,h);out=Array(2){frame(w,h)}
+            val limit=IntArray(1)
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE,limit,0)
+            check(max(w,h)<=limit[0]){"Shared application exceeds the GPU texture limit"}
         }
+        raw=frame(w,h)
+        previous=frame(w,h)
+        // Stable sharing keeps both source frames. Only interpolation needs
+        // a second full-size output, and it is never enabled for projection.
+        out=Array(if(inPlace)1 else 2){frame(w,h)}
         val s=min(1f,480f/max(w,h))
         val x=max(4,(w*s).roundToInt());val y=max(4,(h*s).roundToInt())
         small=frame(x,y)
@@ -251,7 +268,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         matte=frame(x,y);flowInput=frame(48,48)
         lastAnalyze=-1;pairValid=false
     }
-    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,clip:Box?=null){
+    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame){
         val p=c.effective
         if(!valid || !c.on || c.amount==0){
             copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
@@ -284,7 +301,6 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             i("uLipStyle",p.makeup.lip.code)
             i("uBlushStyle",p.makeup.blush.code)
             i("uContourStyle",p.makeup.contour.code)
-            i("uLayer",if(inPlace)1 else 0)
             i("uExtended",if(p.extended)1 else 0)
             glUniform4fv(get("uAdjust[0]"),6,p.uniforms,0)
             glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
@@ -292,13 +308,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             glUniform4fv(get("uEyes[0]"),face.nf*2,face.eyes,0)
             if(p.eye.followsLids)glUniform4fv(get("uLids[0]"),face.nf*2,face.lids,0)
             glUniform4fv(get("uPose[0]"),face.nf*4,face.pose,0)
-            if(clip!=null){
-                glClear(GL_COLOR_BUFFER_BIT)
-                glEnable(GL_SCISSOR_TEST)
-                glScissor(clip.x,clip.y,clip.w,clip.h)
-            }
             quad.draw()
-            if(clip!=null)glDisable(GL_SCISSOR_TEST)
         }
     }
     private fun interpolate(start:Long,input:Frame):Boolean {
@@ -347,7 +357,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         try{render()}catch(e:Throwable){fail(e)}
     }
     private fun resetTracking(){
-        motionGate.reset();sampleRate.reset();lastInput=-1
+        sampleRate.reset()
+        if(inPlace)running=false
         frames.reset();generation++;lastAnalyze=-1;displayed=-1;count=0
         guide=null;olderGuide=null
         model?.reset();pairValid=false;boosting=false
@@ -357,70 +368,22 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         if(outputValid)display(false)
         else {glBindFramebuffer(GL_FRAMEBUFFER,0);glClear(GL_COLOR_BUFFER_BIT)}
     }
-    // Read only the detector-sized projection before issuing any full-size
-    // passes. No RGB copy of the application is ever presented to the user.
-    private fun decodeLayer(dest:Frame,source:CaptureInput){
+    // The full source and its prefiltered analysis image always use the
+    // same latched texture, crop and transform. No second updateTexImage.
+    private fun decodeVideo(dest:Frame,source:CaptureInput?){
         decode.begin(dest);decode.sampler("uVideo",0,oes,true)
-        glUniform4f(decode["uSource"],source.u,source.v,source.du,source.dv)
-        if(dest===small && source.videoW>small.w*2 && source.videoH>small.h*2)
+        if(source==null)glUniform4f(decode["uSource"],0f,0f,1f,1f)
+        else glUniform4f(decode["uSource"],source.u,source.v,source.du,source.dv)
+        if(dest===small && w>small.w*2 && h>small.h*2)
             decode.v("uFootprint",.25f/small.w,.25f/small.h)
         else decode.v("uFootprint",0f,0f)
         glUniformMatrix4fv(decode["uTransform"],1,false,transform,0)
         quad.draw()
     }
-    private fun drawLayer(source:CaptureInput,fresh:Boolean,clock:Long,c:Controls,id:Int){
-        if(fresh){
-            serial++
-            lastInput=clock
-            sampleRate.frame(clock)
-            removeCallbacks(expire)
-            postDelayed(expire,900)
-            decodeLayer(small,source)
-            small.read(scratch)
-            guide=Guide.from(scratch,small.w,small.h)
-        }
-        val snapshot=guide
-        val time=frames.latest
-        if(snapshot!=null && lastAnalyze!=serial && clock-lastInput<900){
-            finder.acquire(small.w,small.h)?.let{buffer->
-                buffer.put(scratch.duplicate().apply{rewind()}).rewind()
-                finder.analyze(buffer,small.w,small.h,generation,time,snapshot)
-                lastAnalyze=serial
-            }
-        }
-        val data=finder.results?.forFrame(generation,time)
-        val valid=snapshot!=null && data!=null && clock-lastInput<900 &&
-            c.on && c.amount>0 && face.update(data,time,w,h,c.effective,snapshot)
-        val bounds=if(valid)faceBounds(face.pose,face.nf,w,h) else null
-        val moving=if(bounds!=null && snapshot!=null){
-            fun gx(x:Int)=x*snapshot.w/w
-            fun gy(y:Int)=y*snapshot.h/h
-            motionGate.moving(snapshot,Box(gx(bounds.x),gy(bounds.y),
-                max(1,gx(bounds.w)),max(1,gy(bounds.h))),clock)
-        }else false
-        if(bounds!=null && moving){
-            decodeLayer(raw,source)
-            paint(out[0],c,true,raw,bounds)
-            shownIdx=0
-            count=face.nf
-            display(false)
-        }else{
-            count=0
-            glBindFramebuffer(GL_FRAMEBUFFER,0)
-            glClear(GL_COLOR_BUFFER_BIT)
-        }
-        if(fresh){
-            pace.measured(SystemClock.uptimeMillis()-clock)
-            if(notifiedEpoch!=id){
-                notifiedEpoch=id
-                post{if(!closed && epoch==id)onLayerReady?.invoke(id)}
-            }
-        }
-    }
     private fun render(){
         val t=st?:return
         val clock=SystemClock.uptimeMillis()
-        val id=epoch;val c=strength;val playing=running
+        val id=epoch;val c=strength;val playerRunning=running
         val live=capture
         if(lastEpoch!=id){
             lastEpoch=id;hasImage=false;resetTracking()
@@ -447,25 +410,26 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val nw=max(1,(sx*ratio).roundToInt());val nh=max(1,(sy*ratio).roundToInt())
         val changed=nw!=w || nh!=h
         if(changed){resize(nw,nh);resetTracking()}
-        val decoded=(fresh || changed || frames.latest<0) && frames.append(if(reader==null)t.timestamp else 0L,clock,playing)
-        if(inPlace && live!=null){
-            drawLayer(live,decoded,clock,c,id)
-            return
-        }
+        val decoded=(fresh || changed || frames.latest<0) &&
+            frames.append(if(reader==null)t.timestamp else 0L,clock,playerRunning || inPlace)
         if(decoded){
             serial++
+            if(inPlace){
+                sampleRate.frame(clock)
+                removeCallbacks(drainCapture)
+                postDelayed(drainCapture,FrameTimeline.IDLE_MS)
+            }
             olderGuide=guide;guide=null
             val swap=previous;previous=raw;raw=swap
             if(pixelsIn!=null){
                 glBindTexture(GL_TEXTURE_2D,raw.tex)
                 glTexSubImage2D(GL_TEXTURE_2D,0,0,0,nw,nh,GL_RGBA,GL_UNSIGNED_BYTE,pixelsIn)
-            }else{
-                decode.begin(raw);decode.sampler("uVideo",0,oes,true)
-                if(live==null)glUniform4f(decode["uSource"],0f,0f,1f,1f)
-                else glUniform4f(decode["uSource"],live.u,live.v,live.du,live.dv)
-                glUniformMatrix4fv(decode["uTransform"],1,false,transform,0);quad.draw()
-            }
+            }else decodeVideo(raw,live)
         }
+        val playing=if(inPlace)!frames.captureIdle(clock) else playerRunning
+        // Suppress redundant inference repaints while sharing is advancing.
+        // The idle draw reenables the same late-result callback as pause.
+        if(inPlace)running=playing
         if(!playing)frames.drain()
         val target=frames.target
         val input=if(frames.usePrevious)previous else raw
@@ -475,8 +439,15 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             val buffer=finder.acquire(small.w,small.h)
             if(buffer!=null || guide==null){
                 val pixels=buffer?:scratch
-                copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()
-                small.read(pixels)
+                if(inPlace && guide!=null){
+                    // The detector was busy when this frame arrived. Submit
+                    // the pixels paired with its guide, even after a redraw.
+                    pixels.put(scratch.duplicate().apply{rewind()}).rewind()
+                }else{
+                    if(inPlace)decodeVideo(small,live)
+                    else {copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()}
+                    small.read(pixels)
+                }
                 val snapshot=guide?:Guide.from(pixels,small.w,small.h)
                 guide=snapshot
                 if(buffer!=null){
@@ -520,13 +491,13 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             w,h,c.effective,if(unchanged)data.guide else targetGuide)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
-        if(moving)shownIdx=1-shownIdx
+        if(moving && out.size>1)shownIdx=1-shownIdx
         paint(out[shownIdx],c,valid,input)
         shownRaw=input.tex;shownControls=c;shownData=data
         outputValid=true
         displayed=target
         var middle=false
-        if(moving && c.interpolate && model!=null && !unavailable && playing && speed<=1.05f){
+        if(!inPlace && moving && c.interpolate && model!=null && !unavailable && playing && speed<=1.05f){
             if(!pairValid || interval !in 27..88){model?.reset();pairValid=false}
             if(interval>=27 || interval<=0){
                 middle=interpolate(clock,input) && pairValid
@@ -534,6 +505,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             }
         }
         display(middle)
+        if(inPlace && notifiedEpoch!=id){
+            // Reveal only after the first complete frame of this generation,
+            // including an unmodified frame when no valid face is available.
+            notifiedEpoch=id
+            postOnAnimation{if(!closed && epoch==id && !layerSuspended)onLayerReady?.invoke(id)}
+        }
         if(moving){
             boosting=middle
             if(middle){

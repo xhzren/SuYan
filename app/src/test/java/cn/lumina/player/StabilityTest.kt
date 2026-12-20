@@ -69,18 +69,19 @@ class StabilityTest {
         }
         assertFalse(mesh.update(absent,300,w,h,Look()))
     }
-    @Test fun layerExtendsOnlyWithFreshAlignment(){
-        val mesh=FaceMesh(live=true)
+    @Test fun stableSharingIncludesStillFacesAndStopsOnConfirmedEmpty(){
+        val mesh=FaceMesh(requireFace=true)
         val source=patch()
         val seen=Sample(2,0,listOf(face()),guide=source)
-        assertTrue(mesh.update(seen,0,w,h,Look()))
-        val shifted=patch(5f,-3f)
-        val lost=Sample(2,200,emptyList())
-        assertFalse(mesh.update(lost,300,w,h,Look(),null))
-        assertFalse(mesh.update(lost,300,w,h,Look(),patch(blank=true)))
-        assertTrue(mesh.update(lost,300,w,h,Look(),shifted))
-        assertTrue(mesh.pose[13] in .1f..1f)
-        assertFalse(mesh.update(lost,405,w,h,Look(),shifted))
+        repeat(4){assertTrue(mesh.update(seen,0,w,h,Look(),source))}
+        assertTrue(mesh.update(seen,67,w,h,Look(),patch(5f,-3f)))
+        assertFalse(mesh.update(seen,99,w,h,Look(),patch(blank=true)))
+        val absent=Sample(2,132,emptyList(),guide=source)
+        assertFalse(mesh.update(absent,132,w,h,Look(),source))
+        assertEquals(0,mesh.nf)
+        assertFalse(mesh.update(absent,165,w,h,Look(),patch(5f,-3f)))
+        assertTrue(mesh.update(seen.copy(time=198),198,w,h,Look(),source))
+        assertFalse(mesh.update(seen.copy(epoch=3,time=0,faces=emptyList()),0,w,h,Look(),source))
     }
     @Test fun twoFacesOneMissAndOrderReversal(){
         val mesh=FaceMesh()

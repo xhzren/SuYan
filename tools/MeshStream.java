@@ -48,9 +48,7 @@ public class MeshStream {
     write(Arrays.copyOf(look.values(),8));write(look.getUniforms());out.flush();
     boolean live=Boolean.getBoolean("lumina.checkLayer");
     FaceMesh mesh=new FaceMesh(live);
-    LiveMotion gate=new LiveMotion();
-    int tracked=0,active=0,segments=0;
-    boolean last=false;
+    int treated=0,original=0;
     FaceSearch search=new FaceSearch();
     Sample s=null;
     while (true) {
@@ -68,19 +66,7 @@ public class MeshStream {
           ByteBuffer.wrap(input.readNBytes(sw*sh*4)),sw,sh);
       boolean valid=s!=null && mesh.update(s,pts,w,h,look,guide);
       if(live){
-        boolean on=false;
-        if(valid){
-          tracked++;
-          Box b=LivePolicyKt.faceBounds(mesh.getPose(),mesh.getNf(),w,h);
-          if(b!=null){
-            Box area=new Box(b.getX()*guide.getW()/w,b.getY()*guide.getH()/h,
-                Math.max(1,b.getW()*guide.getW()/w),Math.max(1,b.getH()*guide.getH()/h));
-            on=gate.moving(guide,area,pts);
-          }
-        }
-        if(on)active++;
-        if(on && !last)segments++;
-        last=on;
+        if(valid)treated++;else original++;
       }
       out.writeBoolean(valid);
       if(valid){
@@ -93,6 +79,6 @@ public class MeshStream {
       }
       out.flush();
     }
-    if(live)System.err.printf("Layer check: tracked=%d active=%d segments=%d%n",tracked,active,segments);
+    if(live)System.err.printf("Full frame: treated=%d original=%d%n",treated,original);
   }
 }

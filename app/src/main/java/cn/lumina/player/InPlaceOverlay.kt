@@ -2,14 +2,13 @@ package cn.lumina.player
 
 import android.content.Context
 import android.graphics.PixelFormat
-import android.hardware.input.InputManager
 import android.view.*
 import android.view.WindowManager.LayoutParams as Params
 import android.widget.*
 import kotlin.math.*
 
-/** Two independent windows. Only the small control receives touch. This mode
- * requires user-selected task projection and never mirrors the whole display. */
+/** An opaque playback surface and a separate, always accessible control.
+ * The user must select the video application in the system sharing picker. */
 internal class InPlaceOverlay(
     private val ctx:Context,
     private val sharing:Sharing,
@@ -19,14 +18,13 @@ internal class InPlaceOverlay(
     private val guard:(()->Unit)->Unit
 ):OverlaySession {
     private val wm=ctx.getSystemService(WindowManager::class.java)
-    private val opacity=layerOpacity(ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch)
     private val prefs=ctx.getSharedPreferences("floating-looks",Context.MODE_PRIVATE)
     private val saved=if(prefs.contains("preset"))prefs.all else ctx.getSharedPreferences("looks",Context.MODE_PRIVATE).all
     private val restored=Look.restore(saved)
     private var style=restored.first
     private var controls=Controls(restored.second,amount=(saved["amount"] as? Int ?: 100).coerceIn(1,100))
     private val levels=MakeupLevels(saved)
-    private val ball=ctx.symbol("beauty","轻触开关美颜，长按设置",ink,24)
+    private val ball=ctx.symbol("beauty","轻触切换预览与原应用，长按设置",ink,24)
     private val d=ctx.dp(46)
     private var enabled=true
     private var visible=true
@@ -40,9 +38,12 @@ internal class InPlaceOverlay(
     private var full=screen()
     private var safe=usable()
     private var task:Box?=full
-    private var input=CaptureInput(full.w,full.h,highResolution=true)
+    private var input=CaptureInput(full.w,full.h,fullApp=true)
     private var anchor=safe.place(d,d,safe.right-d-ctx.dp(9),safe.y+safe.h*2/3)
-    private val film=Film(ctx,::attach,::toast,stop,inPlace=true,
+    private val film=Film(ctx,::attach,::toast,{
+        toast("无法完整显示共享画面，已停止共享")
+        stop()
+    },inPlace=true,
         priority=sharing==Sharing.ROOT_PRIORITY)
 
     private fun screen():Box {
@@ -55,29 +56,39 @@ internal class InPlaceOverlay(
         return Box(i.left,i.top,full.w-i.left-i.right,full.h-i.top-i.bottom)
     }
     private fun params(b:Box,layer:Boolean=false):Params {
+        // A full-opacity overlay cannot pass touches through on Android 12+.
+        // Hide the entire window while the user interacts with the original.
+        val hidden=layer && !(enabled && connected && visible && task!=null && ready)
         val flags=Params.FLAG_NOT_FOCUSABLE or Params.FLAG_LAYOUT_IN_SCREEN or
             Params.FLAG_HARDWARE_ACCELERATED or Params.FLAG_SECURE or
-            (if(layer)Params.FLAG_NOT_TOUCHABLE else 0)
-        return Params(b.w,b.h,Params.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT).apply{
+            (if(hidden)Params.FLAG_NOT_TOUCHABLE else 0)
+        return Params(b.w,b.h,Params.TYPE_APPLICATION_OVERLAY,flags,if(layer)PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT).apply{
             gravity=Gravity.TOP or Gravity.LEFT
             x=b.x;y=b.y
             setFitInsetsTypes(0)
             layoutInDisplayCutoutMode=Params.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            if(layer)alpha=if(connected && visible && task!=null && ready)opacity else 0f
+            if(hidden)alpha=0f
         }
     }
     private fun toast(text:String){
         if(!closed)Toast.makeText(ctx,text,Toast.LENGTH_SHORT).show()
     }
     override fun start(){
-        require(sharing.inPlace && opacity>0)
+        require(sharing.inPlace && sharing.appOnly)
         film.setSecure(true)
         film.strength=controls
         film.onLayerReady={epoch->guard{
             if(connected && visible && task!=null && epoch==film.layerEpoch && !ready){
                 ready=true
+                refresh()
                 wm.updateViewLayout(film,params(task?:full,true))
             }
+        }}
+        film.contentDescription="高清预览，轻点返回原应用"
+        film.setOnClickListener{guard{
+            dismiss()
+            enabled=false
+            sync()
         }}
         wm.addView(film,params(full,true))
         ball.setOnClickListener{guard{
@@ -89,10 +100,12 @@ internal class InPlaceOverlay(
         drag()
         wm.addView(ball,params(anchor))
         refresh()
-        toast("轻点悬浮球开关美颜，长按换风格或结束共享")
+        toast("轻点画面返回原应用，点悬浮球恢复预览，长按换风格或结束")
     }
     private fun attach(s:Surface){
         guard{
+            if(connected)disconnect()
+            connected=false
             surface=s
             sync(force=true)
         }
@@ -102,27 +115,31 @@ internal class InPlaceOverlay(
     // hidden, drain only, do not read pixels or run the detector.
     private fun sync(force:Boolean=false){
         val dst=surface
-        val want=enabled && dst!=null
-        val suspended=!want || !visible || task==null
-        if(force || want!=connected || suspended!=film.layerSuspended){
-            film.layerSuspended=suspended
-            if(connected)disconnect()
-            connected=false;ready=false
+        val suspended=!enabled || !visible || task==null
+        if(force || enabled!=connected || suspended!=film.layerSuspended){
+            ready=false
+            film.layerSuspended=true
             wm.updateViewLayout(film,params(task?:full,true))
-            if(want){
-                val sink=film.prepareCapture(input,dst!!)
+            if(connected){
+                disconnect()
+                connected=false
+                surface=null
+                film.renewCapture()
+            }else if(enabled && dst!=null){
+                val sink=film.prepareCapture(input,dst)
+                film.layerSuspended=suspended
                 connected=true
                 connect(input,sink)
-            }else film.flush()
+            }
         }
         refresh()
     }
     override fun resizeApp(w:Int,h:Int){
         val b=taskBounds(full,safe,w,h)
         if(b==task && w==input.width && h==input.height)return
-        if(b==null && task!=null)toast("请将共享应用切到全屏，已暂停原位美颜")
+        if(b==null && task!=null)toast("请将共享应用切到全屏，已暂停高清预览")
         task=b
-        input=CaptureInput(w,h,highResolution=true)
+        input=CaptureInput(w,h,fullApp=true)
         sync(force=true)
     }
     override fun visibility(shown:Boolean){
@@ -146,16 +163,15 @@ internal class InPlaceOverlay(
             film.sampleRate.fps(android.os.SystemClock.uptimeMillis())?.let{"采样 $it 帧/秒"}?:"等待采样"
         val next=when{
             !enabled->0
-            !connected || film.layerSuspended->1
-            film.count>0->3
+            !connected || film.layerSuspended || !ready->1
             else->2
         }
         if(next==state)return
         state=next
         ball.tint=if(next>=2)ink else paper
-        ball.background=ctx.shape(when(next){3->pop;2->accent;else->0xcc251f37.toInt()},24,plum)
-        val title=when(next){0->"已关闭";1->"等待共享应用";2->"已开启";else->"正在美颜"}
-        ball.contentDescription="原位美颜$title，轻点开关，长按设置"
+        ball.background=ctx.shape(if(next==2)accent else 0xcc251f37.toInt(),24,plum)
+        val title=when(next){0->"已暂停";1->"等待共享应用";else->"预览中"}
+        ball.contentDescription="高清稳定模式$title，轻点切换预览，长按设置"
     }
     private fun drag(){
         val slop=ViewConfiguration.get(ctx).scaledTouchSlop

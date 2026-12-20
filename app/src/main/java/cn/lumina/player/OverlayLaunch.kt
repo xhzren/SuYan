@@ -34,8 +34,8 @@ internal class OverlayLaunch(private val host:Activity) {
         val dialog=AlertDialog.Builder(host).setTitle("悬浮美颜")
             .setNegativeButton("取消",null)
         if(Build.VERSION.SDK_INT>=34){
-            dialog.setItems(arrayOf("原位美颜  ·  免 Root","框选区域  ·  单个应用，可全屏","单个应用  ·  直接预览",
-                "兼容框选  ·  共享整个屏幕","原位美颜  ·  Root 线程调度")){_,index->
+            dialog.setItems(arrayOf("高清稳定模式  ·  免 Root","框选区域  ·  单个应用，可全屏","单个应用  ·  直接预览",
+                "兼容框选  ·  共享整个屏幕","高清稳定模式  ·  Root 线程调度")){_,index->
                 when(index){
                     0->explainLayer(Sharing.IN_PLACE)
                     1->explainApp(Sharing.APP_REGION)
@@ -50,9 +50,9 @@ internal class OverlayLaunch(private val host:Activity) {
     private fun explainLayer(choice:Sharing){
         val root=choice==Sharing.ROOT_PRIORITY
         val extra=if(root)"本次会请求 su，仅提高映柔渲染线程的调度优先级。拒绝或不可用时自动用免 Root 模式。\n\n" else ""
-        AlertDialog.Builder(host).setTitle(if(root)"Root 线程调度" else "原位美颜 · 实验功能")
+        AlertDialog.Builder(host).setTitle(if(root)"Root 线程调度" else "高清稳定模式 · 免 Root")
             .setMessage(extra+"下一步只共享播放视频的单个应用，请勿选整个屏幕。请使用全屏应用，避免分屏或小窗。\n\n"+
-                "自动处理动态人脸，画面仅在本机使用。轻点悬浮球开关，长按换风格或结束共享。暂停美颜仍保留共享授权。若原应用无法触控，请关掉美颜。")
+                "按共享尺寸显示完整画面，有人脸时自动美颜。画面仅在本机处理。预览会挡住原应用的触控。轻点画面返回原应用，点悬浮球恢复预览，长按可换风格或结束共享。暂停预览仍保留授权。")
             .setPositiveButton(if(root)"同意并选择应用" else "选择应用"){_,_->begin(choice)}
             .setNegativeButton("取消",null).show()
     }

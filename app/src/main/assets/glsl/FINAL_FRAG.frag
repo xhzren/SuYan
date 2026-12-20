@@ -9,7 +9,7 @@ uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
-uniform bool uExtended, uLayer;
+uniform bool uExtended;
 uniform vec4 uAdjust[6], uFeatures[4];
 uniform int uFaceCount, uEyeStyle, uLipStyle, uBlushStyle, uContourStyle;
 const int CORAL=1, GRAPEFRUIT=2, ROSE=3, ORANGE=4, VINTAGE=5;
@@ -140,7 +140,7 @@ vec3 lipColor(float lum){
 
 void main(){
     vec3 original=texture(uSrc,vUv).rgb;
-    o=uLayer ? vec4(0.) : vec4(original,1.);
+    o=vec4(original,1.);
     vec2 p=vUv*uSrcSize;
     vec2 lo=(vUv-uContent.xy)*uSrcSize;
     vec2 hi=(uContent.zw-vUv)*uSrcSize;
@@ -350,13 +350,5 @@ void main(){
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
     }
-    col=clamp(col,0.,1.);
-    if(!uLayer){ o=vec4(col,1.); return; }
-    // Minimal premultiplied correction. Over the matching original, source-over
-    // yields col. Unchanged pixels have zero alpha and leave the live app alone.
-    vec3 correction=col-original;
-    vec3 room=mix(original,1.-original,step(vec3(0.),correction));
-    vec3 need=abs(correction)/max(room,vec3(.00001));
-    float opacity=min(1.,max(need.r,max(need.g,need.b)));
-    o=vec4(clamp(correction+opacity*original,0.,opacity),opacity);
+    o=vec4(clamp(col,0.,1.),1.);
 }

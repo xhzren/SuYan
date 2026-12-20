@@ -32,11 +32,14 @@ internal data class Box(val x:Int,val y:Int,val w:Int,val h:Int) {
 // content. The selected region is sampled in DECODE before face detection.
 internal data class CaptureInput(val width:Int,val height:Int,
                                  val region:Box=Box(0,0,width,height),
-                                 val highResolution:Boolean=false) {
-    init { require(region.inside(Box(0,0,width,height))) }
-    // Keep K70 1440 x 3200 at 1:1, including small regions of a tall app.
-    // Bound allocation on tablets and foldables independently of aspect.
-    private val ratio=if(highResolution)minOf(1f,3200f/max(width,height),
+                                 val highResolution:Boolean=false,
+                                 val fullApp:Boolean=false) {
+    init {
+        require(region.inside(Box(0,0,width,height)))
+        if(fullApp)require(region==Box(0,0,width,height))
+    }
+    // Only small previews and region selection use the bounded sampling sizes.
+    private val ratio=if(fullApp)1f else if(highResolution)minOf(1f,3200f/max(width,height),
         sqrt(4608000f/width/height)) else min(1f,1440f/max(width,height))
     val bufferW=max(1,(width*ratio).roundToInt())
     val bufferH=max(1,(height*ratio).roundToInt())

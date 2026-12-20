@@ -331,7 +331,7 @@ if __name__ == "__main__":
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
-    ap.add_argument("--check-layer", action="store_true", help="report live tracking and motion gate totals without PNGs")
+    ap.add_argument("--check-layer", action="store_true", help="report full-frame beauty and original counts without PNGs")
     ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
     ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
     options = {
