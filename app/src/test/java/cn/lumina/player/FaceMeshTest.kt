@@ -29,7 +29,7 @@ class FaceMeshTest {
         assertEquals(.8f,look.edit(0,.8f).smooth,0f)
         assertEquals(0f,look.smooth,0f)
         assertEquals(Look(),Look.looks[Look.defaultName])
-        Look.looks.values.forEach{assertTrue(it.values().all{v->v in 0f..1f})}
+        Look.looks.values.forEach{look->look.values().forEachIndexed{i,v->assertEquals(v,Knob.entries[i].clamp(v),0f)}}
     }
     @Test fun tinyAndInvalidDetections(){
         val mesh=FaceMesh()

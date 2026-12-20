@@ -8,7 +8,9 @@ out vec4 o;
 uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
 uniform vec2 uSrcSize, uOutTexel;
-uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen, uSplit;
+uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
+uniform bool uExtended;
+uniform vec4 uAdjust[6], uFeatures[4];
 uniform int uFaceCount;
 uniform vec4 uEyes[4], uPose[8];
 
@@ -28,10 +30,6 @@ float soft(vec2 d) {
 void main(){
     vec3 original=texture(uSrc,vUv).rgb;
     o=vec4(original,1.);
-    if(uSplit>=0. && vUv.x<uSplit){
-        if(vUv.x>uSplit-max(uOutTexel.x,.0015))o=vec4(1.);
-        return;
-    }
     vec2 p=vUv*uSrcSize;
     vec2 lo=(vUv-uContent.xy)*uSrcSize;
     vec2 hi=(uContent.zw-vUv)*uSrcSize;
@@ -41,6 +39,10 @@ void main(){
     // Faces that overlap must never apply the same deformation twice.
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
+    float fold=0.,ridge=0.,side=0.,shadow=0.,teeth=0.;
+    vec4 shape=uAdjust[0], head=uAdjust[1], eyesNose=uAdjust[2], lips=uAdjust[3], tint=uAdjust[4];
+    vec2 makeup=uAdjust[5].xy;
+    float nativeCurve=uAdjust[5].z;
     for(int i=0;i<2;i++){
         if(i>=uFaceCount)break;
         vec4 origin=uPose[4*i], b=uPose[4*i+1], centres=uPose[4*i+2], power=uPose[4*i+3];
@@ -66,12 +68,51 @@ void main(){
         float sx=(.070+.040*smoothstep(.03,.67,y)+.050*jaw*smoothstep(.27,.61,y));
         vec2 shift=vec2(x*sx*smoothstep(-.27,.10,y),
                         min(.116*max(0.,y),.096)*smoothstep(-.01,.43,y))*k;
+        // All warps are inverse maps. Compose them before sampling the masks
+        // so the colour, teeth and make-up follow the same features.
+        float front=power.z;
+        if(uExtended){
+            vec2 bone=vec2(ax-.40,y-.21);
+            vec2 angle=vec2(ax-.345,y-.67);
+            float faceFade=fade*smoothstep(-.78,-.28,y);
+            vec2 compact=vec2(x,y-.20)*shape.x*.069;
+            compact.x+=x*(.092*shape.y+.114*shape.z*soft(bone/vec2(.26,.38))
+                                +.168*shape.w*soft(angle/vec2(.26,.45)));
+            shift+=front*faceFade*compact;
+            // Smaller head with a smooth falloff into hair and neck.
+            float halo=(1.-smoothstep(.44,.79,abs(q.x)))*(1.-smoothstep(.66,1.08,abs(y-.24)));
+            halo*=smoothstep(-.82,-.60,y);
+            shift+=front*head.x*.142*halo*vec2(q.x,y+.035);
+            shift.y+=front*head.y*.073*soft(vec2(q.x/.60,(y+.45)/.36));
+        }
         vec2 n=(q+shift-tip)*b.xy/b.x;
         float bridge=soft(n/vec2(.27,.26));
         shift.x+=n.x*.192*b.w*bridge;
         nose=soft((n-vec2(0.,.030))/vec2(.21,.10));
         cheek=soft(vec2((ax-.295)/.22,(y-.345)/.285));
-        eye=0.;under=0.;
+        eye=0.;under=0.;shadow=0.;
+        vec4 iris=uFeatures[2*i], aperture=uFeatures[2*i+1];
+        if(uExtended){
+            float wing=soft(vec2((abs(n.x)-.092)/.114,(n.y-.022)/.102));
+            ridge=soft((n+vec2(0.,.125))/vec2(.070,.21));
+            float noseSide=soft((n+vec2(0.,.125))/vec2(.157,.22));
+            shift.x+=front*n.x*(.280*eyesNose.z*wing+.235*eyesNose.w*noseSide);
+            float seam=abs(n.x)-.113-clamp(n.y,0.,.32)*.37;
+            fold=soft(vec2(seam/.096,(n.y-.151)/.213));
+            side=soft(vec2((ax-.374)/.205,(y-.29)/.55));
+            // Keep the mouth transformation local to the measured lip width.
+            float span=clamp(power.w,.17*b.x,.64*b.x);
+            vec2 m=(q+shift-mouth)*b.xy/span;
+            float corners=soft(vec2((abs(m.x)-.45)/.33,m.y/.29));
+            float oral=soft(m/vec2(.92,.57));
+            vec2 move=-m*oral*vec2(.24*lips.w+.19*lips.y,.31*lips.y);
+            move.y+=.071*lips.x*corners+.121*lips.z*oral;
+            float upper=(aperture.y*.5+aperture.z*.80)/span;
+            move.y+=tint.x*.079*soft(vec2(m.x/.49,(m.y+upper)/.16));
+            shift+=front*move*span/b.xy;
+            vec2 gap=(q+shift-mouth)*b.xy/max(vec2(1.),aperture.xy*.56);
+            teeth=(1.-smoothstep(.58,1.,dot(gap,gap)))*smoothstep(.022,.085,aperture.y/span);
+        }
         vec2 local=shift*b.xy;
         for(int j=0;j<2;j++){
             vec4 e=uEyes[2*i+j];
@@ -79,6 +120,14 @@ void main(){
             float g=soft(d/vec2(.95,.68));
             float open=power.x*e.w;
             local-=e.z*d*vec2(.095,.192)*g*open;
+            if(uExtended){
+                vec2 centre=j==0?iris.xy:iris.zw;
+                vec2 v=((p-centre)*rot+local)/e.z;
+                float lid=soft((d-vec2(0.,.16))/vec2(.67,.27));
+                local-=e.z*e.w*front*(.39*head.w*v*soft(v/vec2(.33,.25))
+                                       +vec2(0.,.111*eyesNose.x*lid));
+                shadow=max(shadow,soft((d+vec2(0.,.206))/vec2(.82,.27)));
+            }
             eye=max(eye,soft(d/vec2(.75,.37))*e.w);
             under=max(under,soft((d-vec2(0.,.32))/vec2(.73,.270)));
         }
@@ -111,6 +160,10 @@ void main(){
     float edge=smoothstep(.12,.25,abs(diff))*(1.-spot*skinProb(src));
     float keep=max(edge,nose*smoothstep(.022,.112,abs(diff)));
     float amount=clamp(uSmooth*1.035,0.,1.)*tissue*(1.-smoothstep(.86,.97,lum));
+    // The native preset uses a warmer white point. Boost isolated blemishes
+    // more than flat skin at low slider positions, keeping zero neutral.
+    amount+=nativeCurve*uSmooth*(1.-uSmooth)*tissue*(.64+1.60*spot)*(1.-smoothstep(.86,.97,lum));
+    amount=min(1.,amount);
     float varLocal=max(0.,mean.a-avg*avg);
     float evenness=1.-smoothstep(.0015,.008,varLocal);
     vec3 clean=mix(base,mean.rgb,.35*evenness);
@@ -135,10 +188,28 @@ void main(){
     col+=zone*eye*(uSharpen*.062+uWhiten*.033)*mix(-.18,1.,gleam);
     col+=under*amount*vec3(.020,.026,.027);
     float mid=clamp(4.*lum*(1.-lum),0.,1.);
-    col+=tone*mid*uWhiten*vec3(.105,.193,.199);
+    col+=tone*mid*uWhiten*mix(vec3(.105,.193,.199),vec3(.087,.115,.148),nativeCurve);
     col+=tone*mid*cheek*uRuddy*vec3(.100,-.024,.038);
     float lip=mask.b*uLip*smoothstep(.10,.28,lum)*(1.-smoothstep(.65,.83,lum))
               *smoothstep(.025,.12,src.r-src.g);
     col+=lip*vec3(.056,-.060,-.048);
+    if(uExtended){
+        float diffShade=clamp(avg-lum,0.,.095);
+        float protectSkin=tissue*(1.-protect)*(1.-nose);
+        float fill=clamp(fold*head.z+under*eyesNose.y,0.,1.)*protectSkin;
+        col+=fill*(.084*mid+diffShade*.68)*vec3(.94,1.,1.08);
+        col+=tone*mid*(ridge*.081*eyesNose.w+makeup.y*(ridge*.103+cheek*.042-side*.114));
+        col+=tone*cheek*mid*tint.w*vec3(.121,-.050,-.003);
+        col-=zone*shadow*(1.-eye)*makeup.x*mid*vec3(.067,.123,.115);
+        // Muted rose: preserve the source lip luminance variation. Exclude
+        // the oral cavity and keep bright neutral teeth out of the pigment.
+        float pigment=mask.b*(1.-teeth)*smoothstep(.027,.120,src.r-src.g)
+                      *smoothstep(.09,.32,lum)*(1.-smoothstep(.72,.91,lum));
+        vec3 rose=vec3(lum*.91)+vec3(.194,-.051,-.018);
+        col=mix(col,rose,pigment*tint.z*.84);
+        float enamel=teeth*mask.b*smoothstep(.38,.72,lum)
+                      *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
+        col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
+    }
     o=vec4(clamp(col,0.,1.),1.);
 }

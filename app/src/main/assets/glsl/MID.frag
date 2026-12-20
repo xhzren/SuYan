@@ -3,8 +3,9 @@ precision highp float;
 in vec2 vUv;
 out vec4 color;
 uniform sampler2D uA,uB,uFlow,uMix;
+uniform vec4 uWindow;
 void main(){
-   vec2 uv=vec2(vUv.x,1.0-vUv.y);
+   vec2 uv=uWindow.xy+vec2(vUv.x,1.0-vUv.y)*uWindow.zw;
    vec4 shift=(texture(uFlow,uv)*255.0-128.0)/(20.0*24.0);
    vec3 a=texture(uA,uv+shift.xy).rgb;
    vec3 b=texture(uB,uv+shift.zw).rgb;

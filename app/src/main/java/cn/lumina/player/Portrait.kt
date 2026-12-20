@@ -12,26 +12,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
 
-data class Look(
-    val smooth:Float=.94f, val light:Float=.13f, val blush:Float=.10f,
-    val slim:Float=.79f, val eyes:Float=.71f, val nose:Float=.73f,
-    val detail:Float=.46f, val lips:Float=.20f
-) {
-    fun values() = floatArrayOf(smooth, light, blush, slim, eyes, nose, detail, lips)
-    fun edit(index:Int,v:Float) = from(values().apply { this[index]=v })
-    companion object {
-        val names=listOf("磨皮","美白","红润","瘦脸","大眼","瘦鼻","清晰","唇色")
-        const val defaultName="高级"
-        val looks=linkedMapOf(defaultName to Look(),
-            "自然" to Look(.54f,.19f,.13f,.24f,.20f,.14f,.22f,.12f),
-            "清透" to Look(.40f,.42f,.12f,.16f,.15f,.10f,.22f,.17f),
-            "暖颜" to Look(.54f,.22f,.52f,.19f,.16f,.13f,.10f,.36f),
-            "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
-        fun from(v:FloatArray)=Look(v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7])
-    }
-}
-data class Controls(val look:Look, val on:Boolean=true,val split:Boolean=false,
-                    val original:Boolean=false,val motion:Boolean=false)
 data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
                   val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null)
 
@@ -163,6 +143,8 @@ class FaceMesh {
     // nose and mouth centres, then eye strengths and the confidence fade.
     val pose=FloatArray(2*16)
     val eyes=FloatArray(4*4)
+    // Iris centres and the measured mouth opening, all in decoded pixels.
+    val features=FloatArray(2*8)
     var nf=0
     var content=floatArrayOf(0f,0f,1f,1f)
     var faceHeight=0f
@@ -221,11 +203,19 @@ class FaceMesh {
             pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
             pose[base+10]=(x(13)+x(14))*.5f*w;pose[base+11]=(y(13)+y(14))*.5f*h
             pose[base+12]=p.eyes*f;pose[base+13]=f
+            pose[base+14]=f*front;pose[base+15]=max(1f,d(61,291))
+            val feat=nf*8
+            features[feat+4]=d(78,308)
+            features[feat+5]=d(13,14)
+            features[feat+6]=d(0,13)
             for((side,loop) in eyeLoops.withIndex()){
                 ring(cut,loop,1.04f,1.65f,2)
                 val i=nf*8+side*4
                 eyes[i]=(x(loop[0])+x(loop[8]))*.5f*w
                 eyes[i+1]=(y(loop[4])+y(loop[12]))*.5f*h
+                val iris=468+side*5
+                features[feat+side*2]=if(a.size>=956)x(iris)*w else eyes[i]
+                features[feat+side*2+1]=if(a.size>=956)y(iris)*h else eyes[i+1]
                 eyes[i+2]=max(1f,d(loop[0],loop[8]))
                 eyes[i+3]=(d(loop[4],loop[12])/eyes[i+2]*4.5f).coerceIn(.15f,1f)
             }

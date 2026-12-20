@@ -39,6 +39,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private var guide:Guide?=null
     private var olderGuide:Guide?=null
     private lateinit var scratch:java.nio.ByteBuffer
+    @Volatile internal var window=VideoWindow()
+        set(value){field=value;requestRender()}
+    private val density=resources.displayMetrics.density
+    private var shownRaw=0
+    private var shownControls:Controls?=null
+    private var shownData:Sample?=null
     private var outputValid=false
     private var waitUntil=-1L
     @Volatile private var waiting=false
@@ -78,7 +84,6 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private val fbos=ArrayList<Frame>()
     private var field=0
     private var mix=0
-    private var redraw=false
 
     private fun info(msg:String){post{if(!closed)notice(msg)}}
     init{
@@ -175,8 +180,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         lastAnalyze=-1;pairValid=false
     }
     private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame){
-        val p=c.look
-        if(!valid || !c.on || c.original){
+        val p=c.effective
+        if(!valid || !c.on || c.amount==0){
             copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
             return
         }
@@ -202,7 +207,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
             f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
-            f("uSharpen",p.detail);f("uSplit",if(c.split).5f else -1f)
+            f("uSharpen",p.detail)
+            i("uExtended",if(p.extended)1 else 0)
+            glUniform4fv(get("uAdjust[0]"),6,p.uniforms,0)
+            glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
             i("uFaceCount",face.nf)
             glUniform4fv(get("uEyes[0]"),face.nf*2,face.eyes,0)
             glUniform4fv(get("uPose[0]"),face.nf*4,face.pose,0)
@@ -230,14 +238,23 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private fun display(intermediate:Boolean){
         glBindFramebuffer(GL_FRAMEBUFFER,0)
         glClear(GL_COLOR_BUFFER_BIT)
-        val scale=min(screenW.toFloat()/w,screenH.toFloat()/h)
-        val a=(w*scale).roundToInt();val b=(h*scale).roundToInt()
-        glViewport((screenW-a)/2,(screenH-b)/2,a,b)
-        if(intermediate){
+        if(screenW<=0 || screenH<=0)return
+        val area=window.fit(screenW,screenH,w,h)
+        glViewport(area.left,screenH-area.top-area.height,area.width,area.height)
+        val c=strength
+        // After a seek the cached beauty buffer may outlive its source texture.
+        val paired=displayed>=0 && shownRaw!=0
+        if(intermediate && c.interpolate){
             mid.begin();mid.sampler("uA",0,out[1-shownIdx].tex);mid.sampler("uB",1,out[shownIdx].tex)
             mid.sampler("uFlow",2,field);mid.sampler("uMix",3,mix)
+            glUniform4f(mid["uWindow"],area.u,area.v,area.du,area.dv)
         }else{
-            present.begin();present.sampler("uFrame",0,out[shownIdx].tex)
+            present.begin()
+            present.sampler("uFrame",0,if(c.original && paired)shownRaw else out[shownIdx].tex)
+            present.sampler("uOriginal",1,shownRaw)
+            glUniform4f(present["uWindow"],area.u,area.v,area.du,area.dv)
+            glUniform4f(present["uDivider"],if(c.compare && paired)area.split else -1f,
+                        area.width.toFloat(),area.height.toFloat(),density)
         }
         quad.draw()
     }
@@ -248,7 +265,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private fun resetTracking(){
         frames.reset();generation++;lastAnalyze=-1;displayed=-1;count=0
         guide=null;olderGuide=null
-        model?.reset();pairValid=false;boosting=false;redraw=false
+        model?.reset();pairValid=false;boosting=false
         waitUntil=-1;waiting=false
     }
     private fun keepDisplayed(){
@@ -315,22 +332,27 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         waiting=false
         val moving=target!=displayed
         if(!c.motion){unavailable=false;slow=0}
-        if(!c.motion || !playing || c.original || speed>1.05f){
-            pairValid=false;boosting=false;model?.reset();redraw=false
+        if(!c.interpolate || !playing || speed>1.05f){
+            pairValid=false;boosting=false;model?.reset()
         }
-        if(!moving && redraw && outputValid){
-            redraw=false;display(false);return
+        // Reuse the matched pair on pan, zoom, comparison and long press.
+        // A newly available detection for the paused frame still repaints it.
+        val last=shownControls
+        if(!moving && outputValid && data===shownData && last!=null &&
+           last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
+            display(false);return
         }
         val targetGuide=if(frames.usePrevious)olderGuide else guide
-        val valid=c.on && data!=null && face.update(data,target,w,h,c.look,targetGuide)
+        val valid=c.on && data!=null && face.update(data,target,w,h,c.effective,targetGuide)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving)shownIdx=1-shownIdx
         paint(out[shownIdx],c,valid,input)
+        shownRaw=input.tex;shownControls=c;shownData=data
         outputValid=true
         displayed=target
         var middle=false
-        if(moving && c.motion && model!=null && !unavailable && playing && !c.original && speed<=1.05f){
+        if(moving && c.interpolate && model!=null && !unavailable && playing && speed<=1.05f){
             if(!pairValid || interval !in 27..88){model?.reset();pairValid=false}
             if(interval>=27 || interval<=0){
                 middle=interpolate(clock,input) && pairValid
@@ -339,7 +361,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         display(middle)
         if(moving){
-            boosting=middle;redraw=middle
+            boosting=middle
             if(middle){
                 val saved=serial
                 postDelayed({if(!closed && serial==saved)requestRender()},(interval/2).coerceIn(10L,30L))

@@ -33,7 +33,11 @@ class MainActivity: Activity() {
     private var portraitMode=true
     private var settings=Controls(Look())
     private var preset=Look.defaultName
-    private var setting=0
+    private var section="肤质"
+    private var setting:Knob?=null
+    private var framing=VideoWindow()
+    private lateinit var touch:FrameLayout
+    private lateinit var restore:View
     private var editor=false
     private var visible=true
     private var scrubbing=false
@@ -51,7 +55,7 @@ class MainActivity: Activity() {
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        root=FrameLayout(this).apply{setBackgroundColor(ink)}
+        root=FrameLayout(this).apply{setBackgroundColor(ink);isMotionEventSplittingEnabled=false}
         setContentView(root)
         if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false)
         else window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -72,8 +76,10 @@ class MainActivity: Activity() {
         }
         val values=(Look.looks[preset]?:Look()).values()
         if(preset=="自定")for(i in values.indices)
-            values[i]=prefs.getFloat("v"+i,values[i]).coerceIn(0f,1f)
-        settings=Controls(Look.from(values),prefs.getBoolean("on",true))
+            values[i]=prefs.getFloat("v"+i,values[i])
+        val nativeCurve=if(preset=="自定")prefs.getBoolean("nativeCurve",false) else preset=="原生"
+        settings=Controls(Look.from(values,nativeCurve),prefs.getBoolean("on",true),
+            amount=prefs.getInt("amount",100).coerceIn(0,100))
         val requested=state?.getString("current")?.let(Uri::parse)?:external(intent)
         if(requested!=null && valid(requested))open(requested,state?.getLong("time")?:0,state?.getBoolean("play")?:true)
         else home()
@@ -103,7 +109,8 @@ class MainActivity: Activity() {
     private fun remember(){
         prefs.edit().apply {
             settings.look.values().forEachIndexed{i,v->putFloat("v"+i,v)}
-            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",2)
+            putBoolean("nativeCurve",settings.look.nativeCurve)
+            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",3);putInt("amount",settings.amount)
         }.apply()
     }
     private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
@@ -181,11 +188,11 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.3.1  ·  个人自用版
+        val note="""映柔  0.4.0  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
-播放中轻点画面显示控制栏，按住看原片。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
+播放中轻点画面显示控制栏，按住看原片。分屏时可拖动白线。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 
@@ -225,7 +232,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             }
         },{if(player===ex)toast(it)},{if(player===ex)fallback()})
         film=video;video.strength=settings;add(video)
-        gestures(video)
+        gestures()
         ex.addListener(object:Player.Listener{
             override fun onVideoSizeChanged(s:VideoSize){
                 if(s.width<1||s.height<1)return
@@ -283,7 +290,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         ex.clearVideoSurface()
         film?.let {it.dispose();root.removeView(it)};film=null
         plain=SurfaceView(this).also {
-            root.addView(it,0,FrameLayout.LayoutParams(F,F,Gravity.CENTER));gestures(it)
+            root.addView(it,0,FrameLayout.LayoutParams(F,F,Gravity.CENTER))
             ex.setVideoSurfaceView(it)
         }
         if(waitingSurface){waitingSurface=false;ex.prepare()}
@@ -295,6 +302,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         if(w*h==0 || root.width<1)return
         val k=min((root.width-root.paddingLeft-root.paddingRight).toFloat()/w,(root.height-root.paddingTop-root.paddingBottom).toFloat()/h)
         v.layoutParams=FrameLayout.LayoutParams((k*w).roundToInt(),(k*h).roundToInt(),Gravity.CENTER)
+        v.post{if(plain===v)updateWindow(framing)}
     }
     private fun saveRecent(){
         val u=uri?:return;val ex=player?:return
@@ -315,7 +323,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         sync=null;bars.clear();root.keepScreenOn=false
         val old=player;player=null
         old?.release();film?.dispose();film=null;plain=null;uri=null
-        movieSize=Pair(0,0);scrubbing=false
+        movieSize=Pair(0,0);scrubbing=false;framing=VideoWindow()
         settings=settings.copy(split=false,original=false,motion=false)
         resumePlay=false
     }
@@ -341,29 +349,43 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         bars.forEach{it.visibility=if(on)View.VISIBLE else View.GONE}
         if(on){sync?.invoke();schedule()} else ui.removeCallbacks(hide)
     }
-    private fun gestures(v:View){
-        var held=false
-        val g=GestureDetector(this,object:GestureDetector.SimpleOnGestureListener(){
-            override fun onDown(e:MotionEvent)=true
-            override fun onSingleTapConfirmed(e:MotionEvent):Boolean{
-                if(editor){editor=false;controls()}else show(!visible)
-                return true
-            }
-            override fun onDoubleTap(e:MotionEvent):Boolean{toggle();return true}
-            override fun onLongPress(e:MotionEvent){
-                if(film!=null && settings.on && v.isAttachedToWindow){
-                    held=true;adjust(settings.copy(original=true))
-                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                }
-            }
-        })
-        v.setOnTouchListener{_,e->
-            g.onTouchEvent(e)
-            if((e.actionMasked==MotionEvent.ACTION_UP||e.actionMasked==MotionEvent.ACTION_CANCEL) && held){
-                held=false;adjust(settings.copy(original=false))
-            }
-            true
+    private fun videoSize()=VideoSizePx(touch.width,touch.height,movieSize.first,movieSize.second)
+    private fun updateWindow(next:VideoWindow){
+        framing=next
+        film?.window=next
+        restore.visibility=if(next.enlarged)View.VISIBLE else View.GONE
+        // HDR/decoder fallback has its own fitted SurfaceView.
+        plain?.let { v->
+            val size=videoSize()
+            if(!size.valid)return
+            val area=size.crop(next)
+            v.scaleX=next.zoom;v.scaleY=next.zoom
+            v.translationX=(.5f-area.u-area.du/2)*v.width*next.zoom
+            v.translationY=(.5f-area.v-area.dv/2)*v.height*next.zoom
         }
+    }
+    private fun gestures(){
+        touch=FrameLayout(this).apply{
+            isMotionEventSplittingEnabled=false
+            addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->if(plain!=null)sizePlain()}
+        }
+        add(touch)
+        restore=label("还原",13,paper,true).apply{
+            contentDescription="还原视频大小"
+            visibility=View.GONE
+            tap(0x85312b42.toInt(),24,0x48ffffff){updateWindow(framing.reset());schedule()}
+        }
+        touch.addView(restore,FrameLayout.LayoutParams(dp(48),dp(48),Gravity.LEFT or Gravity.CENTER_VERTICAL)
+            .apply{leftMargin=dp(10)})
+        touch.setOnTouchListener(VideoGestures(touch,::videoSize,{framing},::updateWindow,
+            {film!=null && settings.compare},
+            {if(editor){editor=false;controls()}else show(!visible)},::toggle,
+            {held->
+                if(film!=null && settings.on){
+                    adjust(settings.copy(original=held))
+                    if(held)touch.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
+            }))
     }
     private fun toggle(){
         val p=player?:return
@@ -395,7 +417,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val compare=top.put(symbol("split","左右分屏对比").tap{
             if(film==null){toast("兼容播放模式");return@tap}
             adjust(settings.copy(on=true,split=!settings.split));remember();schedule()
-            if(settings.split)toast("左侧原片，右侧美颜")
+            if(settings.split)toast("左右拖动白线对比，左原片 · 右美颜")
         },44,44)
         val transport=row()
         val play=transport.put(symbol("play","播放或暂停",paper,24).tap{toggle()},42,46)
@@ -470,17 +492,20 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             full.visibility=View.GONE
         }
         val f=film
+        touch.layoutParams=FrameLayout.LayoutParams(F,F)
         if(f!=null) {
-            val bottom=if(editor&&!side)dp(264) else 0
+            val bottom=if(editor&&!side)dp(330) else 0
             f.layoutParams=FrameLayout.LayoutParams(F,F).apply{
                 rightMargin=right
                 bottomMargin=bottom
                 if(editor && !side)topMargin=dp(55)
             }
+            touch.layoutParams=FrameLayout.LayoutParams(f.layoutParams as FrameLayout.LayoutParams)
             if(bottom>0)stack.post {
                 if(stack.isAttachedToWindow && editor && f===film){
                     val lp=f.layoutParams as FrameLayout.LayoutParams
                     lp.bottomMargin=stack.height;f.layoutParams=lp
+                    touch.layoutParams=FrameLayout.LayoutParams(lp)
                 }
             }
         }
@@ -502,6 +527,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             loop.setTextColor(if(ex.repeatMode==Player.REPEAT_MODE_ONE)accent else paper)
             boost.setTextColor(if(settings.motion)accent else paper)
             boost.text=when{
+                settings.motion && settings.compare -> "已暂缓"
                 settings.motion && film?.unavailable==true -> "已降级"
                 settings.motion && film?.boosting==true -> "补帧 +"
                 else -> "补帧"
@@ -509,7 +535,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             compare.tint=if(settings.split && settings.on)accent else paper
             status.text=when {
                 film==null -> "兼容播放"
-                !settings.on || settings.original -> "原画"
+                !settings.on || settings.original || settings.amount==0 -> "原画"
                 film!!.count>0 -> "✦  "+preset
                 film!!.count<0 -> "加载中"
                 else -> "美颜已开"
@@ -525,7 +551,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val title=row()
         title.put(label("美颜",17,paper,true));title.gap(6)
         title.put(symbol("reset","恢复高级设置",dim,17).tap{
-            preset=Look.defaultName;adjust(settings.copy(look=Look(),on=true));remember();controls()
+            preset=Look.defaultName;section="肤质";setting=null;adjust(settings.copy(look=Look(),on=true,amount=100));remember();controls()
         },39,40)
         title.gap()
         title.put(label("按住画面看原片",11,dim))
@@ -534,55 +560,98 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         panel.put(title,F,44)
         val presets=row()
         val tags=mutableMapOf<String,TextView>()
-        val attrs=mutableListOf<TextView>()
+        val tabs=row()
+        val tabViews=mutableMapOf<String,TextView>()
+        val grid=row(true)
+        val items=mutableMapOf<Knob?,TextView>()
         val rail=row()
-        val param=rail.put(label("",13,dim),38,40)
-        val slider=rail.put(SeekBar(this).apply{max=100;thumbTintList=ColorStateList.valueOf(accent);progressTintList=ColorStateList.valueOf(accent)},0,46,1f)
-        val number=rail.put(label("",14,accent,true),32,40)
+        val param=rail.put(label("",13,paper),60,40)
+        val slider=rail.put(SeekBar(this).apply{
+            thumbTintList=ColorStateList.valueOf(accent);progressTintList=ColorStateList.valueOf(accent)
+        },0,46,1f)
+        val number=rail.put(label("",14,accent,true),34,40)
         fun refresh(){
             tags.forEach{(s,v)->
                 v.setTextColor(if(preset==s)ink else paper)
                 v.background=shape(if(preset==s)accent else tile,12)
+                v.isSelected=preset==s
             }
-            attrs.forEachIndexed{i,v->
-                v.setTextColor(if(i==setting)accent else dim)
-                v.background=shape(if(i==setting)plum else 0,10)
+            tabViews.forEach{(s,v)->
+                v.setTextColor(if(s==section)accent else dim)
+                v.isSelected=s==section
             }
-            param.text=Look.names[setting]
+            items.forEach{(k,v)->
+                v.setTextColor(if(k==setting)accent else paper)
+                v.background=shape(if(k==setting)plum else 0,10)
+                v.isSelected=k==setting
+            }
+            val k=setting
+            param.text=k?.label?:"总强度"
             slider.contentDescription=param.text
-            val value=(settings.look.values()[setting]*100).roundToInt()
-            slider.progress=value;number.text=value.toString()
+            val value=if(k==null)settings.amount else (settings.look.values()[k.ordinal]*100).roundToInt()
+            slider.max=(k?.max?:100)-(k?.min?:0)
+            slider.progress=value-(k?.min?:0)
+            number.text=value.toString()
+        }
+        fun select(group:String,item:Knob?){
+            section=group;setting=item
+            grid.removeAllViews();items.clear()
+            val keys=mutableListOf<Knob?>()
+            if(group=="肤质")keys.add(null)
+            keys.addAll(Knob.sections.getValue(group))
+            repeat(2){rowIndex->
+                val line=row()
+                repeat(4){column->
+                    val index=rowIndex*4+column
+                    if(index<keys.size){
+                        val key=keys[index]
+                        val button=label(key?.label?:"总强度",13)
+                        line.put(button,0,38,1f);items[key]=button
+                        button.setOnClickListener{setting=key;refresh()}
+                    }else line.gap()
+                }
+                grid.put(line,F,40)
+            }
+            refresh()
         }
         Look.looks.forEach{(s,look)->
-            if(tags.isNotEmpty())presets.gap(6)
-            val item=label(s,14,paper,true)
+            if(tags.isNotEmpty())presets.gap(4)
+            val item=label(s,13,paper,true)
             tags[s]=item
-            presets.put(item,0,40,1f)
-            item.setOnClickListener{preset=s;adjust(settings.copy(look=look,on=true));remember();refresh()}
-        }
-        panel.put(presets,F,46)
-        panel.gap(6)
-        for(j in 0..1){
-            val line=row()
-            for(i in j*4 until j*4+4){
-                val t=label(Look.names[i],14)
-                attrs.add(t);line.put(t,0,37,1f)
-                t.setOnClickListener{setting=i;refresh()}
+            presets.put(item,0,39,1f)
+            item.setOnClickListener{
+                preset=s;adjust(settings.copy(look=look,on=true,amount=100))
+                remember();select("肤质",null)
             }
-            panel.put(line,F,41)
         }
+        Knob.sections.forEach{(s,keys)->
+            val tab=label(s,14,dim,true)
+            tabs.put(tab,0,40,1f);tabViews[s]=tab
+            tab.setOnClickListener{select(s,if(s=="肤质")null else keys.first())}
+        }
+        panel.put(presets,F,44)
+        panel.put(tabs,F,42)
+        panel.put(grid,F,W)
         panel.put(rail,F,48)
         slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(bar:SeekBar,value:Int,user:Boolean){
                 if(!user)return
-                preset="自定";adjust(settings.copy(look=settings.look.edit(setting,value/100f),on=true))
-                number.text=value.toString()
-                tags.values.forEach{it.setTextColor(paper);it.background=shape(tile,12)}
+                val k=setting
+                val n=value+(k?.min?:0)
+                if(k==null)adjust(settings.copy(amount=n,on=true))
+                else {
+                    if(preset!="自定"){
+                        tags[preset]?.apply{setTextColor(paper);background=shape(tile,12);isSelected=false}
+                        preset="自定"
+                    }
+                    adjust(settings.copy(look=settings.look.edit(k.ordinal,n/100f),on=true))
+                }
+                number.text=n.toString()
             }
             override fun onStartTrackingTouch(bar:SeekBar){}
             override fun onStopTrackingTouch(bar:SeekBar){remember()}
         })
-        refresh()
+        select(section,setting)
         return panel
     }
 }

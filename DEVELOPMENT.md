@@ -1,8 +1,18 @@
 # 映柔开发指南
 
-[项目首页](README.md) · [构建与签名](BUILD.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
+[项目首页](README.md) · [构建与签名](BUILD.md) · [原生参数与手势](NATIVE.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
 
-本指南对应 SuYan 仓库中的映柔 0.3.1。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+本指南对应 SuYan 仓库中的映柔 0.4.0。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+
+## 0.4.0 变更与验证
+
+- 新增「原生」预设和 22 个调节项。总强度默认 100，保留旧版自定义参数。参数来源、默认关闭项和效果限制见[原生风格说明](NATIVE.md)。
+- 对比移到显示阶段。两侧使用同一帧，白线可拖动，快速松手时以最后一次触摸位置为准。支持最高 6 倍双指缩放、单指平移和左侧一键还原。
+- 发布构建及 26 项单元测试通过。Mesa 检查了 18 组裁剪与分屏状态。两段素材离线回放共 578 帧，其中 2 帧依靠跟踪延续定位。Android 9 模拟器验证了覆盖安装和手势，尚未测量实体手机的实时帧率与功耗。
+
+## 每次开发完成后
+
+按[项目交付约定](AGENTS.md)同步更新本指南，记录实际执行的测试和未验证的范围。检查待提交差异后，将代码、测试和配套文档一起推送到 GitHub，核对远端分支并保留提交链接。
 
 ## 从一次播放读懂代码
 
@@ -34,13 +44,21 @@ Kotlin 入口位于 [cn.lumina.player](app/src/main/java/cn/lumina/player)，渲
 
 `Tile.project` 将裁剪区内坐标映射回整帧归一化坐标，原点在左上角。计算横纵距离前分别乘画面宽和高。局部裁剪只影响检测输入。画面构图、黑边判断、参考图和渲染坐标始终以整帧为准。
 
-短暂漏检时，跟踪器尝试将上次有效位置配准到当前画面。自上次确认起超过 120 毫秒后逐步减弱，到 285 毫秒停止沿用旧位置。画面差异过大时可提前退出。重新找到人脸时逐步恢复。角度增益单独影响瘦脸和瘦鼻。判断问题时要分别检查是否有轨迹、轨迹强度、脸型系数与局部肤色蒙版。
+短暂漏检时，跟踪器尝试将上次有效位置配准到当前画面。自上次确认起超过 120 毫秒后逐步减弱，到 285 毫秒停止沿用旧位置。画面差异过大时可提前退出。重新找到人脸时逐步恢复。角度增益会限制瘦脸、瘦鼻和扩展几何调整。判断问题时要分别检查是否有轨迹、轨迹强度、脸型系数与局部肤色蒙版。
 
 ### 预设和着色器
 
-1. 调整预设先看 `Portrait.kt` 的 `Look.looks`。参数顺序为磨皮、美白、红润、瘦脸、大眼、瘦鼻、清晰、唇色。增加参数时同步检查 `values`、`from`、`names`、偏好存储、编辑面板和桌面工具。
+1. 预设和参数定义在 [Look.kt](app/src/main/java/cn/lumina/player/Look.kt)。`Knob` 的顺序对应本机偏好键，前八项沿用旧版顺序。后 22 项按顺序装入六组 `vec4`，最后一组的第三个分量标记原生风格的色调与磨皮响应，第四个保留。调整总强度时只缩放渲染副本，分项配方和负值保留。新增项要同步检查 `sections`、取值范围、偏好存储、桌面工具与着色器。原始配方见[参数表](NATIVE.md)。
 2. 改磨皮范围检查 `Film.paint`、`DOWN_FRAG`、`BOX_FRAG`、`AB_FRAG` 和 `NEIGHBOURS`。改脸型或眼睛先核对 `FaceMesh.pose`、`eyes` 与 [FINAL_FRAG.frag](app/src/main/assets/glsl/FINAL_FRAG.frag) 中的像素单位及数组布局。
 3. 增减 uniform 或渲染步骤时同步修改 [tools/replay.py](tools/replay.py) 的 `paint`，避免桌面预览与安卓代码走不同路径。
+
+### 显示与触摸
+
+[VideoWindow.kt](app/src/main/java/cn/lumina/player/VideoWindow.kt) 以整幅视频为基准保存缩放比和中心，分割线另存为可见宽度中的比例。屏幕坐标原点位于左上，`Film.display` 转换到 GL 视口时才反转纵坐标。`PRESENT` 和 `MID` 共享相同的取样区域。面板边距、系统栏与横竖屏变化后重新计算可见区域。
+
+[VideoGestures.kt](app/src/main/java/cn/lumina/player/VideoGestures.kt) 在触摸开始时按距分割线 24 dp 判断命中。移动超过系统阈值后，在分屏拖动和画面平移中选择一项。第二指落下会终止单指操作，重新记录双指中点与距离。抬起一指后使用剩余手指的实际位置，避免跳动。左侧还原按钮与视频共用布局，播放栏隐藏时仍可用。
+
+原画纹理来自跟处理帧相同的 `input`。拖动时只改变最后一次采样，暂停画面已有配对且人脸结果未更新时跳过整套美颜。分屏和按住看原片时暂缓补帧，防止两个时刻的内容拼在同一屏。切换片源时恢复 1 倍及居中分割。
 
 ## 测试与定位
 
@@ -51,7 +69,7 @@ Kotlin 入口位于 [cn.lumina.player](app/src/main/java/cn/lumina/player)，渲
 ./gradlew testDebugUnitTest --tests 'cn.lumina.player.FaceSearchTest'
 ```
 
-[测试目录](app/src/test/java/cn/lumina/player) 中，`FaceSearchTest` 覆盖局部图像提取、坐标还原、重新搜索和恢复强度，`FaceMeshTest` 检查网格输入与边界，`StabilityTest` 检查时序、双人、漏检、缩放与切镜。
+[测试目录](app/src/test/java/cn/lumina/player) 中，`FaceSearchTest` 覆盖局部图像提取、坐标还原、重新搜索和恢复强度，`FaceMeshTest` 检查网格输入与边界，`StabilityTest` 检查时序、双人、漏检、缩放与切镜。`LookTest` 检查预设数值、兼容性和强度。`VideoWindowTest` 检查视口、缩放中心、平移边界和分割线。
 
 ### 桌面回放
 
@@ -63,7 +81,8 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install mediapipe==0.10.32 opencv-contrib-python PyOpenGL numpy
 python tools/verify_shaders.py
-python tools/replay.py test-media/sample.mp4 frames --preset 高级
+python tools/check_display.py
+python tools/replay.py test-media/sample.mp4 frames --preset 原生
 python tools/replay.py test-media/sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 ```
 
@@ -77,6 +96,9 @@ python tools/replay.py test-media/sample.mp4 sparse --preset 高级 --sample-ms 
 | `center_x`、`center_y`、`width_px`、`shape` | 对照原视频运动，检查第一张脸的眼线中点、脸宽和实际瘦脸系数是否突变 |
 
 ### 真机检查
+
+- 选中「原生」核对 100、额头 −25、嘴巴宽度 −5、豆沙粉 50。修改并重启，核对负值。总强度调至 0 验证原画，再点「原生」恢复默认值。
+- 逐项检查暂停和播放两种状态。拖动分割线到两侧边缘，双指放大，松开一指后继续平移，再点还原。确认原片和处理画面没有错帧、分割线不随平移移动、还原不改变播放位置。打开或关闭美颜面板后重复上述动作。
 
 - 用同一段片源先关补帧、开高级，依次检查正脸、歪头、低头、短暂遮挡、完全离开、重新入画。测试黑边和快速推拉时检查轮廓是否漂移。
 - 测试暂停、长按原画、分屏、反向拖动、循环、旋转和切换片源。确认切镜后没有沿用上一张脸。

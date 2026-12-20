@@ -33,7 +33,7 @@ public class MeshStream {
     var input = new DataInputStream(new BufferedInputStream(System.in));
     var look= new Look();
     if(args.length>0)look=Look.Companion.getLooks().get(args[0]);
-    write(look.values());out.flush();
+    write(Arrays.copyOf(look.values(),8));write(look.getUniforms());out.flush();
     FaceMesh mesh=new FaceMesh();
     FaceSearch search=new FaceSearch();
     Sample s=null;
@@ -57,7 +57,7 @@ public class MeshStream {
         write(mesh.getFill());write(mesh.getCut());write(mesh.getLips());
         write(Arrays.copyOf(mesh.getEyes(),8*mesh.getNf()));
         write(Arrays.copyOf(mesh.getPose(),16*mesh.getNf()));
-        write(mesh.getContent());
+        write(mesh.getContent());write(Arrays.copyOf(mesh.getFeatures(),8*mesh.getNf()));
       }
       out.flush();
     }

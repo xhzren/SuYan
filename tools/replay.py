@@ -153,8 +153,8 @@ def allocate(width, height):
     matte = Frame(x, y)
 
 
-def paint(im, look, height, parts, eyes, pose, bounds):
-    smooth, light, blush, slim, eye, nose, detail, lip = look
+def paint(im, look, height, parts, eyes, pose, bounds, features):
+    smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
     dy = 1 / y
@@ -184,7 +184,9 @@ def paint(im, look, height, parts, eyes, pose, bounds):
         Ruddy=blush,
         Lip=lip,
         Sharpen=detail,
-        Split=-1.0,
+        Extended=int(np.any(look[8:30])),
+        Adjust=look[8:],
+        Features=features,
         FaceCount=len(eyes) // 8,
         Eyes=eyes,
         Pose=pose,
@@ -250,7 +252,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False):
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape\n")
-        look = arr()
+        look = np.concatenate((arr(),arr()))
         while True:
             ok, im = cap.read()
             if not ok:
@@ -290,9 +292,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False):
             if get(">?"):
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
-                eyes, pose, bounds = arr(), arr(), arr()
+                eyes, pose, bounds, features = arr(), arr(), arr(), arr()
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds)
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features)
                 log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
@@ -312,7 +314,7 @@ if __name__ == "__main__":
     ap.add_argument("video", type=pathlib.Path)
     ap.add_argument("output_dir", type=pathlib.Path)
     ap.add_argument(
-        "--preset", default="高级", choices=["高级", "自然", "精致", "清透", "暖颜"]
+        "--preset", default="高级", choices=["高级", "原生", "自然", "精致", "清透", "暖颜"]
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
