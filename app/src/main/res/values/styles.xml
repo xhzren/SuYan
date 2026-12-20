@@ -1,0 +1,10 @@
+<resources>
+ <style name="PlayerTheme" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#100F17</item>
+    <item name="android:statusBarColor">#100F17</item>
+    <item name="android:navigationBarColor">#100F17</item>
+    <item name="android:colorAccent">#C3A7FF</item>
+    <item name="android:fontFamily">sans</item>
+    <item name="android:windowNoTitle">true</item>
+ </style>
+</resources>

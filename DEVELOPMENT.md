@@ -1,0 +1,89 @@
+# 映柔开发指南
+
+[项目首页](README.md) · [构建与签名](BUILD.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
+
+本指南对应 SuYan 仓库中的映柔 0.3.1。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+
+## 从一次播放读懂代码
+
+Kotlin 入口位于 [cn.lumina.player](app/src/main/java/cn/lumina/player)，渲染程序位于 [assets/glsl](app/src/main/assets/glsl)。
+
+| 步骤 | 阅读入口 | 数据与职责 |
+| --- | --- | --- |
+| 选择片源 | [MainActivity.kt](app/src/main/java/cn/lumina/player/MainActivity.kt) 的 `open` | 校验本地内容 URI 或 HTTP(S) 视频直链，建立 ExoPlayer。显示表面就绪后开始准备播放 |
+| 接收画面 | [Film.kt](app/src/main/java/cn/lumina/player/Film.kt) 的 `onSurfaceCreated`、`render` | 从 SurfaceTexture 接收外部纹理，应用解码变换，保存当前帧和前一帧。美颜处理长边上限为 1920 像素 |
+| 分析人脸 | [Portrait.kt](app/src/main/java/cn/lumina/player/Portrait.kt)、[FaceSearch.kt](app/src/main/java/cn/lumina/player/FaceSearch.kt) | 分析图长边最多 480 像素。单线程执行 MediaPipe，返回最多两张脸、边界和定位参考图 |
+| 匹配帧与人脸 | [FrameTimeline.kt](app/src/main/java/cn/lumina/player/FrameTimeline.kt)、[Tracking.kt](app/src/main/java/cn/lumina/player/Tracking.kt)、[Registration.kt](app/src/main/java/cn/lumina/player/Registration.kt) | 按播放段和时间选择检测结果，对轮廓与姿态做滤波，依据画面变化修正检测间隙的位置 |
+| 生成美颜图像 | `Portrait.kt` 内的 `FaceMesh`、[Graphics.kt](app/src/main/java/cn/lumina/player/Graphics.kt)、`Film.paint` | 生成脸部、五官保护和嘴唇蒙版，上传姿态参数，执行引导滤波及局部形变 |
+| 输出与补帧 | `Film.display`、[Motion.kt](app/src/main/java/cn/lumina/player/Motion.kt) | 按视频宽高比显示。实验性补帧默认关闭，开启时通过 LiteRT 估算运动，用相邻两张已处理的纹理合成中间帧 |
+
+遇到选中的 PQ 或 HLG 视频轨，播放器改用原画。GL 初始化或解码失败时查看 `MainActivity.fallback`。不要把兼容播放下缺少美颜误判为人脸检测失败。
+
+## 修改时要保持的约定
+
+### 帧时序与线程
+
+- GL 线程独占纹理和帧缓冲。人脸检测器空闲时才借出分析缓冲区，后台线程使用完毕后释放占用。检测忙时不积压旧帧，GL 线程仍可为当前帧生成灰度参考图。
+- 播放中通常延迟一帧显示，暂停时排空延迟。不能因检测刚完成就把显示切换到未来帧。不要把解码器时间戳与系统绝对时间直接相减。
+- 拖动和循环换段时调用 `Film.flush()`。旧播放段的模型结果不能用于新画面。调整滑杆和重绘暂停帧不应重复推进跟踪器。
+- MediaPipe 的视频时钟单调递增。选择要显示的检测结果时使用画面自己的时间和播放段编号。两种时钟用途不同。
+
+### 小脸、歪头和短暂遮挡
+
+全景用 VIDEO 模式。需要查找小脸时，独立的 IMAGE 模式实例检查局部区域。搜索从中心向外展开，找到人脸后锁定区域，约每 450 毫秒复查全景。局部失败时可在上次确认的鼻尖附近重试，按距离和尺寸变化排除不合理的结果。局部模型不可用时保留全景检测。
+
+`Tile.project` 将裁剪区内坐标映射回整帧归一化坐标，原点在左上角。计算横纵距离前分别乘画面宽和高。局部裁剪只影响检测输入。画面构图、黑边判断、参考图和渲染坐标始终以整帧为准。
+
+短暂漏检时，跟踪器尝试将上次有效位置配准到当前画面。自上次确认起超过 120 毫秒后逐步减弱，到 285 毫秒停止沿用旧位置。画面差异过大时可提前退出。重新找到人脸时逐步恢复。角度增益单独影响瘦脸和瘦鼻。判断问题时要分别检查是否有轨迹、轨迹强度、脸型系数与局部肤色蒙版。
+
+### 预设和着色器
+
+1. 调整预设先看 `Portrait.kt` 的 `Look.looks`。参数顺序为磨皮、美白、红润、瘦脸、大眼、瘦鼻、清晰、唇色。增加参数时同步检查 `values`、`from`、`names`、偏好存储、编辑面板和桌面工具。
+2. 改磨皮范围检查 `Film.paint`、`DOWN_FRAG`、`BOX_FRAG`、`AB_FRAG` 和 `NEIGHBOURS`。改脸型或眼睛先核对 `FaceMesh.pose`、`eyes` 与 [FINAL_FRAG.frag](app/src/main/assets/glsl/FINAL_FRAG.frag) 中的像素单位及数组布局。
+3. 增减 uniform 或渲染步骤时同步修改 [tools/replay.py](tools/replay.py) 的 `paint`，避免桌面预览与安卓代码走不同路径。
+
+## 测试与定位
+
+先按 [BUILD.md](BUILD.md) 准备 JDK 和 Android SDK。在仓库根目录执行以下命令。
+
+```sh
+./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest --tests 'cn.lumina.player.FaceSearchTest'
+```
+
+[测试目录](app/src/test/java/cn/lumina/player) 中，`FaceSearchTest` 覆盖局部图像提取、坐标还原、重新搜索和恢复强度，`FaceMeshTest` 检查网格输入与边界，`StabilityTest` 检查时序、双人、漏检、缩放与切镜。
+
+### 桌面回放
+
+可选环境为 Linux、Mesa EGL/GLES 3、JDK 17、Python 3.12。准备自己有权使用的短 SDR 恒定帧率视频，长边不超过 1920 像素。以下示例把输入放在 `test-media/sample.mp4`。两次运行的输出目录须事先不存在。
+
+```sh
+./gradlew compileDebugKotlin
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install mediapipe==0.10.32 opencv-contrib-python PyOpenGL numpy
+python tools/verify_shaders.py
+python tools/replay.py test-media/sample.mp4 frames --preset 高级
+python tools/replay.py test-media/sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
+```
+
+[MeshStream.java](tools/MeshStream.java) 使用 Gradle 编译出的 Kotlin 类决定检测区域和跟踪结果，Python 运行模型并调用应用的着色器。首条回放生成 PNG 和 CSV，第二条只记日志。若更新 Kotlin 版本，检查脚本中的标准库缓存路径。这里的计算耗时不能用作真机帧率。
+
+| `tracking.csv` 列 | 排查方法 |
+| --- | --- |
+| `time_ms`、`detection_ms` | 两者相差过大时，检查检测周期与配准效果 |
+| `detected`、`passes` | `-1` 表示这帧没有运行检测，`0` 表示运行后未找到脸。模型调用次数可用于估算重试开销 |
+| `faces`、`strength` | 检查渲染端是否仍有可用轨迹。即使当帧漏检，短时间内仍可能有轨迹 |
+| `center_x`、`center_y`、`width_px`、`shape` | 对照原视频运动，检查第一张脸的眼线中点、脸宽和实际瘦脸系数是否突变 |
+
+### 真机检查
+
+- 用同一段片源先关补帧、开高级，依次检查正脸、歪头、低头、短暂遮挡、完全离开、重新入画。测试黑边和快速推拉时检查轮廓是否漂移。
+- 测试暂停、长按原画、分屏、反向拖动、循环、旋转和切换片源。确认切镜后没有沿用上一张脸。
+- 单独打开补帧，观察重影、发热、音画同步和回退。记录机型、系统、片源尺寸、帧率、预设及问题时间点。提交报告前清除视频地址中的令牌等隐私信息。
+
+## 模型和数据管理
+
+[SHA256SUMS](SHA256SUMS) 记录仓库内模型、图模板和 Wrapper JAR 的校验值。[flow_graph.py](tools/flow_graph.py) 仅供维护补帧图时使用，会重写 `graph.tpl` 和 `slots.json`。需要 `tflite`、`flatbuffers`、`numpy` 和 `ai-edge-litert`。重建时应一起复核两个输出、合成运动测试与校验值。
+
+保留 [第三方许可](app/src/main/assets/licenses) 和 Framegen 的原始权重及声明。仓库没有附带发布密钥。测试视频、截图、关键点、跟踪日志和签名文件都应留在本机。提交前运行 `git diff --cached --stat`，逐项确认新增的文件。

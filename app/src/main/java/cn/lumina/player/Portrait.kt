@@ -1,0 +1,239 @@
+package cn.lumina.player
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import com.google.mediapipe.framework.image.*
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import java.nio.*
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.*
+
+data class Look(
+    val smooth:Float=.94f, val light:Float=.13f, val blush:Float=.10f,
+    val slim:Float=.79f, val eyes:Float=.71f, val nose:Float=.73f,
+    val detail:Float=.46f, val lips:Float=.20f
+) {
+    fun values() = floatArrayOf(smooth, light, blush, slim, eyes, nose, detail, lips)
+    fun edit(index:Int,v:Float) = from(values().apply { this[index]=v })
+    companion object {
+        val names=listOf("磨皮","美白","红润","瘦脸","大眼","瘦鼻","清晰","唇色")
+        const val defaultName="高级"
+        val looks=linkedMapOf(defaultName to Look(),
+            "自然" to Look(.54f,.19f,.13f,.24f,.20f,.14f,.22f,.12f),
+            "清透" to Look(.40f,.42f,.12f,.16f,.15f,.10f,.22f,.17f),
+            "暖颜" to Look(.54f,.22f,.52f,.19f,.16f,.13f,.10f,.36f),
+            "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
+        fun from(v:FloatArray)=Look(v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7])
+    }
+}
+data class Controls(val look:Look, val on:Boolean=true,val split:Boolean=false,
+                    val original:Boolean=false,val motion:Boolean=false)
+data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
+                  val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null)
+
+// Estimate solid bars in the analysis buffer. Require a hard transition on both sides
+// so a dark background on just one side doesn't get mistaken for a video boundary.
+fun contentRect(pixels:ByteBuffer,w:Int,h:Int):FloatArray {
+    val rect=floatArrayOf(0f,0f,1f,1f)
+    fun scan(horizontal:Boolean){
+        val n=if(horizontal)w else h
+        val m=if(horizontal)h else w
+        fun edge(reverse:Boolean):Int{
+            for (i in 0..n/3){
+                val pos=if(reverse)n-1-i else i
+                var lit=0
+                for(k in 0..23){
+                    val j=(2*k+1)*m/48
+                    val q=4*(if(horizontal)j*w+pos else pos*w+j)
+                    if((pixels.get(q).toInt() and 255)>12 || (pixels.get(q+1).toInt() and 255)>12 ||
+                       (pixels.get(q+2).toInt() and 255)>12)lit++
+                }
+                if(lit>3)return i
+            }
+            return 0
+        }
+        val a=edge(false)
+        if(a<2)return
+        val b=edge(true)
+        if(b<2 || abs(a-b)>max(3,n/45))return
+        val axis=if(horizontal)0 else 1
+        rect[axis]=a.toFloat()/n;rect[axis+2]=1f-b.toFloat()/n
+    }
+    scan(true);scan(false)
+    return rect
+}
+
+// The GL thread lends a small RGBA buffer only when the worker is idle.
+class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit) {
+    private val ctx=context.applicationContext
+    private val queue=Executors.newSingleThreadExecutor()
+    private val busy=AtomicBoolean()
+    @Volatile var ready=false
+    @Volatile internal var results:Results?=null
+    private var engine: FaceLandmarker?=null
+    private var input:ByteBuffer?=null
+    private val search=FaceSearch()
+    private var local:FaceLandmarker?=null
+    private var localDisabled=false
+    private var patch:ByteBuffer?=null
+    private var lastTime=0L
+    private var errors=0
+    private fun make(mode:RunningMode=RunningMode.VIDEO):FaceLandmarker {
+        val base=BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()
+        return FaceLandmarker.createFromOptions(ctx,FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(base).setRunningMode(mode).setNumFaces(2)
+            .setMinFaceDetectionConfidence(if(mode==RunningMode.IMAGE).48f else .50f).setMinFacePresenceConfidence(.50f)
+            .setMinTrackingConfidence(.5f).build())
+    }
+    init {
+        queue.execute {
+            try { engine=make(); ready=true; repaint() }
+            catch (e:Throwable) {Log.e("Lumina","Face model",e); notify("人脸模型加载失败，播放原画")}
+        }
+    }
+    fun acquire(w:Int,h:Int):ByteBuffer? {
+        if(!ready || !busy.compareAndSet(false,true))return null
+        val size=w*h*4
+        if(input?.capacity()!=size) input=direct(size)
+        return input!!.apply { clear() }
+    }
+    private fun detect(pixels:ByteBuffer,w:Int,h:Int,tile:Tile?):List<FloatArray>{
+        val data=if(tile==null)pixels.duplicate() else {
+            val bytes=tile.side*tile.side*4
+            if((patch?.capacity()?:0)<bytes)patch=direct(bytes)
+            tile.extract(pixels,w,patch!!)
+        }
+        return ByteBufferImageBuilder(data,tile?.side?:w,tile?.side?:h,MPImage.IMAGE_FORMAT_RGBA)
+            .build().use { img ->
+                val found=if(tile==null)engine!!.detectForVideo(img,lastTime) else {
+                    if(local==null)local=make(RunningMode.IMAGE)
+                    local!!.detect(img)
+                }
+                found.faceLandmarks().mapNotNull { face ->
+                    if(face.size<468) null else FloatArray(face.size*2).also { a ->
+                        face.forEachIndexed { i,p -> a[i*2]=p.x();a[i*2+1]=p.y() }
+                    }
+                }
+            }
+    }
+    fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide) {
+        queue.execute {
+            try {
+                // Keep the model warm on repeat and seek. Epochs isolate results,
+                // including a detection that was still running during a seek.
+                // MediaPipe needs a strictly monotonic clock even after a backward seek.
+                lastTime=max(SystemClock.elapsedRealtime(),lastTime+1)
+                val faces=if(localDisabled)detect(pixels,w,h,null) else
+                    search.locate(w,h,id,pts){ tile ->
+                        if(tile==null)detect(pixels,w,h,null)
+                        else if(localDisabled)emptyList()
+                        else try {detect(pixels,w,h,tile)}
+                        catch(e:Throwable){
+                            // The optional interpreter must never disable normal detection.
+                            Log.w("Lumina","Local face search unavailable",e)
+                            localDisabled=true
+                            runCatching{local?.close()};local=null
+                            emptyList()
+                        }
+                    }
+                val result=Sample(id,pts,faces,contentRect(pixels,w,h),guide)
+                results=Results(result,results?.newest)
+                errors=0
+            }catch(e:Throwable) {
+                Log.e("Lumina","Face detection",e)
+                if(++errors>=2){ ready=false; notify("当前设备无法运行人脸检测，已恢复原画") }
+            }finally { busy.set(false); repaint() }
+        }
+    }
+    fun close(){ready=false;queue.execute {local?.close();local=null;engine?.close();engine=null};queue.shutdown()}
+}
+fun direct(n:Int):ByteBuffer=ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())
+
+// Adapted from Rouguang's face.js (MIT) for a fixed-size GPU mesh, with a third
+// lip channel and nose handles. MediaPipe coordinates use the top-left origin.
+class FaceMesh {
+    val fill=direct(2*36*3*9*5*4).asFloatBuffer()
+    val cut=direct(2*80*9*5*4).asFloatBuffer()
+    val lips=direct(2*24*9*5*4).asFloatBuffer()
+    // Four vec4s per face. Origin and horizontal axis, dimensions and strengths,
+    // nose and mouth centres, then eye strengths and the confidence fade.
+    val pose=FloatArray(2*16)
+    val eyes=FloatArray(4*4)
+    var nf=0
+    var content=floatArrayOf(0f,0f,1f,1f)
+    var faceHeight=0f
+    private val tracking=Tracking()
+    private val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
+    private val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
+    private val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
+    @JvmOverloads
+    fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide):Boolean {
+        val points=tracking.resolve(s,pts,w,h,target)
+        content=tracking.rect
+        fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
+        for(t in points) {
+            val a=t.p
+            val f=t.strength
+            fun x(i:Int)=a[i*2]
+            fun y(i:Int)=a[i*2+1]
+            fun d(i:Int,j:Int)=hypot((x(i)-x(j))*w,(y(i)-y(j))*h)
+            val width=d(234,454);val height=d(10,152)
+            if(width<14||height<14) continue
+            faceHeight=max(faceHeight,height)
+            fun ring(buf:FloatBuffer,loop:IntArray,inside:Float,outside:Float,kind:Int,ox:Float=0f,oy:Float=0f){
+                var cx=0f;var cy=0f
+                loop.forEach{cx+=x(it);cy+=y(it)};cx/=loop.size;cy/=loop.size
+                fun emit(i:Int,scale:Float,t:Float) {
+                    buf.put(cx+ox+(x(i)-cx)*scale).put(cy+oy+(y(i)-cy)*scale)
+                    when(kind){
+                        0->buf.put(f*t).put(0f).put(0f)
+                        1->buf.put(0f).put(f*t).put(0f)
+                        2->buf.put(1f-t).put(1f).put(1f)
+                        else->buf.put(0f).put(0f).put(f*t)
+                    }
+                }
+                for(k in loop.indices){
+                    val i=loop[k];val j=loop[(k+1)%loop.size]
+                    emit(i,0f,1f);emit(i,inside,1f);emit(j,inside,1f)
+                    emit(i,inside,1f);emit(i,outside,0f);emit(j,inside,1f)
+                    emit(j,inside,1f);emit(i,outside,0f);emit(j,outside,0f)
+                }
+            }
+            ring(fill,contour,.91f,1.045f,0)
+            ring(fill,contour,.95f,1.12f,1)
+            ring(fill,contour,.52f,1.0f,1,(x(152)-x(10))*.41f,(y(152)-y(10))*.41f)
+            val front=t.angleGain
+            val base=nf*16
+            val eyeSpan=max(1f,d(33,263))
+            val ex=(x(263)-x(33))*w/eyeSpan
+            val ey=(y(263)-y(33))*h/eyeSpan
+            val cx=(x(33)+x(263))*.5f*w
+            val cy=(y(33)+y(263))*.5f*h
+            pose[base]=cx;pose[base+1]=cy
+            pose[base+2]=ex;pose[base+3]=ey
+            pose[base+4]=width
+            pose[base+5]=max(.40f*height,(y(152)*h-cy)*ex-(x(152)*w-cx)*ey)
+            pose[base+6]=p.slim*f*front;pose[base+7]=p.nose*f*front
+            pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
+            pose[base+10]=(x(13)+x(14))*.5f*w;pose[base+11]=(y(13)+y(14))*.5f*h
+            pose[base+12]=p.eyes*f;pose[base+13]=f
+            for((side,loop) in eyeLoops.withIndex()){
+                ring(cut,loop,1.04f,1.65f,2)
+                val i=nf*8+side*4
+                eyes[i]=(x(loop[0])+x(loop[8]))*.5f*w
+                eyes[i+1]=(y(loop[4])+y(loop[12]))*.5f*h
+                eyes[i+2]=max(1f,d(loop[0],loop[8]))
+                eyes[i+3]=(d(loop[4],loop[12])/eyes[i+2]*4.5f).coerceIn(.15f,1f)
+            }
+            brows.forEach{ring(cut,it,.84f,1.27f,2)}
+            ring(cut,mouth,.90f,1.20f,2);ring(lips,mouth,.76f,1.02f,3)
+            nf++
+        }
+        fill.flip();cut.flip();lips.flip()
+        return fill.hasRemaining()
+    }
+}

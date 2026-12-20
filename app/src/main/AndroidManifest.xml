@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-feature android:glEsVersion="0x00030000" android:required="true" />
+<application android:allowBackup="false" android:label="映柔" android:usesCleartextTraffic="true" android:theme="@style/PlayerTheme" android:icon="@drawable/mark">
+ <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
+ <intent-filter>
+ <action android:name="android.intent.action.MAIN"/>
+ <category android:name="android.intent.category.LAUNCHER"/>
+ </intent-filter>
+ <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:scheme="content"/><data android:scheme="http"/><data android:scheme="https"/></intent-filter>
+ <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:mimeType="text/plain"/></intent-filter>
+ </activity>
+</application>
+</manifest>

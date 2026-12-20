@@ -1,0 +1,349 @@
+package cn.lumina.player
+
+import android.content.Context
+import android.opengl.GLSurfaceView
+import android.opengl.GLES30.*
+import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+import android.graphics.SurfaceTexture
+import android.os.*
+import android.view.Surface
+import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.*
+
+class Film(context:Context, private val attach:(Surface)->Unit, private val notice:(String)->Unit,
+           private val failed:()->Unit):GLSurfaceView(context), GLSurfaceView.Renderer {
+    @Volatile private var closed=false
+    @Volatile private var broken=false
+    @Volatile var running=false
+    @Volatile var speed=1f
+    @Volatile var strength=Controls(Look())
+    @Volatile var sourceSize=Pair(0,0)
+    @Volatile var count=-1
+    @Volatile var boosting=false
+    @Volatile private var epoch=0
+    private val pending=AtomicBoolean()
+    private val transform=FloatArray(16)
+    private val face=FaceMesh()
+    private lateinit var finder:Portrait
+    private var oes=0
+    private var st:SurfaceTexture?=null
+    private var surface:Surface?=null
+    private var screenW=1
+    private var screenH=1
+    private var w=0;private var h=0
+    private val frames=FrameTimeline()
+    private var generation=0
+    private var guide:Guide?=null
+    private var olderGuide:Guide?=null
+    private lateinit var scratch:java.nio.ByteBuffer
+    private var outputValid=false
+    private var waitUntil=-1L
+    @Volatile private var waiting=false
+    private var displayed=-1L
+    @Volatile private var lastAnalyze=-1L
+    private var lastEpoch=-1
+    private var hasImage=false
+    @Volatile private var serial=0L
+    private var shownIdx=0
+    @Volatile private var model:Motion?=null
+    @Volatile private var preparingMotion=false
+    @Volatile var unavailable=false
+    private var slow=0
+
+    private var pairValid=false
+    private lateinit var quad:Quad
+    private lateinit var decode:Pass
+    private lateinit var present:Pass
+    private lateinit var shrink:Pass
+    private lateinit var box:Pass
+    private lateinit var coeff:Pass
+    private lateinit var pores:Pass
+    private lateinit var mask:Pass
+    private lateinit var beauty:Pass
+    private lateinit var copy:Pass
+    private lateinit var mid:Pass
+    private lateinit var raw:Frame
+    private lateinit var previous:Frame
+    private lateinit var small:Frame
+    private lateinit var tmp:Frame
+    private lateinit var aux:Frame
+    private lateinit var mean:Frame
+    private lateinit var ab:Frame
+    private lateinit var matte:Frame
+    private lateinit var flowInput:Frame
+    private lateinit var out:Array<Frame>
+    private val fbos=ArrayList<Frame>()
+    private var field=0
+    private var mix=0
+    private var redraw=false
+
+    private fun info(msg:String){post{if(!closed)notice(msg)}}
+    init{
+        setEGLContextClientVersion(3)
+        setEGLConfigChooser(8,8,8,8,0,0)
+        preserveEGLContextOnPause=true
+        setRenderer(this)
+        renderMode=RENDERMODE_WHEN_DIRTY
+        finder=Portrait(context,::info){if(!closed && (!running || waiting || lastAnalyze<0))requestRender()}
+    }
+    fun configure(c:Controls){
+        if(c.motion && !strength.motion && !preparingMotion && model==null){
+            preparingMotion=true
+            // Creating the interpreter should not stall the decoder's surface or GL thread.
+            val assets=context.applicationContext.assets
+            Thread({
+                try{
+                    val engine=Motion(assets)
+                    synchronized(this){if(closed)engine.close() else model=engine}
+                }catch(e:Throwable){
+                    unavailable=true
+                    Log.e("Lumina","Load motion",e)
+                    info("此设备暂时无法启用补帧")
+                }finally{preparingMotion=false}
+            },"MotionLoader").start()
+        }
+        strength=c
+        requestRender()
+    }
+    fun flush(){epoch++;count=0;requestRender()}
+    fun dispose(){
+        closed=true
+        finder.close()
+        queueEvent {
+            st?.setOnFrameAvailableListener(null)
+            surface?.release();st?.release();surface=null;st=null
+            synchronized(this){model?.close();model=null}
+        }
+    }
+    private fun fail(e:Throwable){
+        Log.e("Lumina","GL pipeline",e)
+        if(!broken){broken=true;post{if(!closed)failed()}}
+    }
+    override fun onSurfaceCreated(gl:GL10?,config:EGLConfig?){
+        if(closed)return
+        try{
+            surface?.release();st?.release()
+            fbos.clear();w=0;h=0;hasImage=false;outputValid=false;pending.set(false)
+            quad=Quad()
+            fun pass(n:String)=Pass(context.assets,n)
+            decode=pass("DECODE");present=pass("PRESENT");copy=pass("COPY_FRAG")
+            shrink=pass("DOWN_FRAG");box=pass("BOX_FRAG");coeff=pass("AB_FRAG");pores=pass("NEIGHBOURS")
+            mask=pass("MASK_FRAG");beauty=pass("FINAL_FRAG");mid=pass("MID")
+            field=texture();mix=texture()
+            oes=texture(GL_TEXTURE_EXTERNAL_OES)
+            val stream=SurfaceTexture(oes)
+            st=stream
+            stream.setOnFrameAvailableListener({
+                if(!closed && !broken){pending.set(true);requestRender()}
+            },Handler(Looper.getMainLooper()))
+            val sink=Surface(stream)
+            surface=sink
+            // Start the player with the model warm, without blocking the UI
+            // or holding up an unsupported device indefinitely.
+            val deadline=SystemClock.uptimeMillis()+650
+            post(object:Runnable {
+                override fun run(){
+                    if(closed || surface!==sink)return
+                    if(!strength.on || finder.ready || SystemClock.uptimeMillis()>=deadline)attach(sink)
+                    else postDelayed(this,16)
+                }
+            })
+            glClearColor(0f,0f,0f,1f)
+            Log.i("Lumina","Video shaders ready")
+        }catch(e:Throwable){fail(e)}
+    }
+    override fun onSurfaceChanged(gl:GL10?,width:Int,height:Int){
+        screenW=width;screenH=height
+    }
+    private fun resize(width:Int,height:Int){
+        fbos.forEach{it.free()};fbos.clear()
+        w=width;h=height
+        fun frame(x:Int,y:Int,fp:Boolean=false)=Frame(x,y,fp).also{fbos.add(it)}
+        raw=frame(w,h);previous=frame(w,h);out=Array(2){frame(w,h)}
+        val s=min(1f,480f/max(w,h))
+        val x=max(4,(w*s).roundToInt());val y=max(4,(h*s).roundToInt())
+        small=frame(x,y)
+        scratch=direct(x*y*4)
+        outputValid=false
+        val fp=glGetString(GL_EXTENSIONS)?.contains("color_buffer_half_float")==true ||
+                glGetString(GL_EXTENSIONS)?.contains("color_buffer_float")==true
+        tmp=frame(x,y,fp);aux=frame(x,y,fp);mean=frame(x,y,fp);ab=frame(x,y,fp)
+        matte=frame(x,y);flowInput=frame(48,48)
+        lastAnalyze=-1;pairValid=false
+    }
+    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame){
+        val p=c.look
+        if(!valid || !c.on || c.original){
+            copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
+            return
+        }
+        val dx=1f/mean.w;val dy=1f/mean.h
+        val step=max(.35f,(face.faceHeight*.035f).coerceIn(4f,48f)*mean.w/w/6f)
+        fun blur(src:Frame,dest:Frame,x:Float,y:Float) {
+            box.begin(dest);box.sampler("uTex",0,src.tex)
+            box.v("uDir",x,y);quad.draw()
+        }
+        shrink.begin(tmp);shrink.sampler("uSrc",0,raw.tex);shrink.v("uStep",dx/3,dy/3);quad.draw()
+        blur(tmp,aux,step*dx,0f);blur(aux,mean,0f,step*dy)
+        coeff.begin(tmp);coeff.sampler("uMean",0,mean.tex);coeff.f("uEps",.0014f+.0050f*p.smooth*p.smooth);quad.draw()
+        blur(tmp,aux,step*dx,0f);blur(aux,ab,0f,step*dy)
+        // Reuse the intermediate texture after the last guided filter pass.
+        pores.begin(tmp);pores.sampler("uSrc",0,raw.tex)
+        val radius=(face.faceHeight*.015f).coerceIn(2.8f,22f)
+        pores.v("uRadius",radius/w,radius/h);quad.draw()
+        mask.begin(matte);quad.mask(face)
+        with(beauty){
+            begin(o)
+            sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
+            sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
+            glUniform4fv(get("uContent"),1,face.content,0)
+            v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
+            f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
+            f("uSharpen",p.detail);f("uSplit",if(c.split).5f else -1f)
+            i("uFaceCount",face.nf)
+            glUniform4fv(get("uEyes[0]"),face.nf*2,face.eyes,0)
+            glUniform4fv(get("uPose[0]"),face.nf*4,face.pose,0)
+            quad.draw()
+        }
+    }
+    private fun interpolate(start:Long,input:Frame):Boolean {
+        try{
+            val m=model ?: return false
+            copy.begin(flowInput);copy.sampler("uSrc",0,input.tex);quad.draw()
+            flowInput.read(m.frame)
+            if(!m.compute())return false
+            if(SystemClock.uptimeMillis()-start>44)slow++ else slow=max(0,slow-1)
+            if(slow>=4){unavailable=true;info("补帧耗时较长，已回到原帧率");return false}
+            glActiveTexture(GL_TEXTURE0)
+            glBindTexture(GL_TEXTURE_2D,field)
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,24,24,0,GL_RGBA,GL_UNSIGNED_BYTE,m.packed)
+            glBindTexture(GL_TEXTURE_2D,mix)
+            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,24,24,0,GL_RED,GL_UNSIGNED_BYTE,m.mask)
+            return true
+        }catch(e:Throwable){
+            Log.e("Lumina","Interpolation",e);unavailable=true;info("此设备暂时无法启用补帧");return false
+        }
+    }
+    private fun display(intermediate:Boolean){
+        glBindFramebuffer(GL_FRAMEBUFFER,0)
+        glClear(GL_COLOR_BUFFER_BIT)
+        val scale=min(screenW.toFloat()/w,screenH.toFloat()/h)
+        val a=(w*scale).roundToInt();val b=(h*scale).roundToInt()
+        glViewport((screenW-a)/2,(screenH-b)/2,a,b)
+        if(intermediate){
+            mid.begin();mid.sampler("uA",0,out[1-shownIdx].tex);mid.sampler("uB",1,out[shownIdx].tex)
+            mid.sampler("uFlow",2,field);mid.sampler("uMix",3,mix)
+        }else{
+            present.begin();present.sampler("uFrame",0,out[shownIdx].tex)
+        }
+        quad.draw()
+    }
+    override fun onDrawFrame(gl:GL10?){
+        if(closed || broken)return
+        try{render()}catch(e:Throwable){fail(e)}
+    }
+    private fun resetTracking(){
+        frames.reset();generation++;lastAnalyze=-1;displayed=-1;count=0
+        guide=null;olderGuide=null
+        model?.reset();pairValid=false;boosting=false;redraw=false
+        waitUntil=-1;waiting=false
+    }
+    private fun keepDisplayed(){
+        if(outputValid)display(false)
+        else {glBindFramebuffer(GL_FRAMEBUFFER,0);glClear(GL_COLOR_BUFFER_BIT)}
+    }
+    private fun render(){
+        val t=st?:return
+        val clock=SystemClock.uptimeMillis()
+        val id=epoch;val c=strength;val playing=running
+        if(lastEpoch!=id){
+            lastEpoch=id;hasImage=false;resetTracking()
+        }
+        val fresh=pending.getAndSet(false)
+        if(fresh){
+            t.updateTexImage();t.getTransformMatrix(transform);hasImage=true
+        }
+        val (sx,sy)=sourceSize
+        if(!hasImage || sx<=0 || sy<=0){keepDisplayed();return}
+        val ratio=min(1f,1920f/max(sx,sy))
+        val nw=max(1,(sx*ratio).roundToInt());val nh=max(1,(sy*ratio).roundToInt())
+        val changed=nw!=w || nh!=h
+        if(changed){resize(nw,nh);resetTracking()}
+        val decoded=(fresh || changed || frames.latest<0) && frames.append(t.timestamp,clock,playing)
+        if(decoded){
+            serial++
+            olderGuide=guide;guide=null
+            val swap=previous;previous=raw;raw=swap
+            decode.begin(raw);decode.sampler("uVideo",0,oes,true)
+            glUniformMatrix4fv(decode["uTransform"],1,false,transform,0);quad.draw()
+        }
+        if(!playing)frames.drain()
+        val target=frames.target
+        val input=if(frames.usePrevious)previous else raw
+        if(c.on && lastAnalyze!=serial && (decoded || !playing || waiting || lastAnalyze<0)){
+            // Read once. When inference is busy the small image still provides
+            // motion for the displayed frame, without queueing obsolete work.
+            val buffer=finder.acquire(small.w,small.h)
+            if(buffer!=null || guide==null){
+                val pixels=buffer?:scratch
+                copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()
+                small.read(pixels)
+                val snapshot=guide?:Guide.from(pixels,small.w,small.h)
+                guide=snapshot
+                if(buffer!=null){
+                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot)
+                    lastAnalyze=serial
+                }
+            }
+        }
+        val data=finder.results?.forFrame(generation,target)
+        if(c.on && !c.original && data==null && displayed<0){
+            if(waitUntil<0L){
+                waitUntil=clock+350
+                postDelayed({if(!closed && waiting)requestRender()},355)
+            }
+            if(clock<waitUntil){
+                waiting=true
+                // Cover a completion racing the volatile flag above.
+                if(finder.results?.forFrame(generation,target)!=null)requestRender()
+                keepDisplayed();return
+            }
+        }
+        waiting=false
+        val moving=target!=displayed
+        if(!c.motion){unavailable=false;slow=0}
+        if(!c.motion || !playing || c.original || speed>1.05f){
+            pairValid=false;boosting=false;model?.reset();redraw=false
+        }
+        if(!moving && redraw && outputValid){
+            redraw=false;display(false);return
+        }
+        val targetGuide=if(frames.usePrevious)olderGuide else guide
+        val valid=c.on && data!=null && face.update(data,target,w,h,c.look,targetGuide)
+        count=if(!finder.ready)-1 else if(valid)face.nf else 0
+        val interval=if(displayed<0)0 else target-displayed
+        if(moving)shownIdx=1-shownIdx
+        paint(out[shownIdx],c,valid,input)
+        outputValid=true
+        displayed=target
+        var middle=false
+        if(moving && c.motion && model!=null && !unavailable && playing && !c.original && speed<=1.05f){
+            if(!pairValid || interval !in 27..88){model?.reset();pairValid=false}
+            if(interval>=27 || interval<=0){
+                middle=interpolate(clock,input) && pairValid
+                pairValid=true
+            }
+        }
+        display(middle)
+        if(moving){
+            boosting=middle;redraw=middle
+            if(middle){
+                val saved=serial
+                postDelayed({if(!closed && serial==saved)requestRender()},(interval/2).coerceIn(10L,30L))
+            }
+        }
+    }
+}

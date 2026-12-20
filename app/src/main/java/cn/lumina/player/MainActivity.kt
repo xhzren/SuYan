@@ -1,0 +1,588 @@
+package cn.lumina.player
+
+import android.app.*
+import android.os.*
+import android.content.*
+import android.content.res.Configuration
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.view.*
+import android.widget.*
+import android.text.InputType
+import android.database.Cursor
+import android.util.Log
+import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
+import androidx.media3.common.*
+import androidx.media3.exoplayer.ExoPlayer
+import java.util.Locale
+import kotlin.math.*
+
+@Suppress("DEPRECATION")
+class MainActivity: Activity() {
+    private val prefs by lazy { getSharedPreferences("looks", MODE_PRIVATE) }
+    private val ui=Handler(Looper.getMainLooper())
+    private lateinit var root:FrameLayout
+    private var player:ExoPlayer?=null
+    private var film:Film?=null
+    private var plain:SurfaceView?=null
+    private var uri:Uri?=null
+    private var titleText=""
+    private var portraitMode=true
+    private var settings=Controls(Look())
+    private var preset=Look.defaultName
+    private var setting=0
+    private var editor=false
+    private var visible=true
+    private var scrubbing=false
+    private var waitingSurface=false
+    private var resumePlay=false
+    private var pinned=false
+    private var warning:AlertDialog?=null
+    private var movieSize=Pair(0,0)
+    private var bars=mutableListOf<View>()
+    private val hide=Runnable{if(!editor && !scrubbing && player?.isPlaying==true)show(false)}
+    private var sync:(()->Unit)?=null
+    private val tick=object:Runnable{
+        override fun run(){if(player!=null){if(visible)sync?.invoke();ui.postDelayed(this,350)}}
+    }
+
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        root=FrameLayout(this).apply{setBackgroundColor(ink)}
+        setContentView(root)
+        if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false)
+        else window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        root.setOnApplyWindowInsetsListener { view,insets ->
+            if(Build.VERSION.SDK_INT>=30){
+                val a=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(a.left,a.top,a.right,a.bottom)
+            }else view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+            insets
+        }
+        root.requestApplyInsets()
+        portraitMode=resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE
+        val saved=prefs.getString("preset",null)
+        preset=when{
+            saved==null || (saved=="自然" && !prefs.contains("lookVersion")) -> Look.defaultName
+            saved in Look.looks || saved=="自定" -> saved
+            else -> Look.defaultName
+        }
+        val values=(Look.looks[preset]?:Look()).values()
+        if(preset=="自定")for(i in values.indices)
+            values[i]=prefs.getFloat("v"+i,values[i]).coerceIn(0f,1f)
+        settings=Controls(Look.from(values),prefs.getBoolean("on",true))
+        val requested=state?.getString("current")?.let(Uri::parse)?:external(intent)
+        if(requested!=null && valid(requested))open(requested,state?.getLong("time")?:0,state?.getBoolean("play")?:true)
+        else home()
+    }
+    private fun external(intent:Intent?):Uri?=when(intent?.action){
+        Intent.ACTION_VIEW -> intent.data
+        Intent.ACTION_SEND -> (intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+            ?:intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.let(Uri::parse)
+        else -> null
+    }
+    private fun valid(u:Uri)=when(u.scheme){
+        "content" -> !u.authority.isNullOrBlank()
+        "http","https" -> !u.host.isNullOrBlank() && u.userInfo==null && !u.toString().any {it.isWhitespace()}
+        else -> false
+    }
+    override fun onSaveInstanceState(out:Bundle){
+        super.onSaveInstanceState(out)
+        out.putString("current",uri?.toString())
+        out.putLong("time",player?.currentPosition?:0);out.putBoolean("play",player?.playWhenReady==true)
+    }
+    override fun onConfigurationChanged(new:Configuration){
+        super.onConfigurationChanged(new)
+        portraitMode=new.orientation!=Configuration.ORIENTATION_LANDSCAPE
+        if(player==null)home() else controls()
+    }
+    private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
+    private fun remember(){
+        prefs.edit().apply {
+            settings.look.values().forEachIndexed{i,v->putFloat("v"+i,v)}
+            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",2)
+        }.apply()
+    }
+    private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
+    private fun add(v:View,w:Int=F,h:Int=F,align:Int=Gravity.CENTER,margin:Int=0){
+        root.addView(v,FrameLayout.LayoutParams(dp(w),dp(h),align).apply{setMargins(dp(margin),0,dp(margin),0)})
+    }
+    private fun home(){
+        root.removeAllViews();root.setBackgroundColor(ink)
+        val stack=row(true)
+        val header=row()
+        header.put(ImageView(this).apply{setImageResource(R.drawable.mark)},32,32)
+        header.gap(10);header.put(label("映柔",21,paper,true))
+        header.gap(10);header.put(label("LUMINA",10,dim,true).apply{letterSpacing=.18f})
+        header.gap()
+        header.put(symbol("info","关于与许可",dim,22).tap{about()},42,44)
+        stack.put(header,F,64)
+        val area=row(portraitMode)
+        val art=Halo(this).apply{contentDescription="选择本地视频";setOnClickListener{choose()} }
+        area.put(art,if(portraitMode) F else 0,if(portraitMode)0 else F,1f)
+        val buttons=row(true)
+        buttons.put(label("打开视频",26,paper,true),F,42)
+        buttons.put(label("播放时自动美颜，原片保持不变",14,dim),F,30)
+        buttons.gap(if(portraitMode)28 else 13)
+        buttons.put(action("打开本地视频","folder",true){choose()},F,55)
+        buttons.gap(12)
+        buttons.put(action("播放网络视频","link",false){link()},F,55)
+        val recent=prefs.getString("recent",null)
+        if(recent!=null && portraitMode && resources.configuration.screenHeightDp>600){
+            buttons.gap(18)
+            val resume=row()
+            resume.put(symbol("time","最近播放",dim,17),26,30)
+            resume.gap(4)
+            resume.put(label("继续播放  "+prefs.getString("title",""),13,dim).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL},0,44,1f)
+            resume.tap{open(Uri.parse(recent),prefs.getLong("pos",0))}
+            resume.put(symbol("exit","删除记录",dim,16).tap{forget(recent);prefs.edit().remove("recent").remove("title").remove("pos").apply();home()},42,44)
+            buttons.put(resume,F,44)
+        }
+        buttons.gap(if(portraitMode)30 else 6)
+        if(portraitMode)area.put(buttons,F,W) else area.put(buttons,0,F,1f)
+        stack.put(area,F,0,1f)
+        if(portraitMode)stack.put(label("本机处理   ·   无需登录",12,0xff928da5.toInt()),F,42)
+        add(stack,min(if(portraitMode)424 else 790,resources.configuration.screenWidthDp-48),F)
+    }
+    private fun choose(){
+        try{ startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type="video/*";addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        },77) }catch(e:ActivityNotFoundException){ toast("找不到文件选择器，请从相册分享视频到映柔") }
+    }
+    override fun onActivityResult(code:Int,result:Int,data:Intent?){
+        super.onActivityResult(code,result,data)
+        if(code==77 && result==RESULT_OK){
+            val u=data?.data?:return
+            if(!valid(u))return
+            runCatching{contentResolver.takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+            open(u)
+        }
+    }
+    private fun link(){
+        val input=EditText(this).apply{
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            hint="https://…/video.mp4";textSize=16f;setSingleLine()
+            setTextColor(paper);setHintTextColor(dim);setPadding(dp(12),dp(10),dp(12),dp(10))
+            background=shape(tile,12,0x40ffffff)
+        }
+        val d=AlertDialog.Builder(this).setTitle("播放网络视频")
+            .setMessage("粘贴 HTTP 或 HTTPS 视频直链，支持 MP4、M3U8 和 DASH。普通网页链接无法直接播放。")
+            .setView(row().apply{setPadding(dp(22),dp(8),dp(22),dp(8));put(input,F,54)})
+            .setNegativeButton("取消",null).setPositiveButton("播放",null).show()
+        d.getButton(-1).setOnClickListener{
+            val u=Uri.parse(input.text.toString().trim()).normalizeScheme()
+            if(!valid(u) || u.scheme=="content"){input.error="请输入有效的视频直链";return@setOnClickListener}
+            d.dismiss();open(u)
+        }
+        input.requestFocus()
+    }
+    private fun about(){
+        val note="""映柔  0.3.1  ·  个人自用版
+
+本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
+
+播放中轻点画面显示控制栏，按住看原片。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
+
+实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
+
+AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器与定位算法改编自柔光和 Face Beautifier。"""
+        AlertDialog.Builder(this).setTitle("关于映柔").setMessage(note)
+            .setNeutralButton("开源许可"){_,_->licenses()}.setPositiveButton("知道了",null).show()
+    }
+    private fun licenses(){
+        val files=assets.list("licenses")?:return
+        AlertDialog.Builder(this).setTitle("开源与模型许可").setItems(files){_,i->
+            AlertDialog.Builder(this).setTitle(files[i]).setMessage(assets.open("licenses/"+files[i]).bufferedReader().use{it.readText()}).setPositiveButton("关闭",null).show()
+        }.show()
+    }
+    private fun open(source:Uri,at:Long=0,play:Boolean=true){
+        release()
+        root.removeAllViews();root.setBackgroundColor(Color.BLACK);uri=source;editor=false;visible=true
+        titleText=if(source.scheme=="content") "本地视频" else (source.host?:"网络视频")
+        if(source.scheme=="content"){
+            Thread{
+                val n=runCatching{contentResolver.query(source,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {cur:Cursor->
+                    if(cur.moveToFirst())cur.getString(0) else null
+                }}.getOrNull()
+                if(n!=null)ui.post{if(uri==source)titleText=n}
+            }.start()
+        }
+        val ex=ExoPlayer.Builder(this).build()
+        player=ex
+        ex.setAudioAttributes(AudioAttributes.DEFAULT,true)
+        ex.setHandleAudioBecomingNoisy(true)
+        ex.setWakeMode(C.WAKE_MODE_NONE)
+        waitingSurface=true
+        // Do not advance audio or short clips while the GL program is still linking.
+        val video=Film(this,{surface->
+            if(player===ex && plain==null){
+                ex.setVideoSurface(surface)
+                if(waitingSurface){waitingSurface=false;ex.prepare()}
+            }
+        },{if(player===ex)toast(it)},{if(player===ex)fallback()})
+        film=video;video.strength=settings;add(video)
+        gestures(video)
+        ex.addListener(object:Player.Listener{
+            override fun onVideoSizeChanged(s:VideoSize){
+                if(s.width<1||s.height<1)return
+                movieSize=Pair((s.width*s.pixelWidthHeightRatio).roundToInt(),s.height)
+                video.sourceSize=movieSize;video.requestRender();sizePlain()
+            }
+            override fun onTracksChanged(tracks:Tracks){
+                if(plain!=null)return
+                for(g in tracks.groups)if(g.type==C.TRACK_TYPE_VIDEO) for(i in 0 until g.length){
+                    if(!g.isTrackSelected(i))continue
+                    val tr=g.getTrackFormat(i).colorInfo?.colorTransfer
+                    if(tr==C.COLOR_TRANSFER_ST2084||tr==C.COLOR_TRANSFER_HLG)fallback("HDR 视频使用原画播放")
+                }
+            }
+            override fun onIsPlayingChanged(isPlaying:Boolean) {
+                video.running=isPlaying
+                root.keepScreenOn=isPlaying
+                if(isPlaying)schedule() else {film?.requestRender();show(true)}
+                sync?.invoke()
+            }
+            override fun onPlaybackStateChanged(state:Int){sync?.invoke()}
+            override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int){
+                if(reason==Player.DISCONTINUITY_REASON_SEEK || reason==Player.DISCONTINUITY_REASON_AUTO_TRANSITION)film?.flush()
+            }
+            override fun onPlayerError(error:PlaybackException){
+                Log.w("Lumina","Playback error "+error.errorCodeName)
+                if(player!==ex)return
+                if(error.errorCode in 4000..4999 && plain==null){
+                    fallback();ex.prepare();return
+                }
+                val msg=when{
+                    error.errorCode in 6000..6999 -> "无法播放受保护的视频。"
+                    error.errorCode in 4000..4999 -> "设备无法解码此视频，请尝试 H.264 格式。"
+                    source.scheme=="content" -> "文件已移动、读取权限过期或格式不支持，请重新选择视频。"
+                    else -> "请检查网络和直链是否有效。需要登录的网页、过期链接或受保护的视频可能无法播放。"
+                }
+                warning?.dismiss()
+                warning=AlertDialog.Builder(this@MainActivity).setTitle("无法播放").setMessage(msg)
+                    .setPositiveButton("重试"){_,_->ex.prepare();ex.play()}
+                    .setNegativeButton("返回首页"){_,_->leave()}.setOnCancelListener{leave()}.show()
+            }
+        })
+        val item=MediaItem.Builder().setUri(source)
+        val path=source.path.orEmpty().lowercase()
+        if(path.endsWith(".m3u8"))item.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if(path.endsWith(".mpd"))item.setMimeType(MimeTypes.APPLICATION_MPD)
+        ex.setMediaItem(item.build(),max(0,at))
+        controls()
+        ex.playWhenReady=play
+        ui.post(tick)
+    }
+    private fun fallback(msg:String="已切换到兼容播放，美颜暂不可用"){
+        val ex=player?:return
+        if(plain!=null)return
+        ex.clearVideoSurface()
+        film?.let {it.dispose();root.removeView(it)};film=null
+        plain=SurfaceView(this).also {
+            root.addView(it,0,FrameLayout.LayoutParams(F,F,Gravity.CENTER));gestures(it)
+            ex.setVideoSurfaceView(it)
+        }
+        if(waitingSurface){waitingSurface=false;ex.prepare()}
+        editor=false;sizePlain();controls();toast(msg)
+    }
+    private fun sizePlain(){
+        val v=plain?:return
+        val (w,h)=movieSize
+        if(w*h==0 || root.width<1)return
+        val k=min((root.width-root.paddingLeft-root.paddingRight).toFloat()/w,(root.height-root.paddingTop-root.paddingBottom).toFloat()/h)
+        v.layoutParams=FrameLayout.LayoutParams((k*w).roundToInt(),(k*h).roundToInt(),Gravity.CENTER)
+    }
+    private fun saveRecent(){
+        val u=uri?:return;val ex=player?:return
+        if(u.scheme!="content"||ex.duration<=0L)return
+        if(contentResolver.persistedUriPermissions.none{it.uri==u && it.isReadPermission})return
+        val old=prefs.getString("recent",null)
+        if(old!=null && old!=u.toString())forget(old)
+        val current=if(ex.duration-ex.currentPosition<1600L)0 else ex.currentPosition
+        prefs.edit().putString("recent",u.toString()).putString("title",titleText).putLong("pos",current).apply()
+    }
+    private fun forget(old:String){
+        runCatching{contentResolver.releasePersistableUriPermission(Uri.parse(old),Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+    }
+    private fun release(){
+        warning?.dismiss();warning=null
+        saveRecent()
+        ui.removeCallbacks(tick);ui.removeCallbacks(hide)
+        sync=null;bars.clear();root.keepScreenOn=false
+        val old=player;player=null
+        old?.release();film?.dispose();film=null;plain=null;uri=null
+        movieSize=Pair(0,0);scrubbing=false
+        settings=settings.copy(split=false,original=false,motion=false)
+        resumePlay=false
+    }
+    private fun leave(){
+        release();home()
+        if(pinned){pinned=false;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
+    }
+    override fun onBackPressed(){when{editor->{editor=false;controls()};player!=null->leave();else->super.onBackPressed()}}
+    override fun onPause(){
+        resumePlay=player?.playWhenReady==true;player?.pause()
+        saveRecent();super.onPause()
+    }
+    override fun onResume(){
+        super.onResume()
+        if(resumePlay)player?.play()
+        resumePlay=false
+    }
+    override fun onDestroy(){release();super.onDestroy()}
+
+    private fun schedule(){ui.removeCallbacks(hide);if(player?.isPlaying==true && !editor)ui.postDelayed(hide,3900)}
+    private fun show(on:Boolean){
+        visible=on
+        bars.forEach{it.visibility=if(on)View.VISIBLE else View.GONE}
+        if(on){sync?.invoke();schedule()} else ui.removeCallbacks(hide)
+    }
+    private fun gestures(v:View){
+        var held=false
+        val g=GestureDetector(this,object:GestureDetector.SimpleOnGestureListener(){
+            override fun onDown(e:MotionEvent)=true
+            override fun onSingleTapConfirmed(e:MotionEvent):Boolean{
+                if(editor){editor=false;controls()}else show(!visible)
+                return true
+            }
+            override fun onDoubleTap(e:MotionEvent):Boolean{toggle();return true}
+            override fun onLongPress(e:MotionEvent){
+                if(film!=null && settings.on && v.isAttachedToWindow){
+                    held=true;adjust(settings.copy(original=true))
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
+            }
+        })
+        v.setOnTouchListener{_,e->
+            g.onTouchEvent(e)
+            if((e.actionMasked==MotionEvent.ACTION_UP||e.actionMasked==MotionEvent.ACTION_CANCEL) && held){
+                held=false;adjust(settings.copy(original=false))
+            }
+            true
+        }
+    }
+    private fun toggle(){
+        val p=player?:return
+        if(p.isPlaying)p.pause() else {if(p.playbackState==Player.STATE_ENDED)p.seekToDefaultPosition();p.play()}
+        show(true)
+    }
+    private fun stamp(ms:Long):String{
+        if(ms<0)return "--:--"
+        val t=ms/1000
+        return if(t<3600)String.format(Locale.US,"%02d:%02d",t/60,t%60)
+          else String.format(Locale.US,"%d:%02d:%02d",t/3600,(t/60)%60,t%60)
+    }
+    private fun controls(){
+        val ex=player?:return
+        bars.forEach{root.removeView(it)};bars.clear()
+        val stack=row(true).apply{gravity=Gravity.BOTTOM;isClickable=true}
+        val landscape=!portraitMode
+        val side=editor && landscape
+        val pad=dp(if(landscape)12 else 16)
+        val top=row().apply {
+            background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0xcb000000.toInt(),0x00000000))
+            setPadding(dp(6),0,dp(10),dp(6))
+        }
+        top.put(symbol("back","返回首页").tap{leave()},46,46)
+        val name=top.put(label(titleText,15,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,44,1f)
+        val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
+        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on));remember();schedule()}}
+        top.gap(4)
+        val compare=top.put(symbol("split","左右分屏对比").tap{
+            if(film==null){toast("兼容播放模式");return@tap}
+            adjust(settings.copy(on=true,split=!settings.split));remember();schedule()
+            if(settings.split)toast("左侧原片，右侧美颜")
+        },44,44)
+        val transport=row()
+        val play=transport.put(symbol("play","播放或暂停",paper,24).tap{toggle()},42,46)
+        val position=transport.put(label("00:00",12),W,40)
+        val seek=transport.put(SeekBar(this).apply{
+            max=10000
+            progressTintList=ColorStateList.valueOf(accent)
+            thumbTintList=ColorStateList.valueOf(paper)
+            contentDescription="播放进度"
+        },0,44,1f)
+        val duration=transport.put(label("--:--",12),W,40)
+        transport.gap(6)
+        val full=transport.put(symbol(if(landscape)"shrink" else "expand","横竖屏切换",paper,20).tap{
+            pinned=true
+            requestedOrientation=if(landscape)ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        },39,44)
+        seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onProgressChanged(v:SeekBar,value:Int,byUser:Boolean){
+                if(byUser && ex.duration>0)position.text=stamp(ex.duration*value/10000)
+            }
+            override fun onStartTrackingTouch(v:SeekBar){scrubbing=true;ui.removeCallbacks(hide)}
+            override fun onStopTrackingTouch(v:SeekBar){
+                if(ex.duration>0 && ex.isCurrentMediaItemSeekable)ex.seekTo(ex.duration*v.progress/10000)
+                scrubbing=false;schedule()
+            }
+        })
+        val actions=row()
+        val edit=row().apply{
+            put(symbol("beauty","美颜",ink,18),25,28)
+            put(label("美颜",14,ink,true),42,32)
+            tap(accent,21){if(film==null)toast("此视频使用兼容播放") else{
+                editor=true;adjust(settings.copy(on=true));remember();controls()
+            }}
+        }
+        actions.put(edit,90,40);actions.gap()
+        val speed=actions.put(label("",14,paper,true).tap{
+            val speeds=floatArrayOf(.5f,.75f,1f,1.25f,1.5f,2f)
+            AlertDialog.Builder(this).setTitle("播放速度")
+                .setSingleChoiceItems(speeds.map{decimal(it)+" 倍"}.toTypedArray(),speeds.indexOfFirst{it==ex.playbackParameters.speed}){d,i->
+                    film?.speed=speeds[i];ex.setPlaybackSpeed(speeds[i]);d.dismiss();show(true);sync?.invoke()
+                }.show()
+        },62,42)
+        val loop=actions.put(label("循环",14).tap{
+            ex.repeatMode=if(ex.repeatMode==Player.REPEAT_MODE_ONE)Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+            sync?.invoke();schedule()
+        },56,42)
+        val boost=actions.put(label("补帧",14).tap{
+            if(film==null)return@tap
+            if(settings.motion)adjust(settings.copy(motion=false))
+            else AlertDialog.Builder(this).setTitle("AI 补帧 · 实验功能")
+                .setMessage("适合 12–30 帧的普通视频，请使用原速。会额外消耗电量，可能出现重影或少量延迟。处理过慢时自动回到原帧率。\n\nFramegen 模型仅供个人使用和非商业研究。")
+                .setNegativeButton("取消",null).setPositiveButton("本次开启"){_,_->
+                    if(player===ex){ex.setPlaybackSpeed(1f);film?.speed=1f;adjust(settings.copy(motion=true));show(true)}
+                }.show()
+            schedule()
+        },56,42)
+        val panel=if(editor)makePanel() else null
+        stack.setPadding(pad,dp(if(editor)2 else 25),pad,dp(if(landscape)8 else 16))
+        stack.background=if(!editor || side) GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0x00000000,0xac000000.toInt(),0xf30d0c14.toInt()))
+            else shape(ink,0)
+        stack.put(transport,F,46)
+        if(!editor)stack.put(actions,F,52)
+        if(editor && !side)stack.put(panel!!,F,W)
+        val right=if(side)dp(min(330,(resources.configuration.screenWidthDp*.47f).toInt())) else 0
+        add(top,F,62,Gravity.TOP);bars.add(top)
+        add(stack,F,W,Gravity.BOTTOM);bars.add(stack)
+        if(side){
+            val scroll=ScrollView(this).apply{setBackgroundColor(ink);setPadding(dp(13),dp(12),dp(13),dp(12));addView(panel)}
+            add(scroll,rightToDp(right),F,Gravity.END)
+            bars.add(scroll)
+            for(bar in listOf(top,stack)) (bar.layoutParams as FrameLayout.LayoutParams).rightMargin=right
+            full.visibility=View.GONE
+        }
+        val f=film
+        if(f!=null) {
+            val bottom=if(editor&&!side)dp(264) else 0
+            f.layoutParams=FrameLayout.LayoutParams(F,F).apply{
+                rightMargin=right
+                bottomMargin=bottom
+                if(editor && !side)topMargin=dp(55)
+            }
+            if(bottom>0)stack.post {
+                if(stack.isAttachedToWindow && editor && f===film){
+                    val lp=f.layoutParams as FrameLayout.LayoutParams
+                    lp.bottomMargin=stack.height;f.layoutParams=lp
+                }
+            }
+        }
+        val loading=ProgressBar(this).apply{indeterminateTintList=ColorStateList.valueOf(accent)}
+        add(loading,34,34);bars.add(loading)
+        sync={
+            if(titleText!=name.text.toString())name.text=titleText
+            play.glyph=if(ex.isPlaying)"pause" else "play"
+            val length=ex.duration
+            seek.isEnabled=length>0 && ex.isCurrentMediaItemSeekable
+            if(!scrubbing){
+                position.text=stamp(ex.currentPosition)
+                seek.progress=if(length>0)(10000L*ex.currentPosition/length).toInt() else 0
+                seek.secondaryProgress=if(length>0)(10000L*ex.bufferedPosition/length).toInt() else 0
+            }
+            duration.text=if(ex.isCurrentMediaItemLive)"直播" else stamp(length)
+            loading.visibility=if(waitingSurface || ex.playbackState==Player.STATE_BUFFERING)View.VISIBLE else View.GONE
+            speed.text=decimal(ex.playbackParameters.speed)+"×"
+            loop.setTextColor(if(ex.repeatMode==Player.REPEAT_MODE_ONE)accent else paper)
+            boost.setTextColor(if(settings.motion)accent else paper)
+            boost.text=when{
+                settings.motion && film?.unavailable==true -> "已降级"
+                settings.motion && film?.boosting==true -> "补帧 +"
+                else -> "补帧"
+            }
+            compare.tint=if(settings.split && settings.on)accent else paper
+            status.text=when {
+                film==null -> "兼容播放"
+                !settings.on || settings.original -> "原画"
+                film!!.count>0 -> "✦  "+preset
+                film!!.count<0 -> "加载中"
+                else -> "美颜已开"
+            }
+            status.setTextColor(if(settings.on && !settings.original)accent else paper)
+        }
+        show(true);sync?.invoke();root.post{sizePlain()}
+    }
+    private fun rightToDp(n:Int)=(n/resources.displayMetrics.density).roundToInt()
+    private fun decimal(f:Float)=f.toString().removeSuffix(".0")
+    private fun makePanel():LinearLayout {
+        val panel=row(true)
+        val title=row()
+        title.put(label("美颜",17,paper,true));title.gap(6)
+        title.put(symbol("reset","恢复高级设置",dim,17).tap{
+            preset=Look.defaultName;adjust(settings.copy(look=Look(),on=true));remember();controls()
+        },39,40)
+        title.gap()
+        title.put(label("按住画面看原片",11,dim))
+        title.gap(6)
+        title.put(label("完成",14,accent,true).tap{editor=false;controls()},46,42)
+        panel.put(title,F,44)
+        val presets=row()
+        val tags=mutableMapOf<String,TextView>()
+        val attrs=mutableListOf<TextView>()
+        val rail=row()
+        val param=rail.put(label("",13,dim),38,40)
+        val slider=rail.put(SeekBar(this).apply{max=100;thumbTintList=ColorStateList.valueOf(accent);progressTintList=ColorStateList.valueOf(accent)},0,46,1f)
+        val number=rail.put(label("",14,accent,true),32,40)
+        fun refresh(){
+            tags.forEach{(s,v)->
+                v.setTextColor(if(preset==s)ink else paper)
+                v.background=shape(if(preset==s)accent else tile,12)
+            }
+            attrs.forEachIndexed{i,v->
+                v.setTextColor(if(i==setting)accent else dim)
+                v.background=shape(if(i==setting)plum else 0,10)
+            }
+            param.text=Look.names[setting]
+            slider.contentDescription=param.text
+            val value=(settings.look.values()[setting]*100).roundToInt()
+            slider.progress=value;number.text=value.toString()
+        }
+        Look.looks.forEach{(s,look)->
+            if(tags.isNotEmpty())presets.gap(6)
+            val item=label(s,14,paper,true)
+            tags[s]=item
+            presets.put(item,0,40,1f)
+            item.setOnClickListener{preset=s;adjust(settings.copy(look=look,on=true));remember();refresh()}
+        }
+        panel.put(presets,F,46)
+        panel.gap(6)
+        for(j in 0..1){
+            val line=row()
+            for(i in j*4 until j*4+4){
+                val t=label(Look.names[i],14)
+                attrs.add(t);line.put(t,0,37,1f)
+                t.setOnClickListener{setting=i;refresh()}
+            }
+            panel.put(line,F,41)
+        }
+        panel.put(rail,F,48)
+        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onProgressChanged(bar:SeekBar,value:Int,user:Boolean){
+                if(!user)return
+                preset="自定";adjust(settings.copy(look=settings.look.edit(setting,value/100f),on=true))
+                number.text=value.toString()
+                tags.values.forEach{it.setTextColor(paper);it.background=shape(tile,12)}
+            }
+            override fun onStartTrackingTouch(bar:SeekBar){}
+            override fun onStopTrackingTouch(bar:SeekBar){remember()}
+        })
+        refresh()
+        return panel
+    }
+}

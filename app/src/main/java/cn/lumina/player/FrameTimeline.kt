@@ -1,0 +1,39 @@
+package cn.lumina.player
+
+// Never switch the displayed texture in response to worker latency. This
+// timeline is shared by beauty, split view, original and interpolation.
+internal class FrameTimeline {
+    private var stamp=0L
+    private var wall=0L
+    var latest=-1L
+        private set
+    var older=-1L
+        private set
+    private var delayed=false
+    val target get()=if(delayed)older else latest
+    val usePrevious get()=delayed
+
+    fun reset(){
+        stamp=0;wall=0;latest=-1;older=-1;delayed=false
+    }
+    fun append(ns:Long,elapsed:Long,playing:Boolean):Boolean {
+        if(ns>0 && ns==stamp && latest>=0L)return false
+        older=latest
+        val ms=(ns-stamp)/1_000_000L
+        // SurfaceTexture may carry media time or the decoder's scheduled
+        // release time. Use only its delta, never compare the two clocks.
+        val delta=if(ms in 1..500)ms else (elapsed-wall).coerceIn(1,500)
+        latest=if(older<0)0 else older+delta
+        stamp=ns;wall=elapsed
+        delayed=playing && older>=0
+        return true
+    }
+    fun drain(){delayed=false}
+}
+
+internal class Results(val newest:Sample,val older:Sample?) {
+    fun forFrame(id:Int,at:Long):Sample? {
+        if(newest.epoch==id && newest.time<=at)return newest
+        return older?.takeIf{it.epoch==id && it.time<=at}
+    }
+}

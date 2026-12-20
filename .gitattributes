@@ -1,0 +1,8 @@
+* text=auto
+/gradlew text eol=lf
+/gradlew.bat -text
+*.jar binary
+*.task binary
+*.bin binary
+*.tpl binary
+/app/src/main/assets/motion/rt_v7s.json -text
