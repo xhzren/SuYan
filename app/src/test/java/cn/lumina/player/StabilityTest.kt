@@ -131,4 +131,43 @@ class StabilityTest {
         repeat(10){mesh.update(anomaly,33,w,h,Look())}
         assertArrayEquals(pose,mesh.pose,0f)
     }
+    @Test fun registrationIgnoresCoveredPixelsOnBothSides(){
+        val a=patch()
+        val b=patch(9f,-6f)
+        fun banner(g:Guide,y:Int):Guide{
+            val mask=ByteArray(g.w*g.h){(-1).toByte()}
+            for(j in y..y+5)for(i in 30..64){
+                val k=j*g.w+i
+                mask[k]=0
+                g.pixels[k]=if(i%2==0)255.toByte() else 18
+            }
+            return g.withClearance(mask)
+        }
+        val estimate=Registration.fit(face(),banner(a,73),banner(b,81))!!
+        assertEquals(w*.5f+9,estimate.points[8]*w,2f)
+        assertEquals(h*.5f-6,estimate.points[9]*h,2f)
+        val fullyCovered=a.withClearance(ByteArray(a.w*a.h))
+        assertNull(Registration.fit(face(),fullyCovered,b))
+        assertNull(Registration.fit(face(),b,fullyCovered))
+    }
+    @Test fun occludedLandmarkPrefersReliableMotionFromVisibleFeatures(){
+        val grid=patch()
+        val field=ByteArray(grid.w*grid.h){255.toByte()}
+        field[grid.h/2*grid.w+grid.w/2]=0
+        val g=grid.withClearance(field)
+        val drift=face().apply{this[26]+=.035f}
+        val tracker=Tracking(requireFace=true)
+        tracker.resolve(Sample(1,0,listOf(face()),guide=patch()),0,w,h,null)
+        val p=tracker.resolve(Sample(1,33,listOf(drift),guide=g),33,w,h,g).single().p
+        assertEquals(.5f,p[26],.004f)
+    }
+    @Test fun outlineIsSeparateFromMakeupAndOnlyUsedForSharing(){
+        val normal=FaceMesh()
+        val shared=FaceMesh(requireFace=true)
+        assertNull(normal.outline)
+        assertTrue(shared.update(Sample(1,0,listOf(face(.25f),face(.75f))),0,w,h,Look()))
+        assertEquals(2*36*9*5,shared.outline!!.remaining())
+        assertFalse(shared.update(Sample(1,33,emptyList()),33,w,h,Look()))
+        assertEquals(0,shared.outline.remaining())
+    }
 }

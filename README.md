@@ -1,6 +1,6 @@
 # SuYan
 
-**映柔 · Lumina 0.8.1**　Android 视频美颜播放器
+**映柔 · Lumina 0.8.2**　Android 视频美颜播放器
 
 [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
 
@@ -28,6 +28,8 @@
 2. 紫色悬浮球表示正在预览。应用画面按系统报告的共享尺寸完整显示，无需框选。静止的人脸也会美颜。没有有效人脸时显示这同一帧的原画。
 3. **要滑动换视频或操作播放控件，先轻点画面或悬浮球返回原应用，操作完再点球恢复预览。** 不透明画面会接收触摸，首次点击不会传给原应用。深色悬浮球表示暂停或正在等待共享应用。
 4. 拖动悬浮球可以挪开它。长按可换风格、查看采样尺寸和采样帧率，或选「结束共享」。手动暂停时断开取帧，仍保留共享授权。切换到敏感内容前请结束共享。
+
+**字幕与图标保护自动生效。** 人脸靠近字幕、点赞图标或进度条时，映柔会在识别出的区域保留同帧原画，在周围逐渐减弱瘦脸、小头和五官位移。未被遮挡的区域继续美颜。文字移走后局部效果逐渐恢复。该功能根据画面特征判断，不读取文字内容。细小、半透明或与背景颜色接近的元素仍可能变形，浓密的眉眼也可能被误判。遇到遮挡严重的片段，可开启原应用的清屏功能。
 
 预览和内置播放器一样缓存一帧，整幅画面一起更新。采样间隔至少约 33 毫秒，优先保持稳定。帧率只统计新采样，静止时可以降至零。声音仍来自原应用，可能比画面略早。分屏、小窗、受保护的内容和禁用悬浮窗的应用不适用。
 
@@ -109,6 +111,7 @@
 | InPlaceOverlay.kt、LivePolicy.kt、RenderPriority.kt | 高清稳定模式、悬浮球、尺寸校验、帧率统计和可选线程调度 |
 | OverlayWindow.kt、OverlayBounds.kt、AppPicker.kt | 悬浮预览、区域选择、窗口布局、裁剪与妆容调节 |
 | BeautyPanel.kt、PreviewTile.kt | 美颜面板、风格卡片、妆容图标与强度滑杆 |
+| ScreenGuard.kt、SCREEN_SAMPLE.frag | 高清稳定模式的笔画和图标检测、局部避让和保护范围恢复 |
 | Film.kt、Graphics.kt | 解码表面、纹理、缩小取样、脸部蒙版、引导滤波、合成与显示 |
 | Look.kt、Makeup.kt | 风格、单项范围、妆容选择与记忆、总强度和扩展参数的传递顺序 |
 | VideoWindow.kt、VideoGestures.kt | 画面裁剪、手势焦点、分屏命中与缩放还原 |
@@ -132,14 +135,16 @@ python tools/verify_shaders.py
 python tools/check_display.py
 python tools/check_capture.py
 python tools/check_layer.py
+python tools/check_guard.py
 python tools/check_youth.py
 python tools/replay.py sample.mp4 frames --preset 经典
 python tools/replay.py sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 python tools/replay.py sample.mp4 layer --preset 冻龄 --check-layer
+python tools/replay.py sample.mp4 protected --preset 冻龄 --shared --sample-ms 65
 python tools/replay.py sample.mp4 mix --preset 童真 --eye ice --strength 73 --lip orange --lip-strength 63 --blush frost --blush-strength 35 --contour glow --contour-strength 40
 ```
 
-第三条回放命令统计高清稳定模式下有有效人脸和使用原画的帧数。第四条回放命令在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
+第三条回放命令统计高清稳定模式下有有效人脸和使用原画的帧数。第四条用相同的保护算法输出画面，适合检查字幕和图标。第五条在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
 
 Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、脸宽和跟踪强度。最后三列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数和实际瘦脸系数。日志含面部位置，应按个人数据保存。第二条回放命令每隔至少 66 毫秒才执行一次检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
 

@@ -9,7 +9,8 @@ uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
-uniform bool uExtended;
+uniform bool uExtended, uGuarded;
+uniform sampler2D uClearance;
 uniform vec4 uAdjust[6], uFeatures[4];
 uniform int uFaceCount, uEyeStyle, uLipStyle, uBlushStyle, uContourStyle;
 const int CORAL=1, GRAPEFRUIT=2, ROSE=3, ORANGE=4, VINTAGE=5;
@@ -268,6 +269,20 @@ void main(){
         delta=rot*local;
     }
     if(zone<=0.)return;
+    float blend=1.;
+    if(uGuarded){
+        // Use the display target's screen coordinates. No displaced lookup
+        // may pull a glyph into a neighbouring cheek or duplicate its rim.
+        float face=smoothstep(0.,1.,texture(uMask,vUv).a);
+        float room=texture(uClearance,vUv).r*(255./8.)-1.15;
+        if(face<=0. || room<=0.)return;
+        vec2 grid=vec2(textureSize(uClearance,0));
+        float travel=length(delta*uOutTexel*grid);
+        // Taper over more than twice the requested displacement so that a
+        // large jaw shift cannot fold over or produce a seam at the edge.
+        delta*=face*smoothstep(0.,max(2.25,2.5*travel),room);
+        blend=face*smoothstep(0.,1.15,room);
+    }
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
     // A saturating displacement has bounded slope at the crop edge.
@@ -350,5 +365,6 @@ void main(){
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
     }
-    o=vec4(clamp(col,0.,1.),1.);
+    col=clamp(col,0.,1.);
+    o=vec4(uGuarded ? mix(src,col,blend) : col,1.);
 }

@@ -95,6 +95,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private var guide:Guide?=null
     private var olderGuide:Guide?=null
     private lateinit var scratch:java.nio.ByteBuffer
+    private var guard:ScreenGuard?=null
+    private lateinit var screenSample:Pass
+    private var clearance=0
+    private lateinit var distances:java.nio.ByteBuffer
     @Volatile internal var window=VideoWindow()
         set(value){field=value;requestRender()}
     @Volatile internal var fillScreen=false
@@ -206,6 +210,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             shrink=pass("DOWN_FRAG");box=pass("BOX_FRAG");coeff=pass("AB_FRAG");pores=pass("NEIGHBOURS")
             mask=pass("MASK_FRAG");beauty=pass("FINAL_FRAG");mid=pass("MID")
             field=texture();mix=texture()
+            if(inPlace){
+                screenSample=pass("SCREEN_SAMPLE")
+                clearance=texture()
+            }
             createInput()
             glClearColor(0f,0f,0f,1f)
             Log.i("Lumina","Video shaders ready")
@@ -261,6 +269,13 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val x=max(4,(w*s).roundToInt());val y=max(4,(h*s).roundToInt())
         small=frame(x,y)
         scratch=direct(x*y*4)
+        if(inPlace){
+            guard=ScreenGuard(x,y)
+            val gw=max(1,x/3);val gh=max(1,y/3)
+            distances=direct(gw*gh)
+            glBindTexture(GL_TEXTURE_2D,clearance)
+            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,gw,gh,0,GL_RED,GL_UNSIGNED_BYTE,null)
+        }
         outputValid=false
         val fp=glGetString(GL_EXTENSIONS)?.contains("color_buffer_half_float")==true ||
                 glGetString(GL_EXTENSIONS)?.contains("color_buffer_float")==true
@@ -268,9 +283,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         matte=frame(x,y);flowInput=frame(48,48)
         lastAnalyze=-1;pairValid=false
     }
-    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame){
+    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,target:Guide?){
         val p=c.effective
-        if(!valid || !c.on || c.amount==0){
+        val map=target?.clearance
+        if(!valid || !c.on || c.amount==0 || (inPlace && map==null)){
             copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
             return
         }
@@ -293,6 +309,15 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             begin(o)
             sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
+            i("uGuarded",if(inPlace)1 else 0)
+            if(inPlace && map!=null){
+                sampler("uClearance",5,clearance)
+                distances.clear()
+                distances.put(map).flip()
+                glPixelStorei(GL_UNPACK_ALIGNMENT,1)
+                glTexSubImage2D(GL_TEXTURE_2D,0,0,0,target.w,target.h,GL_RED,GL_UNSIGNED_BYTE,distances)
+                glPixelStorei(GL_UNPACK_ALIGNMENT,4)
+            }
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
             f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
@@ -357,7 +382,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         try{render()}catch(e:Throwable){fail(e)}
     }
     private fun resetTracking(){
-        sampleRate.reset()
+        sampleRate.reset();guard?.reset()
         if(inPlace)running=false
         frames.reset();generation++;lastAnalyze=-1;displayed=-1;count=0
         guide=null;olderGuide=null
@@ -374,9 +399,6 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         decode.begin(dest);decode.sampler("uVideo",0,oes,true)
         if(source==null)glUniform4f(decode["uSource"],0f,0f,1f,1f)
         else glUniform4f(decode["uSource"],source.u,source.v,source.du,source.dv)
-        if(dest===small && w>small.w*2 && h>small.h*2)
-            decode.v("uFootprint",.25f/small.w,.25f/small.h)
-        else decode.v("uFootprint",0f,0f)
         glUniformMatrix4fv(decode["uTransform"],1,false,transform,0)
         quad.draw()
     }
@@ -444,11 +466,15 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                     // the pixels paired with its guide, even after a redraw.
                     pixels.put(scratch.duplicate().apply{rewind()}).rewind()
                 }else{
-                    if(inPlace)decodeVideo(small,live)
-                    else {copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()}
+                    if(inPlace){
+                        screenSample.begin(small)
+                        screenSample.sampler("uSrc",0,raw.tex)
+                        screenSample.v("uStep",1f/small.w,1f/small.h)
+                        quad.draw()
+                    }else {copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()}
                     small.read(pixels)
                 }
-                val snapshot=guide?:Guide.from(pixels,small.w,small.h)
+                val snapshot=guide?:guard?.analyze(pixels,frames.latest)?:Guide.from(pixels,small.w,small.h)
                 guide=snapshot
                 if(buffer!=null){
                     finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot)
@@ -492,7 +518,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx
-        paint(out[shownIdx],c,valid,input)
+        paint(out[shownIdx],c,valid,input,targetGuide)
         shownRaw=input.tex;shownControls=c;shownData=data
         outputValid=true
         displayed=target

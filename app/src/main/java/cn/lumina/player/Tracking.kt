@@ -119,7 +119,10 @@ internal class Tracking(private val requireFace:Boolean=false) {
                 val difference=hypot(dx*w,dy*h)/size
                 // A blinking eyelid or moving mouth can move independently
                 // of the face. Follow real motion but damp subpixel noise.
-                val local=max(weight,((difference-.005f)*32f).coerceIn(0f,1f))
+                // A label can pull the measured lip or jaw toward its edge.
+                // Prefer the motion of unobstructed features under that label.
+                val hidden=fit!=null && fit.error<14f && s.guide?.covered(b[i],b[i+1])==true
+                val local=if(hidden).08f else max(weight,((difference-.005f)*32f).coerceIn(0f,1f))
                 points[i]=b[i]+dx*local;points[i+1]=b[i+1]+dy*local
             }
             if(fit!=null && fit.error<14f && (cropped(a) || cropped(t.p)))constrain(points,t.p,w,h)

@@ -90,7 +90,12 @@ class Quad {
             glBufferData(GL_ARRAY_BUFFER,data.remaining()*4,data,GL_STREAM_DRAW)
             glDrawArrays(GL_TRIANGLES,0,data.remaining()/5)
         }
+        if(face.outline!=null)glClearColor(0f,0f,0f,0f)
         glClear(GL_COLOR_BUFFER_BIT)
+        if(face.outline!=null){
+            glClearColor(0f,0f,0f,1f)
+            glColorMask(true,true,true,false)
+        }
         glBindBuffer(GL_ARRAY_BUFFER,mesh)
         glVertexAttribPointer(0,2,GL_FLOAT,false,20,0)
         glEnableVertexAttribArray(1)
@@ -99,6 +104,11 @@ class Quad {
         drawPart(face.fill,GL_MAX)
         drawPart(face.cut,GL_MIN)
         drawPart(face.lips,GL_MAX)
+        face.outline?.let{
+            glColorMask(false,false,false,true)
+            drawPart(it,GL_MAX)
+            glColorMask(true,true,true,true)
+        }
         glDisable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glDisableVertexAttribArray(1)
     }
 }

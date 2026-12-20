@@ -1,0 +1,187 @@
+package cn.lumina.player
+
+import java.nio.ByteBuffer
+import kotlin.math.*
+
+/**
+ * Screen-space protection for single-app playback. The GPU has classified
+ * strokes in the alpha channel of the analysis image. Group them on the
+ * registration grid (one cell per 3x3 samples), never on the full-size image.
+ * Only the final clearance field is retained with its immutable Guide.
+ */
+class ScreenGuard(private val width:Int,private val height:Int) {
+    private val w=max(1,width/3)
+    private val h=max(1,height/3)
+    private val cols=IntArray(width){(2*it+1)*w/(2*width)}
+    private val rows=IntArray(height){(2*it+1)*h/(2*height)*w}
+    private val bytes=ByteArray(width*height*4)
+    private val marks=IntArray(w*h)
+    private val bars=IntArray(w*h)
+    private val queue=IntArray(w*h)
+    private val distance=IntArray(w*h)
+    private var last:Guide?=null
+    private var lastTime=0L
+
+    fun reset(){last=null}
+
+    fun analyze(pixels:ByteBuffer,time:Long):Guide {
+        pixels.rewind()
+        pixels.get(bytes)
+        marks.fill(0);bars.fill(0)
+        var i=3
+        for(y in 0 until height){
+            val row=rows[y]
+            for(x in 0 until width){
+                val flags=((bytes[i].toInt() and 255)+2) shr 2
+                bytes[i]=(-1).toByte()
+                i+=4
+                if(flags==0)continue
+                val key=row+cols[x]
+                if((flags and 16)!=0)bars[key]++
+                if((flags and 32)!=0)bars[key]+=64
+                // Six bits per count for edge, ridge, outline and vivid fill.
+                marks[key]+=(flags and 1)+((flags and 2) shl 5)+((flags and 4) shl 10)+((flags and 8) shl 15)
+            }
+        }
+        // MediaPipe always receives an opaque image, including on a late retry.
+        pixels.rewind()
+        pixels.put(bytes).rewind()
+        val grid=Guide.from(pixels,width,height)
+        val prior=last
+        val elapsed=time-lastTime
+        val history=if(prior!=null && elapsed in 1..240 && !cut(prior,grid))prior.clearance else null
+        distance.fill(255)
+        components()
+        // A straight rule may join a large, otherwise rejected component.
+        for(y in 0 until h)lines(y*w,1,w)
+        for(x in 0 until w)lines(x,w,h)
+        spread()
+        // New obstacles apply immediately. Open the protected area gradually
+        // as a caption leaves, accelerating away from the edge. Do this only
+        // once per producer frame, never on a repaint or detector completion.
+        val field=ByteArray(w*h)
+        for(k in field.indices){
+            var d=distance[k]
+            if(history!=null){
+                val old=history[k].toInt() and 255
+                if(old<d)d=min(d,old+max(1,((8+old/2)*elapsed/40).toInt()))
+            }
+            field[k]=d.toByte()
+        }
+        lastTime=time
+        return grid.withClearance(field).also{last=it}
+    }
+
+    private fun cut(a:Guide,b:Guide):Boolean{
+        var changed=0
+        for(i in a.pixels.indices step 4){
+            val diff=(a.pixels[i].toInt() and 255)-(b.pixels[i].toInt() and 255)
+            if(abs(diff)>48)changed++
+        }
+        return changed*12>a.pixels.size
+    }
+
+    private fun components(){
+        // 8-connected groups include outlines and antialiased corners.
+        // Visit each cell at most once. Negative marks retain the evidence
+        // for the subsequent straight-line pass.
+        for(start in marks.indices){
+            if(marks[start]<=0)continue
+            var left=w;var right=0;var top=h;var bottom=0
+            var edges=0;var strokes=0;var outlines=0;var solid=0
+            var head=0;var tail=1
+            queue[0]=start
+            marks[start]=-marks[start]
+            while(head<tail){
+                val k=queue[head++]
+                val y=k/w;val x=k-y*w
+                left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)
+                val m=-marks[k]
+                edges+=m and 63
+                strokes+=(m shr 6) and 63
+                outlines+=(m shr 12) and 63
+                solid+=m shr 18
+                for(j in max(0,y-1)..min(h-1,y+1)){
+                    for(u in j*w+max(0,x-1)..j*w+min(w-1,x+1)){
+                        if(marks[u]>0){
+                            marks[u]=-marks[u]
+                            queue[tail++]=u
+                        }
+                    }
+                }
+            }
+            val dx=right-left+1;val dy=bottom-top+1
+            val longest=max(dx,dy)
+            // Repeated thin strokes (including dark text), or a bounded
+            // high-contrast contour such as a button, heart or avatar rim.
+            val text=(strokes>=max(4,tail) && longest>=2) ||
+                (edges>=max(18,tail*2) && dx>=3 && dy in 3..10 && tail*3>=dx*dy)
+            val symbol=edges>=max(6,tail*2) && (outlines>=4 || strokes>=3) && longest>=2
+            val icon=solid>=max(10,tail*2) && outlines>=5
+            if(!text && !symbol && !icon)continue
+            if(longest<=11 && min(dx,dy)>=2 && tail>=longest*3/2){
+                // Fill small enclosed symbols, including the hole in a glyph.
+                for(y in top..bottom)distance.fill(0,y*w+left,y*w+right+1)
+            }else{
+                // Never turn the bounding box of a long caption, scrolling
+                // text or connected scenery into a rectangular face cutout.
+                for(n in 0 until tail)distance[queue[n]]=0
+                // Close small holes inside a line of text. Leave gaps between
+                // words, and do not span unrelated parts of a large image.
+                if(dx>=8 && dy<=10){
+                    for(y in top..bottom){
+                        var prev=-100
+                        for(k in y*w+left..y*w+right)if(distance[k]==0){
+                            if(k-prev in 2..5)distance.fill(0,prev+1,k)
+                            prev=k
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun lines(start:Int,step:Int,length:Int){
+        // Short horizontal ridges can be eyelashes. A free-standing bar
+        // needs a longer uninterrupted run than a group of text strokes.
+        val minimum=12
+        var run=0
+        for(j in 0 until length){
+            val k=start+j*step
+            val m=abs(marks[k])
+            val rule=if(step==1)bars[k] and 63 else bars[k] shr 6
+            if(rule>=2 || (m and 63)>=2 || ((m shr 6) and 63)>=2){
+                run++
+                if(run==minimum)for(q in 1 until minimum)distance[k-q*step]=0
+                if(run>=minimum)distance[k]=0
+            }else run=0
+        }
+    }
+
+    // Two-pass chamfer distance in eighths of a cell. The shader samples
+    // this field at the destination before computing the inverse warp.
+    private fun spread(){
+        for(y in 0 until h)for(x in 0 until w){
+            val k=y*w+x
+            var d=distance[k]
+            if(x>0)d=min(d,distance[k-1]+8)
+            if(y>0){
+                d=min(d,distance[k-w]+8)
+                if(x>0)d=min(d,distance[k-w-1]+11)
+                if(x+1<w)d=min(d,distance[k-w+1]+11)
+            }
+            distance[k]=d
+        }
+        for(y in h-1 downTo 0)for(x in w-1 downTo 0){
+            val k=y*w+x
+            var d=distance[k]
+            if(x+1<w)d=min(d,distance[k+1]+8)
+            if(y+1<h){
+                d=min(d,distance[k+w]+8)
+                if(x>0)d=min(d,distance[k+w-1]+11)
+                if(x+1<w)d=min(d,distance[k+w+1]+11)
+            }
+            distance[k]=d
+        }
+    }
+}

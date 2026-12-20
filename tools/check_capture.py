@@ -2,11 +2,11 @@
 import ctypes as c
 import numpy as np
 import verify_shaders as sh
-from replay import Frame, buf, program
+from replay import Frame, buf, program, draw
 from OpenGL.GL import (
     GL_ARRAY_BUFFER, GL_FLOAT, GL_TEXTURE0, GL_TRIANGLES, glActiveTexture,
     glBindBuffer, glBindTexture, glDrawArrays, glGenTextures, glUniform1i,
-    glUniform2f, glUniform4f, glUniformMatrix4fv, glVertexAttribPointer,
+    glUniform4f, glUniformMatrix4fv, glVertexAttribPointer,
 )
 
 # An EGLImage backed by a 2D texture acts as the external producer.
@@ -52,10 +52,7 @@ try:
     pixels[1::4, :, :] = 255
     texture.upload(pixels)
     out = Frame(w//4, h//4)
-    out.begin()
-    glUniform4f(u("uSource"), 0, 0, 1, 1)
-    glUniform2f(u("uFootprint"), .25/out.w, .25/out.h)
-    glDrawArrays(GL_TRIANGLES, 0, 3)
+    draw(out, "SCREEN_SAMPLE", Src=texture, Step=(1/out.w, 1/out.h))
     assert np.max(np.abs(out.read().astype(float)-127.5)) <= 1
     print("Detector prefilter passed")
 finally:

@@ -3,4 +3,4 @@
 precision mediump float;
 in vec3 vVal;
 out vec4 o;
-void main() { o = vec4(vVal, 1.0); }
+void main() { o = vec4(vVal, vVal.r); }

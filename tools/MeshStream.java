@@ -31,6 +31,17 @@ public class MeshStream {
   }
   public static void main(String[] args) throws IOException {
     var input = new DataInputStream(new BufferedInputStream(System.in));
+    if(Boolean.getBoolean("lumina.guardOnly")){
+      // Shader regression fixtures supply synthetic poses instead of a model.
+      int w=input.readInt(), h=input.readInt();
+      ScreenGuard guard=new ScreenGuard(w,h);
+      for(int t=input.readInt();t>=0;t=input.readInt()){
+        ByteBuffer rgba=ByteBuffer.wrap(input.readNBytes(w*h*4));
+        out.write(guard.analyze(rgba,t).getClearance());
+        out.flush();
+      }
+      return;
+    }
     var look= new Look();
     if(args.length>0)look=Look.Companion.getLooks().get(args[0]);
     for(int i=1;i<args.length;i+=3){
@@ -51,19 +62,20 @@ public class MeshStream {
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
     Sample s=null;
+    ScreenGuard guard=null;
     while (true) {
       int w=input.readInt();
       if (w==0)break;
       int h=input.readInt(),pts=input.readInt(),sw=input.readInt(),sh=input.readInt(),n=input.readInt();
+      List<float[]> faces=null;
       if(n>=0){
-        List<float[]> faces=search.locate(sw,sh,1,pts,tile->detect(input,tile));
+        faces=search.locate(sw,sh,1,pts,tile->detect(input,tile));
         out.writeInt(0);out.writeInt(faces.size());out.flush();
-        ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
-        Guide guide=Guide.Companion.from(image,sw,sh);
-        s=new Sample(1,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
       }
-      Guide guide=n>=0?s.getGuide():Guide.Companion.from(
-          ByteBuffer.wrap(input.readNBytes(sw*sh*4)),sw,sh);
+      ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
+      if(live && guard==null)guard=new ScreenGuard(sw,sh);
+      Guide guide=live?guard.analyze(image,pts):Guide.Companion.from(image,sw,sh);
+      if(n>=0)s=new Sample(1,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
       boolean valid=s!=null && mesh.update(s,pts,w,h,look,guide);
       if(live){
         if(valid)treated++;else original++;
@@ -76,6 +88,10 @@ public class MeshStream {
         write(Arrays.copyOf(mesh.getPose(),16*mesh.getNf()));
         write(mesh.getContent());write(Arrays.copyOf(mesh.getFeatures(),8*mesh.getNf()));
         write(Arrays.copyOf(mesh.getLids(),8*mesh.getNf()));
+        if(live){
+          write(mesh.getOutline());
+          out.write(guide.getClearance());
+        }
       }
       out.flush();
     }
