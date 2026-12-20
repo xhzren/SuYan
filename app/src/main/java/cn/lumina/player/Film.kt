@@ -213,6 +213,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
             i("uFaceCount",face.nf)
             glUniform4fv(get("uEyes[0]"),face.nf*2,face.eyes,0)
+            if(p.finish==Finish.YOUTH)glUniform4fv(get("uLids[0]"),face.nf*2,face.lids,0)
             glUniform4fv(get("uPose[0]"),face.nf*4,face.pose,0)
             quad.draw()
         }

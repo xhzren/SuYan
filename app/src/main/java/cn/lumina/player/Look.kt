@@ -23,17 +23,17 @@ enum class Knob(val label:String, val min:Int=0, val max:Int=100) {
 }
 
 // The makeup and tone response stay with a look when it becomes custom.
-enum class Finish {
-    STANDARD, NATIVE, FROZEN;
+enum class Finish(val palette:Float=0f) {
+    STANDARD, NATIVE, FROZEN(1f), YOUTH(2f);
 
     fun label(key:Knob?):String {
         if(key==null)return "总强度"
-        if(this!=FROZEN)return key.label
+        if(this!=FROZEN && this!=YOUTH)return key.label
         return when(key){
             Knob.SLIM -> "自然瘦脸"
             Knob.ROSE -> "西柚色"
-            Knob.ROUGE -> "日常腮红"
-            Knob.SHADOW -> "经典眼妆"
+            Knob.ROUGE -> if(this==FROZEN)"日常腮红" else key.label
+            Knob.SHADOW -> if(this==YOUTH)"韩漫眼妆" else "经典眼妆"
             Knob.CONTOUR -> "减龄立体"
             else -> key.label
         }
@@ -48,10 +48,10 @@ data class Look(
     val finish:Finish=Finish.STANDARD
 ) {
     fun values() = floatArrayOf(smooth,light,blush,slim,eyes,nose,detail,lips)+extra
-    // uAdjust[5] holds eye makeup, contour and two mutually exclusive flags.
+    // uAdjust[5] holds eye makeup, contour, native tone and the unscaled palette ID.
     val uniforms=FloatArray(24){extra.getOrElse(it){0f}}.also{
         it[22]=if(finish==Finish.NATIVE)1f else 0f
-        it[23]=if(finish==Finish.FROZEN)1f else 0f
+        it[23]=finish.palette
     }
     internal val extended=extra.any{it!=0f}
     fun edit(index:Int,v:Float)=from(values().apply{this[index]=v},finish)
@@ -87,8 +87,21 @@ data class Look(
             set(Knob.ROUGE,40);set(Knob.SHADOW,45);set(Knob.CONTOUR,60)
             return from(v,Finish.FROZEN)
         }
+        private fun youthStyle():Look {
+            val v=FloatArray(Knob.entries.size)
+            fun set(key:Knob,percent:Int){v[key.ordinal]=percent/100f}
+            set(Knob.SMOOTH,60);set(Knob.LIGHT,60);set(Knob.SLIM,60)
+            set(Knob.SMALL,30);set(Knob.CHEEKBONE,10);set(Knob.JAW,10)
+            set(Knob.HEAD,60);set(Knob.FOLD,30);set(Knob.EYES,45)
+            set(Knob.IRIS,5);set(Knob.LID,15);set(Knob.CIRCLES,50)
+            set(Knob.NOSE,15);set(Knob.WING,10);set(Knob.BRIDGE,10)
+            set(Knob.SMILE,20);set(Knob.POSITION,20);set(Knob.WIDTH,-10)
+            set(Knob.UPPER,10);set(Knob.TEETH,20);set(Knob.ROSE,50)
+            set(Knob.SHADOW,60);set(Knob.CONTOUR,40)
+            return from(v,Finish.YOUTH)
+        }
         val looks=linkedMapOf(defaultName to Look(), "原生" to nativeStyle(),
-            "冻龄" to frozenStyle(),
+            "冻龄" to frozenStyle(), "幼态" to youthStyle(),
             "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
         fun from(v:FloatArray,finish:Finish=Finish.STANDARD):Look {
             val a=Knob.entries.map{it.clamp(v.getOrElse(it.ordinal){0f})}

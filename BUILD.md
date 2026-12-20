@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.4.1
+# 构建和安装映柔 0.4.2
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.4.1`，版本号为 `6`。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.4.2`，版本号为 `7`。
 
 ## 1. 准备环境
 
@@ -52,15 +52,15 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 调试版和正式版包名相同。使用不同证书构建的 APK 无法互相覆盖。已有正式版时，建议先用另一台测试设备或模拟器。卸载应用会丢失其本地设置和播放记录。
 
-安装后打开一段本地 SDR 视频，选择「高级」。右上角出现「✦ 高级」代表存在可用的人脸轨迹。切换到「冻龄」，核对总强度 100、磨皮 90、嘴巴宽度 −20、西柚色 50。再切换到「原生」，核对额头 −25、豆沙粉 50。开启分屏、拖动白线、双指放大、单指平移，再点左侧还原。检查暂停、长按对照、循环和横竖屏切换。完整检查步骤见[开发指南](DEVELOPMENT.md)。
+安装后打开一段本地 SDR 视频，选择「高级」。右上角出现「✦ 高级」代表存在可用的人脸轨迹。切换到[「幼态」](YOUTH.md)，核对总强度 100、自然瘦脸 60、嘴巴宽度 −10、韩漫眼妆 60 和减龄立体 40。切换到「冻龄」，核对总强度 100、磨皮 90、嘴巴宽度 −20、西柚色 50。再切换到「原生」，核对额头 −25、豆沙粉 50。开启分屏、拖动白线、双指放大、单指平移，再点左侧还原。检查暂停、长按对照、循环和横竖屏切换。完整检查步骤见[开发指南](DEVELOPMENT.md)。
 
 ## 4. 构建和签名正式版
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.4.1 的版本号是 6，后续发布使用更高的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.4.2 的版本号是 7，后续发布使用更高的版本号。
 
-| 配置项 | 0.4.0 和 0.4.1 的发布配置 |
+| 配置项 | 0.4.0 至 0.4.2 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -160,6 +160,23 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.4.2 构建核对
+
+在 Linux、JDK 17 和 SDK Platform 35 上执行以下命令，核对模型后同时生成调试包、测试报告和未签名发布包。
+
+```sh
+sha256sum -c SHA256SUMS
+./gradlew --max-workers=4 testDebugUnitTest assembleDebug assembleRelease
+```
+
+本次 33 项单元测试均通过。按第 4 节用 Build Tools 35.0.0 对齐、签名并验证发布包，证书指纹与 0.4.1 一致，v2、v3 和 16 KB ZIP 对齐校验通过。可用以下命令核对安装包信息。应显示包名 `cn.lumina.player`、版本号 7 和版本名 0.4.2。
+
+```sh
+"$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | head -1
+```
+
+仅签名后的 `app-release.apk` 可用于更新原正式版。ZIP 对齐检查不涵盖所有机型的原生库加载行为。覆盖安装与播放仍需在设备上验证。
 
 ## 常见问题
 

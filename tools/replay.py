@@ -153,7 +153,7 @@ def allocate(width, height):
     matte = Frame(x, y)
 
 
-def paint(im, look, height, parts, eyes, pose, bounds, features):
+def paint(im, look, height, parts, eyes, pose, bounds, features, lids):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -189,6 +189,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features):
         Features=features,
         FaceCount=len(eyes) // 8,
         Eyes=eyes,
+        Lids=lids,
         Pose=pose,
     )
     return out.read()
@@ -292,9 +293,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False):
             if get(">?"):
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
-                eyes, pose, bounds, features = arr(), arr(), arr(), arr()
+                eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features)
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids)
                 log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
@@ -314,7 +315,7 @@ if __name__ == "__main__":
     ap.add_argument("video", type=pathlib.Path)
     ap.add_argument("output_dir", type=pathlib.Path)
     ap.add_argument(
-        "--preset", default="高级", choices=["高级", "原生", "冻龄", "精致"]
+        "--preset", default="高级", choices=["高级", "原生", "冻龄", "幼态", "精致"]
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")

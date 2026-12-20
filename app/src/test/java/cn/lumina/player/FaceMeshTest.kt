@@ -21,6 +21,24 @@ class FaceMeshTest {
         assertFalse(mesh.update(s,700,1280,720,Look()))
         assertFalse(mesh.update(Sample(1,0,emptyList()),0,1280,720,Look()))
     }
+    @Test fun youthLidsTrackBothFacesAndRecomputeOnPausedPresetSwitch(){
+        val open=face(.25f).apply{
+            this[133*2]=.205f
+            this[145*2+1]=.46f
+            this[159*2+1]=.44f
+        }
+        val closed=face(.75f)
+        val mesh=FaceMesh()
+        val sample=Sample(1,0,listOf(open,closed))
+        assertTrue(mesh.update(sample,0,800,400,Look()))
+        assertTrue(mesh.update(sample,0,800,400,Look.looks.getValue("幼态")))
+        assertEquals(2,mesh.nf)
+        // 40px wide eye, 4px on either side of its centre. Other eyes closed.
+        val expected=FloatArray(16)
+        expected[1]=.1f;expected[3]=-.1f
+        assertArrayEquals(expected,mesh.lids,.00001f)
+    }
+
     @Test fun controlsStartNeutralWhenZero(){
         val m=FaceMesh()
         val look=Look.from(FloatArray(8))

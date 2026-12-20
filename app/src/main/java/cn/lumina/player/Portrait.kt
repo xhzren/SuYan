@@ -143,6 +143,9 @@ class FaceMesh {
     // nose and mouth centres, then eye strengths and the confidence fade.
     val pose=FloatArray(2*16)
     val eyes=FloatArray(4*4)
+    // Left corner, lower lid, right corner, upper lid along the face's
+    // vertical axis, relative to the eye centre in units of eye width.
+    val lids=FloatArray(4*4)
     // Iris centres and the measured mouth opening, all in decoded pixels.
     val features=FloatArray(2*8)
     var nf=0
@@ -218,6 +221,14 @@ class FaceMesh {
                 features[feat+side*2+1]=if(a.size>=956)y(iris)*h else eyes[i+1]
                 eyes[i+2]=max(1f,d(loop[0],loop[8]))
                 eyes[i+3]=(d(loop[4],loop[12])/eyes[i+2]*4.5f).coerceIn(.15f,1f)
+                if(p.finish==Finish.YOUTH){
+                    for(k in 0..3){
+                        val point=loop[4*k]
+                        val dx=x(point)*w-eyes[i]
+                        val dy=y(point)*h-eyes[i+1]
+                        lids[i+k]=(dy*ex-dx*ey)/eyes[i+2]
+                    }
+                }
             }
             brows.forEach{ring(cut,it,.84f,1.27f,2)}
             ring(cut,mouth,.90f,1.20f,2);ring(lips,mouth,.76f,1.02f,3)

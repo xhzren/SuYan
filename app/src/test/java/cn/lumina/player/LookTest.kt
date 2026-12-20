@@ -23,7 +23,7 @@ class LookTest {
     private val frozen=Look.looks.getValue("冻龄")
 
     @Test fun frozenMatchesRecordingAndLeavesUnspecifiedControlsOff(){
-        assertEquals(listOf("高级","原生","冻龄","精致"),Look.looks.keys.toList())
+        assertEquals(listOf("高级","原生","冻龄","幼态","精致"),Look.looks.keys.toList())
         val recorded=mapOf("磨皮" to 90,"美白" to 60,"自然瘦脸" to 40,"小脸" to 0,"窄脸" to 0,
             "瘦颧骨" to 20,"下颌" to 20,"小头" to 35,"额头" to 0,"法令纹" to 40,
             "大眼" to 50,"瞳孔大小" to 5,"眼睑下至" to 10,"黑眼圈" to 90,"瘦鼻" to 45,
@@ -36,11 +36,40 @@ class LookTest {
         assertEquals("豆沙粉",native.finish.label(Knob.ROSE))
     }
 
+    private val youth=Look.looks.getValue("幼态")
+
+    @Test fun youthMatchesAllVisibleSlidersAndKeepsHiddenOnesOff(){
+        val expected=mapOf("磨皮" to 60,"美白" to 60,"自然瘦脸" to 60,"小脸" to 30,"窄脸" to 0,
+            "瘦颧骨" to 10,"下颌" to 10,"小头" to 60,"额头" to 0,"法令纹" to 30,
+            "大眼" to 45,"瞳孔大小" to 5,"眼睑下至" to 15,"黑眼圈" to 50,"瘦鼻" to 15,
+            "鼻翼" to 10,"鼻梁" to 10,"微笑" to 20,"嘴形" to 0,"嘴巴位置" to 20,
+            "嘴巴宽度" to -10,"丰上唇" to 10,"白牙" to 20,"西柚色" to 50,
+            "韩漫眼妆" to 60,"减龄立体" to 40)
+        val values=Controls(youth).effective.values()
+        val actual=Knob.entries.associate{youth.finish.label(it) to (values[it.ordinal]*100).roundToInt()}
+        assertEquals(expected+mapOf("腮红" to 0,"红润" to 0,"唇色" to 0,"清晰" to 0),actual)
+    }
+
+    @Test fun youthCustomMakeupSurvivesRestartAndScalesWithoutChangingPalette(){
+        val edited=youth.edit(Knob.SHADOW.ordinal,.33f)
+        val saved=mutableMapOf<String,Any>("preset" to "自定","finish" to edited.finish.name)
+        edited.values().forEachIndexed{i,v->saved["v"+i]=v}
+        val restored=Look.restore(saved)
+        assertEquals("自定" to edited,restored)
+        val half=Controls(restored.second,amount=50).effective
+        assertEquals("韩漫眼妆",half.finish.label(Knob.SHADOW))
+        assertArrayEquals(floatArrayOf(.165f,.20f,0f,2f),half.uniforms.copyOfRange(20,24),.00001f)
+        assertEquals(-.05f,half.uniforms[Knob.WIDTH.ordinal-8],.00001f)
+        assertFalse(youth.scaled(0).extended)
+        assertTrue(youth.scaled(0).values().all{it==0f})
+        assertEquals(.60f,youth.values()[Knob.SHADOW.ordinal],0f)
+    }
+
     @Test fun finishIsExclusiveAndItsStrengthScalesWithTheSliders(){
         for((name,look) in Look.looks){
             val u=look.uniforms
             assertEquals(if(name=="原生")1f else 0f,u[22],0f)
-            assertEquals(if(name=="冻龄")1f else 0f,u[23],0f)
+            assertEquals(when(name){"冻龄"->1f;"幼态"->2f;else->0f},u[23],0f)
             assertEquals(name to look,Look.restore(mapOf("preset" to name,"finish" to "FROZEN")))
         }
         val half=frozen.scaled(50)
