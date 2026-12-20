@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.6.0
+# 构建和安装映柔 0.7.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.6.0`，版本号为 `10`。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.7.0`，版本号为 `11`。
 
 ## 1. 准备环境
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.6.0 的版本号是 10，后续发布使用更高的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.7.0 的版本号是 11，后续发布使用更高的版本号。
 
-| 配置项 | 0.4.0 至 0.6.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.7.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -160,6 +160,23 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.7.0 构建核对
+
+继续使用 JDK 17、Platform 35 与 Build Tools 35.0.0。悬浮美颜使用系统 MediaProjection，无需新增 SDK、密钥或后端。
+
+```sh
+sha256sum -c SHA256SUMS
+./gradlew testDebugUnitTest assembleRelease
+# 选做，先按 README 配置 Linux Mesa 和 Python 测试环境
+python tools/check_capture.py
+python tools/check_display.py
+python tools/check_youth.py
+```
+
+按第 4 节签名，核对 `aapt dump badging` 中的包名 `cn.lumina.player`、版本号 11、版本名 0.7.0 和发布证书指纹。安装后先测试原有本地播放，再按[悬浮美颜步骤](README.md#看其他应用的视频)使用另一个播放器测试。悬浮权限和每次屏幕共享授权都由设备系统管理，不需要写入构建配置。单应用共享需使用提供该选项的 Android 14 或更高版本。测试范围见[开发指南](DEVELOPMENT.md#070-悬浮美颜)。
+
+本次 60 项单元测试通过，发布签名证书与 0.6.0 一致，APK 的 v2、v3 签名和 16 KB ZIP 对齐校验通过。
 
 ## 0.6.0 构建核对
 

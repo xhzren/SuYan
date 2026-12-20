@@ -33,6 +33,7 @@ class MainActivity: Activity() {
     private var portraitMode=true
     private var settings=Controls(Look())
     private var preset=Look.defaultName
+    private val overlayLaunch=OverlayLaunch(this)
     private val page=BeautyPage()
     private val makeupLevels by lazy { MakeupLevels(prefs.all) }
     private var framing=VideoWindow()
@@ -67,6 +68,7 @@ class MainActivity: Activity() {
             insets
         }
         root.requestApplyInsets()
+        overlayLaunch.single=state?.getBoolean("sharingApp")?:false
         portraitMode=resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE
         val (name,look)=Look.restore(prefs.all)
         preset=name
@@ -90,6 +92,7 @@ class MainActivity: Activity() {
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)
+        out.putBoolean("sharingApp",overlayLaunch.single)
         out.putString("current",uri?.toString())
         out.putLong("time",player?.currentPosition?:0);out.putBoolean("play",player?.playWhenReady==true)
     }
@@ -99,15 +102,7 @@ class MainActivity: Activity() {
         if(player==null)home() else controls()
     }
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
-    private fun remember(){
-        prefs.edit().apply {
-            settings.look.values().forEachIndexed{i,v->putFloat("v"+i,v)}
-            putString("finish",settings.look.finish.name);remove("nativeCurve")
-            for(slot in MakeupSlot.entries)putString(slot.preference,settings.look.makeup[slot].name)
-            makeupLevels.save{key,value->putInt(key,value)}
-            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",6);putInt("amount",settings.amount)
-        }.apply()
-    }
+    private fun remember()=prefs.saveLook(preset,settings,makeupLevels)
     private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
     private fun add(v:View,w:Int=F,h:Int=F,align:Int=Gravity.CENTER,margin:Int=0){
         root.addView(v,FrameLayout.LayoutParams(dp(w),dp(h),align).apply{setMargins(dp(margin),0,dp(margin),0)})
@@ -132,6 +127,8 @@ class MainActivity: Activity() {
         buttons.put(action("打开本地视频","folder",true){choose()},F,55)
         buttons.gap(12)
         buttons.put(action("播放网络视频","link",false){link()},F,55)
+        buttons.gap(10)
+        buttons.put(action("悬浮美颜","overlay",false){overlayLaunch.open()},F,52)
         val recent=prefs.getString("recent",null)
         if(recent!=null && portraitMode && resources.configuration.screenHeightDp>600){
             buttons.gap(18)
@@ -144,7 +141,8 @@ class MainActivity: Activity() {
             buttons.put(resume,F,44)
         }
         buttons.gap(if(portraitMode)30 else 6)
-        if(portraitMode)area.put(buttons,F,W) else area.put(buttons,0,F,1f)
+        if(portraitMode)area.put(buttons,F,W)
+        else area.put(ScrollView(this).apply{isFillViewport=true;addView(buttons)},0,F,1f)
         stack.put(area,F,0,1f)
         if(portraitMode)stack.put(label("本机处理   ·   无需登录",12,0xff928da5.toInt()),F,42)
         add(stack,min(if(portraitMode)424 else 790,resources.configuration.screenWidthDp-48),F)
@@ -155,8 +153,13 @@ class MainActivity: Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         },77) }catch(e:ActivityNotFoundException){ toast("找不到文件选择器，请从相册分享视频到映柔") }
     }
+    override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
+        super.onRequestPermissionsResult(code,permissions,results)
+        overlayLaunch.permissions(code)
+    }
     override fun onActivityResult(code:Int,result:Int,data:Intent?){
         super.onActivityResult(code,result,data)
+        overlayLaunch.result(code,result,data)
         if(code==77 && result==RESULT_OK){
             val u=data?.data?:return
             if(!valid(u))return
@@ -183,11 +186,13 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.6.0  ·  个人自用版
+        val note="""映柔  0.7.0  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
 播放中轻点画面显示控制栏，按住看原片。分屏时可拖动白线。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
+
+悬浮美颜通过系统屏幕共享处理其他应用的画面。切换到敏感内容前请点悬浮窗 × 结束。
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 

@@ -100,7 +100,8 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 }
             }
     }
-    fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide) {
+    @Synchronized fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide) {
+        if(queue.isShutdown)return
         queue.execute {
             try {
                 // Keep the model warm on repeat and seek. Epochs isolate results,
@@ -129,7 +130,12 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
             }finally { busy.set(false); repaint() }
         }
     }
-    fun close(){ready=false;queue.execute {local?.close();local=null;engine?.close();engine=null};queue.shutdown()}
+    @Synchronized fun close(){
+        if(queue.isShutdown)return
+        ready=false
+        queue.execute {local?.close();local=null;engine?.close();engine=null}
+        queue.shutdown()
+    }
 }
 fun direct(n:Int):ByteBuffer=ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())
 

@@ -1,0 +1,148 @@
+package cn.lumina.player
+
+import android.app.*
+import android.content.*
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.*
+import android.provider.Settings
+import android.util.Log
+import android.view.*
+import android.widget.Toast
+
+@Suppress("DEPRECATION")
+class OverlayService:Service() {
+    companion object {
+        var active=false
+            private set
+        private const val STOP="cn.lumina.player.STOP_PROJECTION"
+        private const val CHANNEL="floating_beauty"
+    }
+    private val main=Handler(Looper.getMainLooper())
+    private var projection:MediaProjection?=null
+    private var display:VirtualDisplay?=null
+    private var overlay:OverlayWindow?=null
+    private var listening=false
+    private var stopping=false
+    private val lock=object:BroadcastReceiver(){
+        override fun onReceive(context:Context,intent:Intent){if(intent.action==Intent.ACTION_SCREEN_OFF)end()}
+    }
+    private val callback=object:MediaProjection.Callback(){
+        override fun onStop()=end()
+        override fun onCapturedContentResize(width:Int,height:Int){
+            if(width>0 && height>0)guard{overlay?.resizeApp(width,height)}
+        }
+        override fun onCapturedContentVisibilityChanged(isVisible:Boolean){
+            guard{overlay?.visibility(isVisible)}
+        }
+    }
+    private val checkWindow=object:Runnable{
+        override fun run(){
+            if(stopping)return
+            if(!Settings.canDrawOverlays(this@OverlayService)){end();return}
+            guard{overlay?.refresh()}
+            if(!stopping)main.postDelayed(this,500)
+        }
+    }
+    override fun onBind(intent:Intent?)=null
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        if(intent?.action==STOP || intent==null){end();return START_NOT_STICKY}
+        if(stopping || projection!=null)return START_NOT_STICKY
+        val grant=intent.getParcelableExtra<Intent>("grant")
+        if(grant==null || !Settings.canDrawOverlays(this)){end();return START_NOT_STICKY}
+        val single=intent.getBooleanExtra("single",false) && Build.VERSION.SDK_INT>=34
+        guard {
+            // Android 14 requires this order and only one display per grant.
+            foreground(single)
+            val p=checkNotNull(getSystemService(MediaProjectionManager::class.java)
+                .getMediaProjection(Activity.RESULT_OK,grant))
+            projection=p
+            p.registerCallback(callback,main)
+            val filter=IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(lock,filter,RECEIVER_NOT_EXPORTED)
+            else registerReceiver(lock,filter)
+            listening=true
+            val context=if(Build.VERSION.SDK_INT>=30){
+                val screen=getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+                createDisplayContext(screen).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
+            }else this
+            active=true
+            overlay=OverlayWindow(context,single,::connect,::disconnect,::end,::guard)
+            overlay?.start()
+            main.post(checkWindow)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun foreground(single:Boolean){
+        val nm=getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL,"悬浮美颜",NotificationManager.IMPORTANCE_LOW))
+        val stop=PendingIntent.getService(this,0,Intent(this,OverlayService::class.java).setAction(STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification=Notification.Builder(this,CHANNEL)
+            .setSmallIcon(R.drawable.ic_projection)
+            .setContentTitle("映柔 · 悬浮美颜")
+            .setContentText(if(single)"正在处理共享画面，点此停止" else "正在共享整个屏幕，点此停止")
+            .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(stop)
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"停止共享",stop).build())
+            .apply{if(Build.VERSION.SDK_INT>=31)setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)}
+            .build()
+        if(Build.VERSION.SDK_INT>=29)startForeground(71,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        else startForeground(71,notification)
+    }
+    private fun connect(input:CaptureInput,surface:Surface){
+        if(stopping)return
+        val dpi=resources.displayMetrics.densityDpi
+        val vd=display
+        if(vd==null){
+            display=checkNotNull(projection?.createVirtualDisplay("Lumina preview",input.bufferW,input.bufferH,
+                dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,main))
+        }else{
+            val mode=vd.display.mode
+            if(mode.physicalWidth!=input.bufferW || mode.physicalHeight!=input.bufferH)
+                vd.resize(input.bufferW,input.bufferH,dpi)
+            vd.surface=surface
+        }
+    }
+    private fun disconnect(){display?.surface=null}
+    private fun guard(action:()->Unit){
+        if(stopping)return
+        try {action()} catch(e:Exception){
+            Log.e("Lumina","Floating preview unavailable",e)
+            Toast.makeText(this,"无法显示悬浮美颜，请检查系统授权后重新启动",Toast.LENGTH_LONG).show()
+            end()
+        }
+    }
+    override fun onConfigurationChanged(config:Configuration){
+        super.onConfigurationChanged(config)
+        guard{overlay?.rotate()}
+    }
+    private fun end(){
+        if(stopping)return
+        stopping=true
+        cleanUp()
+        stopSelf()
+    }
+    private fun cleanUp(){
+        active=false
+        main.removeCallbacksAndMessages(null)
+        if(listening){unregisterReceiver(lock);listening=false}
+        val p=projection
+        projection=null
+        p?.unregisterCallback(callback)
+        runCatching{display?.release()}
+        display=null
+        runCatching{p?.stop()}
+        overlay?.close()
+        overlay=null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+    override fun onDestroy(){
+        if(!stopping){stopping=true;cleanUp()}
+        super.onDestroy()
+    }
+}

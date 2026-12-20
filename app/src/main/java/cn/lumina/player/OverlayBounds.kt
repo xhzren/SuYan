@@ -1,0 +1,63 @@
+package cn.lumina.player
+
+import kotlin.math.*
+
+// Device pixels, top left origin. Keep the preview and all its controls outside
+// the captured rectangle when the projection includes our own windows.
+internal data class Box(val x:Int,val y:Int,val w:Int,val h:Int) {
+    val right get()=x+w
+    val bottom get()=y+h
+    fun inside(other:Box)=w>0 && h>0 && x>=other.x && y>=other.y &&
+        right<=other.right && bottom<=other.bottom
+    fun overlaps(other:Box)=x<other.right && right>other.x && y<other.bottom && bottom>other.y
+    fun place(width:Int,height:Int,left:Int,top:Int):Box {
+        val a=width.coerceIn(1,w)
+        val b=height.coerceIn(1,h)
+        return Box(left.coerceIn(x,right-a),top.coerceIn(y,bottom-b),a,b)
+    }
+    fun dock(source:Box,gap:Int,minWidth:Int,minHeight:Int):Box? {
+        // A full-bleed movie can extend under the status bar. Only the
+        // controls must stay inside the safe area.
+        if(source.w<=0 || source.h<=0 || !overlaps(source))return null
+        val below=source.bottom+gap
+        val after=source.right+gap
+        return listOf(Box(x,below,w,bottom-below), Box(x,y,w,source.y-gap-y),
+            Box(after,y,right-after,h), Box(x,y,source.x-gap-x,h))
+            .filter{it.w>=minWidth && it.h>=minHeight}
+            .maxByOrNull { min(it.w.toFloat()/source.w,(it.h-minHeight/3).toFloat()/source.h) }
+    }
+}
+
+// The VirtualDisplay buffer always has the aspect of the entire projected
+// content. The selected region is sampled in DECODE before face detection.
+internal data class CaptureInput(val width:Int,val height:Int,
+                                 val region:Box=Box(0,0,width,height)) {
+    init { require(region.inside(Box(0,0,width,height))) }
+    private val ratio=min(1f,1440f/max(width,height))
+    val bufferW=max(1,(width*ratio).roundToInt())
+    val bufferH=max(1,(height*ratio).roundToInt())
+    val videoW=max(1,(region.w*ratio).roundToInt())
+    val videoH=max(1,(region.h*ratio).roundToInt())
+    val u=region.x.toFloat()/width
+    val v=region.y.toFloat()/height
+    val du=region.w.toFloat()/width
+    val dv=region.h.toFloat()/height
+}
+
+// RGBA row stride may include device-specific padding. Round the crop origin
+// separately and keep the last row/column inside the scaled buffer.
+internal fun CaptureInput.copyRows(src:java.nio.ByteBuffer,stride:Int,dst:java.nio.ByteBuffer){
+    val left=(u*bufferW).roundToInt().coerceIn(0,bufferW-videoW)
+    val top=(v*bufferH).roundToInt().coerceIn(0,bufferH-videoH)
+    val offset=src.position()+top*stride+left*4
+    val width=videoW*4
+    require(stride>=bufferW*4 && offset+(videoH-1)*stride+width<=src.limit())
+    dst.clear()
+    for(row in 0 until videoH){
+        val start=offset+row*stride
+        src.limit(start+width)
+        src.position(start)
+        dst.put(src)
+    }
+    dst.flip()
+}

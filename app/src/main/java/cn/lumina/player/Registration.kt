@@ -21,6 +21,21 @@ class Guide private constructor(val w:Int, val h:Int, val pixels:ByteArray) {
         }
     }
 
+    // H.264 can change a few sample values even on a still scene. Compare
+    // directly to the analyzed image, never to the preceding display frame,
+    // so small motions cannot accumulate into an untracked displacement.
+    internal fun sameStill(other:Guide):Boolean {
+        if(this===other)return true
+        if(w!=other.w || h!=other.h)return false
+        var budget=pixels.size/12
+        for(i in pixels.indices){
+            val difference=abs((pixels[i].toInt() and 255)-(other.pixels[i].toInt() and 255))
+            budget-=difference
+            if(difference>3 || budget<0)return false
+        }
+        return true
+    }
+
     fun at(x:Int,y:Int)=pixels[y*w+x].toInt() and 255
 
     fun sample(x:Float,y:Float):Float {

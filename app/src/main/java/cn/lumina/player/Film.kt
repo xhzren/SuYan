@@ -29,7 +29,35 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private val face=FaceMesh()
     private lateinit var finder:Portrait
     private var oes=0
-    private var st:SurfaceTexture?=null
+    @Volatile private var st:SurfaceTexture?=null
+    @Volatile private var capture:CaptureInput?=null
+    @Volatile private var legacy:LegacyCapture?=null
+    private var nextCaptureFrame=0L
+    private var scheduled=false
+    private val drawCapture=Runnable{
+        scheduled=false
+        if(!closed && !broken){
+            nextCaptureFrame=SystemClock.uptimeMillis()+33
+            pending.set(true)
+            requestRender()
+        }
+    }
+
+    // Called while the virtual display is detached. Both the buffer and the
+    // GL crop must describe the same projection before the producer starts.
+    internal fun prepareCapture(input:CaptureInput,surface:Surface):Surface{
+        legacy?.close()
+        removeCallbacks(drawCapture)
+        scheduled=false
+        pending.set(false)
+        st?.setDefaultBufferSize(input.bufferW,input.bufferH)
+        capture=input
+        legacy=if(Build.VERSION.SDK_INT<=28)LegacyCapture(input,{
+            if(!closed && !pending.getAndSet(true))requestRender()
+        },::fail) else null
+        flush()
+        return legacy?.surface ?: surface
+    }
     private var surface:Surface?=null
     private var screenW=1
     private var screenH=1
@@ -40,6 +68,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private var olderGuide:Guide?=null
     private lateinit var scratch:java.nio.ByteBuffer
     @Volatile internal var window=VideoWindow()
+        set(value){field=value;requestRender()}
+    @Volatile internal var panelInset=0
         set(value){field=value;requestRender()}
     private val density=resources.displayMetrics.density
     private var shownRaw=0
@@ -116,6 +146,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     fun flush(){epoch++;count=0;requestRender()}
     fun dispose(){
         closed=true
+        removeCallbacks(drawCapture)
+        legacy?.close()
         finder.close()
         queueEvent {
             st?.setOnFrameAvailableListener(null)
@@ -142,7 +174,16 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             val stream=SurfaceTexture(oes)
             st=stream
             stream.setOnFrameAvailableListener({
-                if(!closed && !broken){pending.set(true);requestRender()}
+                if(!closed && !broken && st===stream){
+                    if(capture==null){pending.set(true);requestRender()}
+                    else if(!scheduled && !pending.get()){
+                        // A repaint requested by inference must not advance
+                        // the producer ahead of the next sampling interval.
+                        scheduled=true
+                        val now=SystemClock.uptimeMillis()
+                        postDelayed(drawCapture,max(0L,nextCaptureFrame-now))
+                    }
+                }
             },Handler(Looper.getMainLooper()))
             val sink=Surface(stream)
             surface=sink
@@ -244,7 +285,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         glBindFramebuffer(GL_FRAMEBUFFER,0)
         glClear(GL_COLOR_BUFFER_BIT)
         if(screenW<=0 || screenH<=0)return
-        val area=window.fit(screenW,screenH,w,h)
+        val area=window.fit(screenW,max(1,screenH-panelInset),w,h)
         glViewport(area.left,screenH-area.top-area.height,area.width,area.height)
         val c=strength
         // After a seek the cached beauty buffer may outlive its source texture.
@@ -281,26 +322,41 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val t=st?:return
         val clock=SystemClock.uptimeMillis()
         val id=epoch;val c=strength;val playing=running
+        val live=capture
         if(lastEpoch!=id){
             lastEpoch=id;hasImage=false;resetTracking()
+            if(live!=null)outputValid=false
         }
-        val fresh=pending.getAndSet(false)
-        if(fresh){
+        val reader=legacy
+        val incoming=pending.getAndSet(false)
+        val pixelsIn=if(incoming)reader?.take() else null
+        val fresh=if(reader==null)incoming else pixelsIn!=null
+        if(pixelsIn!=null)hasImage=true
+        else if(fresh){
             t.updateTexImage();t.getTransformMatrix(transform);hasImage=true
         }
-        val (sx,sy)=sourceSize
+        val size=sourceSize
+        val sx=live?.videoW ?: size.first
+        val sy=live?.videoH ?: size.second
         if(!hasImage || sx<=0 || sy<=0){keepDisplayed();return}
         val ratio=min(1f,1920f/max(sx,sy))
         val nw=max(1,(sx*ratio).roundToInt());val nh=max(1,(sy*ratio).roundToInt())
         val changed=nw!=w || nh!=h
         if(changed){resize(nw,nh);resetTracking()}
-        val decoded=(fresh || changed || frames.latest<0) && frames.append(t.timestamp,clock,playing)
+        val decoded=(fresh || changed || frames.latest<0) && frames.append(if(reader==null)t.timestamp else 0L,clock,playing)
         if(decoded){
             serial++
             olderGuide=guide;guide=null
             val swap=previous;previous=raw;raw=swap
-            decode.begin(raw);decode.sampler("uVideo",0,oes,true)
-            glUniformMatrix4fv(decode["uTransform"],1,false,transform,0);quad.draw()
+            if(pixelsIn!=null){
+                glBindTexture(GL_TEXTURE_2D,raw.tex)
+                glTexSubImage2D(GL_TEXTURE_2D,0,0,0,nw,nh,GL_RGBA,GL_UNSIGNED_BYTE,pixelsIn)
+            }else{
+                decode.begin(raw);decode.sampler("uVideo",0,oes,true)
+                if(live==null)glUniform4f(decode["uSource"],0f,0f,1f,1f)
+                else glUniform4f(decode["uSource"],live.u,live.v,live.du,live.dv)
+                glUniformMatrix4fv(decode["uTransform"],1,false,transform,0);quad.draw()
+            }
         }
         if(!playing)frames.drain()
         val target=frames.target
@@ -348,7 +404,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             display(false);return
         }
         val targetGuide=if(frames.usePrevious)olderGuide else guide
-        val valid=c.on && data!=null && face.update(data,target,w,h,c.effective,targetGuide)
+        // The screen can redraw without the selected video advancing. Only
+        // reuse detection time for a still image, allowing minor codec noise.
+        val unchanged=live!=null && data?.guide!=null && targetGuide!=null &&
+            data.guide.sameStill(targetGuide)
+        val valid=c.on && data!=null && face.update(data,if(unchanged)data.time else target,
+            w,h,c.effective,if(unchanged)data.guide else targetGuide)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving)shownIdx=1-shownIdx
