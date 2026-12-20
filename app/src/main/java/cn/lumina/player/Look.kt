@@ -22,22 +22,43 @@ enum class Knob(val label:String, val min:Int=0, val max:Int=100) {
     }
 }
 
+// The makeup and tone response stay with a look when it becomes custom.
+enum class Finish {
+    STANDARD, NATIVE, FROZEN;
+
+    fun label(key:Knob?):String {
+        if(key==null)return "总强度"
+        if(this!=FROZEN)return key.label
+        return when(key){
+            Knob.SLIM -> "自然瘦脸"
+            Knob.ROSE -> "西柚色"
+            Knob.ROUGE -> "日常腮红"
+            Knob.SHADOW -> "经典眼妆"
+            Knob.CONTOUR -> "减龄立体"
+            else -> key.label
+        }
+    }
+}
+
 data class Look(
     val smooth:Float=.94f, val light:Float=.13f, val blush:Float=.10f,
     val slim:Float=.79f, val eyes:Float=.71f, val nose:Float=.73f,
     val detail:Float=.46f, val lips:Float=.20f,
     private val extra:List<Float> = List(Knob.entries.size-8){0f},
-    val nativeCurve:Boolean=false
+    val finish:Finish=Finish.STANDARD
 ) {
     fun values() = floatArrayOf(smooth,light,blush,slim,eyes,nose,detail,lips)+extra
-    // Six aligned vec4s. The final vec4 holds eye make-up, contour, tone curve and padding.
-    val uniforms=FloatArray(24){extra.getOrElse(it){0f}}.also{it[22]=if(nativeCurve)1f else 0f}
+    // uAdjust[5] holds eye makeup, contour and two mutually exclusive flags.
+    val uniforms=FloatArray(24){extra.getOrElse(it){0f}}.also{
+        it[22]=if(finish==Finish.NATIVE)1f else 0f
+        it[23]=if(finish==Finish.FROZEN)1f else 0f
+    }
     internal val extended=extra.any{it!=0f}
-    fun edit(index:Int,v:Float)=from(values().apply{this[index]=v},nativeCurve)
+    fun edit(index:Int,v:Float)=from(values().apply{this[index]=v},finish)
     fun scaled(percent:Int):Look {
         if(percent==100)return this
         val factor=percent.coerceIn(0,100)/100f
-        return from(values().apply{for(i in indices)this[i]*=factor},nativeCurve)
+        return from(values().apply{for(i in indices)this[i]*=factor},finish)
     }
     companion object {
         const val defaultName="高级"
@@ -51,16 +72,42 @@ data class Look(
             set(Knob.NOSE,15);set(Knob.WING,10);set(Knob.BRIDGE,10)
             set(Knob.SMILE,5);set(Knob.POSITION,10);set(Knob.WIDTH,-5)
             set(Knob.UPPER,10);set(Knob.TEETH,20);set(Knob.ROSE,50)
-            return from(v,nativeCurve=true)
+            return from(v,Finish.NATIVE)
+        }
+        private fun frozenStyle():Look {
+            val v=FloatArray(Knob.entries.size)
+            fun set(key:Knob,percent:Int){v[key.ordinal]=percent/100f}
+            set(Knob.SMOOTH,90);set(Knob.LIGHT,60);set(Knob.SLIM,40)
+            set(Knob.CHEEKBONE,20);set(Knob.JAW,20);set(Knob.HEAD,35)
+            set(Knob.FOLD,40);set(Knob.EYES,50);set(Knob.IRIS,5)
+            set(Knob.LID,10);set(Knob.CIRCLES,90);set(Knob.NOSE,45)
+            set(Knob.WING,20);set(Knob.BRIDGE,10);set(Knob.SMILE,10)
+            set(Knob.SHAPE,5);set(Knob.POSITION,15);set(Knob.WIDTH,-20)
+            set(Knob.UPPER,20);set(Knob.TEETH,20);set(Knob.ROSE,50)
+            set(Knob.ROUGE,40);set(Knob.SHADOW,45);set(Knob.CONTOUR,60)
+            return from(v,Finish.FROZEN)
         }
         val looks=linkedMapOf(defaultName to Look(), "原生" to nativeStyle(),
-            "自然" to Look(.54f,.19f,.13f,.24f,.20f,.14f,.22f,.12f),
-            "清透" to Look(.40f,.42f,.12f,.16f,.15f,.10f,.22f,.17f),
-            "暖颜" to Look(.54f,.22f,.52f,.19f,.16f,.13f,.10f,.36f),
+            "冻龄" to frozenStyle(),
             "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
-        fun from(v:FloatArray,nativeCurve:Boolean=false):Look {
+        fun from(v:FloatArray,finish:Finish=Finish.STANDARD):Look {
             val a=Knob.entries.map{it.clamp(v.getOrElse(it.ordinal){0f})}
-            return Look(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a.drop(8),nativeCurve)
+            return Look(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a.drop(8),finish)
+        }
+        fun restore(saved:Map<String,*>):Pair<String,Look> {
+            val name=saved["preset"] as? String
+            if(name!=null)looks[name]?.let{return name to it}
+            // A versioned preset saved all eight original sliders. Keep that
+            // snapshot as custom when its button is retired.
+            val retired=name in listOf("自然","清透","暖颜") && "lookVersion" in saved &&
+                (0..7).all{saved["v"+it] is Float}
+            if(name!="自定" && !retired)return defaultName to looks.getValue(defaultName)
+            val values=Look().values()
+            for(i in values.indices)values[i]=saved["v"+i] as? Float ?: values[i]
+            val finish=if(retired)Finish.STANDARD else
+                Finish.entries.find{it.name==saved["finish"]} ?:
+                if(saved["nativeCurve"]==true)Finish.NATIVE else Finish.STANDARD
+            return "自定" to from(values,finish)
         }
     }
 }

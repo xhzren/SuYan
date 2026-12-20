@@ -20,11 +20,69 @@ class LookTest {
         }
     }
 
+    private val frozen=Look.looks.getValue("冻龄")
+
+    @Test fun frozenMatchesRecordingAndLeavesUnspecifiedControlsOff(){
+        assertEquals(listOf("高级","原生","冻龄","精致"),Look.looks.keys.toList())
+        val recorded=mapOf("磨皮" to 90,"美白" to 60,"自然瘦脸" to 40,"小脸" to 0,"窄脸" to 0,
+            "瘦颧骨" to 20,"下颌" to 20,"小头" to 35,"额头" to 0,"法令纹" to 40,
+            "大眼" to 50,"瞳孔大小" to 5,"眼睑下至" to 10,"黑眼圈" to 90,"瘦鼻" to 45,
+            "鼻翼" to 20,"鼻梁" to 10,"微笑" to 10,"嘴形" to 5,"嘴巴位置" to 15,
+            "嘴巴宽度" to -20,"丰上唇" to 20,"白牙" to 20,"西柚色" to 50,
+            "日常腮红" to 40,"经典眼妆" to 45,"减龄立体" to 60)
+        val values=Controls(frozen).effective.values()
+        val actual=Knob.entries.associate{frozen.finish.label(it) to (values[it.ordinal]*100).roundToInt()}
+        assertEquals(recorded+mapOf("红润" to 0,"唇色" to 0,"清晰" to 0),actual)
+        assertEquals("豆沙粉",native.finish.label(Knob.ROSE))
+    }
+
+    @Test fun finishIsExclusiveAndItsStrengthScalesWithTheSliders(){
+        for((name,look) in Look.looks){
+            val u=look.uniforms
+            assertEquals(if(name=="原生")1f else 0f,u[22],0f)
+            assertEquals(if(name=="冻龄")1f else 0f,u[23],0f)
+            assertEquals(name to look,Look.restore(mapOf("preset" to name,"finish" to "FROZEN")))
+        }
+        val half=frozen.scaled(50)
+        assertEquals(Finish.FROZEN,half.finish)
+        assertArrayEquals(floatArrayOf(.225f,.3f,0f,1f),half.uniforms.copyOfRange(20,24),.00001f)
+        assertEquals(-.10f,half.uniforms[Knob.WIDTH.ordinal-8],.00001f)
+        assertFalse(frozen.scaled(0).extended)
+        assertTrue(frozen.scaled(0).values().all{it==0f})
+        assertEquals(.90f,frozen.smooth,0f)
+    }
+
+    @Test fun customFinishAndNegativeSlidersSurviveRestoration(){
+        val edited=frozen.edit(Knob.WIDTH.ordinal,-.33f)
+        val prefs=mutableMapOf<String,Any>("preset" to "自定","finish" to edited.finish.name)
+        edited.values().forEachIndexed{i,v->prefs["v"+i]=v}
+        val restored=Look.restore(prefs)
+        assertEquals("自定" to edited,restored)
+        assertEquals("西柚色",restored.second.finish.label(Knob.ROSE))
+        val legacy=mapOf("preset" to "自定","nativeCurve" to true,"v13" to -.29f)
+        val original=Look.restore(legacy).second
+        assertEquals(Finish.NATIVE,original.finish)
+        assertEquals(-.29f,original.values()[Knob.FOREHEAD.ordinal],0f)
+    }
+
+    @Test fun retiredPresetsKeepOnlyTheirSavedSliders(){
+        val sliders=FloatArray(8){it*.10f}
+        for(name in listOf("自然","清透","暖颜")){
+            val prefs=mutableMapOf<String,Any>("preset" to name,"lookVersion" to 3)
+            assertEquals("高级",Look.restore(prefs).first)
+            sliders.forEachIndexed{i,v->prefs["v"+i]=v}
+            assertEquals("自定" to Look.from(sliders),Look.restore(prefs))
+            prefs.remove("lookVersion")
+            assertEquals("高级",Look.restore(prefs).first)
+        }
+        assertEquals("高级",Look.restore(emptyMap<String,Any>()).first)
+    }
+
     @Test fun intensityNeverMutatesDefaults(){
         val full=native.values()
-        assertEquals(native,Look.from(full,true))
-        assertTrue(native.edit(0,.5f).nativeCurve)
-        assertFalse(Look().nativeCurve)
+        assertEquals(native,Look.from(full,Finish.NATIVE))
+        assertEquals(Finish.NATIVE,native.edit(0,.5f).finish)
+        assertEquals(Finish.STANDARD,Look().finish)
         assertTrue(native.scaled(0).values().all{it==0f})
         assertArrayEquals(FloatArray(full.size){full[it]*.5f},native.scaled(50).values(),.00001f)
         assertEquals(-.25f,full[Knob.FOREHEAD.ordinal],0f)

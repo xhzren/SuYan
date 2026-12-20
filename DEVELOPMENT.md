@@ -1,8 +1,17 @@
 # 映柔开发指南
 
-[项目首页](README.md) · [构建与签名](BUILD.md) · [原生参数与手势](NATIVE.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
+[项目首页](README.md) · [构建与签名](BUILD.md) · [冻龄参数](FROZEN.md) · [原生参数与手势](NATIVE.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
 
-本指南对应 SuYan 仓库中的映柔 0.4.0。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+本指南对应 SuYan 仓库中的映柔 0.4.1。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+
+## 0.4.1 变更与验证
+
+- 新增[冻龄风格](FROZEN.md)。按录屏的 27 项读数设置，在脸型、眼鼻、唇颊分组中显示对应选项。风格栏与桌面回放命令只保留高级、原生、冻龄、精致。
+- 偏好版本升至 4。`Look.restore` 优先读取仍在列表中的预设。旧版「自然」「清透」「暖颜」已保存版本号和前八个滑杆时恢复为「自定」，记录不全则回到「高级」。旧自定项的 `nativeCurve` 迁移到 `finish`。总强度和开关仍独立存取。
+- 通过 30 项 JVM 测试、发布构建、签名校验、16 KB 对齐检查、Mesa 着色器编译和 18 组分屏与缩放测试。用同一张已定位人脸和同一组网格对比前后两版着色器，高级、原生和精致的输出逐像素相同。单独关闭冻龄的口红、腮红、眼妆、立体均产生了可见像素变化。将全部滑杆归零，测试帧与输入逐像素相同。
+- 用冻龄离线回放两段 30 帧／秒 SDR 样片。特写序列共 233 帧（含补齐的重复帧），均直接检出。侧脸与运动序列共 345 帧，343 帧直接检出，另外 2 帧由跟踪延续。轨迹连续不能证明局部形变准确或真机播放无闪烁。
+- 在 Android 9 x86 软件模拟器中先安装 0.4.0 并选择「清透」，再用同一签名的 0.4.1 覆盖安装。打开同一段测试视频，四个风格按钮均未选中，磨皮保留为 40。切换至冻龄后，核对了磨皮 90、西柚色 50 和减龄立体 60。
+- 再次冷启动模拟器时，Android 系统界面短暂无响应，截屏曾出现花屏，模拟器日志有帧缓冲区错误。等待系统恢复后，播放器正常显示冻龄效果，将嘴巴宽度从 −20 调至 −33，强制停止应用后重新打开，确认数值仍为 −33，面板保留西柚色和日常腮红。模拟器使用静帧短片，无法据此估算真机的处理帧率和功耗。
 
 ## 0.4.0 变更与验证
 
@@ -48,7 +57,7 @@ Kotlin 入口位于 [cn.lumina.player](app/src/main/java/cn/lumina/player)，渲
 
 ### 预设和着色器
 
-1. 预设和参数定义在 [Look.kt](app/src/main/java/cn/lumina/player/Look.kt)。`Knob` 的顺序对应本机偏好键，前八项沿用旧版顺序。后 22 项按顺序装入六组 `vec4`，最后一组的第三个分量标记原生风格的色调与磨皮响应，第四个保留。调整总强度时只缩放渲染副本，分项配方和负值保留。新增项要同步检查 `sections`、取值范围、偏好存储、桌面工具与着色器。原始配方见[参数表](NATIVE.md)。
+1. 预设和参数定义在 [Look.kt](app/src/main/java/cn/lumina/player/Look.kt)。`Knob` 的顺序对应本机偏好键，前八项沿用旧版顺序。后 22 项按顺序装入六组 `vec4`，最后一组的前两个分量为眼妆和立体强度，后两个分量分别标记原生和冻龄，互斥。调节单项或总强度时保留 `Finish` 枚举值。调整总强度时只缩放渲染副本，分项配方和负值保留。新增项要同步检查 `sections`、取值范围、偏好存储、桌面工具与着色器。原始配方见[原生](NATIVE.md)和[冻龄](FROZEN.md)参数表。
 2. 改磨皮范围检查 `Film.paint`、`DOWN_FRAG`、`BOX_FRAG`、`AB_FRAG` 和 `NEIGHBOURS`。改脸型或眼睛先核对 `FaceMesh.pose`、`eyes` 与 [FINAL_FRAG.frag](app/src/main/assets/glsl/FINAL_FRAG.frag) 中的像素单位及数组布局。
 3. 增减 uniform 或渲染步骤时同步修改 [tools/replay.py](tools/replay.py) 的 `paint`，避免桌面预览与安卓代码走不同路径。
 
@@ -82,7 +91,7 @@ python3 -m venv .venv
 python -m pip install mediapipe==0.10.32 opencv-contrib-python PyOpenGL numpy
 python tools/verify_shaders.py
 python tools/check_display.py
-python tools/replay.py test-media/sample.mp4 frames --preset 原生
+python tools/replay.py test-media/sample.mp4 frames --preset 冻龄
 python tools/replay.py test-media/sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 ```
 
@@ -97,6 +106,7 @@ python tools/replay.py test-media/sample.mp4 sparse --preset 高级 --sample-ms 
 
 ### 真机检查
 
+- 从旧版分别保存已移除的预设和自定值后覆盖升级，检查恢复结果。确认风格栏只有四项。点「冻龄」核对磨皮 90、自然瘦脸 40、嘴巴宽度 −20、西柚色 50 和减龄立体 60。修改一个滑杆并重启，确认自定状态下仍显示冻龄妆容名称。
 - 选中「原生」核对 100、额头 −25、嘴巴宽度 −5、豆沙粉 50。修改并重启，核对负值。总强度调至 0 验证原画，再点「原生」恢复默认值。
 - 逐项检查暂停和播放两种状态。拖动分割线到两侧边缘，双指放大，松开一指后继续平移，再点还原。确认原片和处理画面没有错帧、分割线不随平移移动、还原不改变播放位置。打开或关闭美颜面板后重复上述动作。
 

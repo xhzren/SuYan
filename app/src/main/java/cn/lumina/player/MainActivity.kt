@@ -68,18 +68,11 @@ class MainActivity: Activity() {
         }
         root.requestApplyInsets()
         portraitMode=resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE
-        val saved=prefs.getString("preset",null)
-        preset=when{
-            saved==null || (saved=="自然" && !prefs.contains("lookVersion")) -> Look.defaultName
-            saved in Look.looks || saved=="自定" -> saved
-            else -> Look.defaultName
-        }
-        val values=(Look.looks[preset]?:Look()).values()
-        if(preset=="自定")for(i in values.indices)
-            values[i]=prefs.getFloat("v"+i,values[i])
-        val nativeCurve=if(preset=="自定")prefs.getBoolean("nativeCurve",false) else preset=="原生"
-        settings=Controls(Look.from(values,nativeCurve),prefs.getBoolean("on",true),
+        val (name,look)=Look.restore(prefs.all)
+        preset=name
+        settings=Controls(look,prefs.getBoolean("on",true),
             amount=prefs.getInt("amount",100).coerceIn(0,100))
+        if(prefs.contains("preset") && prefs.getInt("lookVersion",0)<4)remember()
         val requested=state?.getString("current")?.let(Uri::parse)?:external(intent)
         if(requested!=null && valid(requested))open(requested,state?.getLong("time")?:0,state?.getBoolean("play")?:true)
         else home()
@@ -109,8 +102,8 @@ class MainActivity: Activity() {
     private fun remember(){
         prefs.edit().apply {
             settings.look.values().forEachIndexed{i,v->putFloat("v"+i,v)}
-            putBoolean("nativeCurve",settings.look.nativeCurve)
-            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",3);putInt("amount",settings.amount)
+            putString("finish",settings.look.finish.name);remove("nativeCurve")
+            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",4);putInt("amount",settings.amount)
         }.apply()
     }
     private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
@@ -188,7 +181,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.4.0  ·  个人自用版
+        val note="""映柔  0.4.1  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -586,7 +579,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 v.isSelected=k==setting
             }
             val k=setting
-            param.text=k?.label?:"总强度"
+            param.text=settings.look.finish.label(k)
             slider.contentDescription=param.text
             val value=if(k==null)settings.amount else (settings.look.values()[k.ordinal]*100).roundToInt()
             slider.max=(k?.max?:100)-(k?.min?:0)
@@ -605,7 +598,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                     val index=rowIndex*4+column
                     if(index<keys.size){
                         val key=keys[index]
-                        val button=label(key?.label?:"总强度",13)
+                        val button=label(settings.look.finish.label(key),13)
                         line.put(button,0,38,1f);items[key]=button
                         button.setOnClickListener{setting=key;refresh()}
                     }else line.gap()
