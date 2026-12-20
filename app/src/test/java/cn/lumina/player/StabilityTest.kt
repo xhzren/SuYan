@@ -69,6 +69,19 @@ class StabilityTest {
         }
         assertFalse(mesh.update(absent,300,w,h,Look()))
     }
+    @Test fun layerExtendsOnlyWithFreshAlignment(){
+        val mesh=FaceMesh(live=true)
+        val source=patch()
+        val seen=Sample(2,0,listOf(face()),guide=source)
+        assertTrue(mesh.update(seen,0,w,h,Look()))
+        val shifted=patch(5f,-3f)
+        val lost=Sample(2,200,emptyList())
+        assertFalse(mesh.update(lost,300,w,h,Look(),null))
+        assertFalse(mesh.update(lost,300,w,h,Look(),patch(blank=true)))
+        assertTrue(mesh.update(lost,300,w,h,Look(),shifted))
+        assertTrue(mesh.pose[13] in .1f..1f)
+        assertFalse(mesh.update(lost,405,w,h,Look(),shifted))
+    }
     @Test fun twoFacesOneMissAndOrderReversal(){
         val mesh=FaceMesh()
         fun update(t:Long,vararg faces:FloatArray){

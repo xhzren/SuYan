@@ -31,9 +31,13 @@ internal data class Box(val x:Int,val y:Int,val w:Int,val h:Int) {
 // The VirtualDisplay buffer always has the aspect of the entire projected
 // content. The selected region is sampled in DECODE before face detection.
 internal data class CaptureInput(val width:Int,val height:Int,
-                                 val region:Box=Box(0,0,width,height)) {
+                                 val region:Box=Box(0,0,width,height),
+                                 val highResolution:Boolean=false) {
     init { require(region.inside(Box(0,0,width,height))) }
-    private val ratio=min(1f,1440f/max(width,height))
+    // Keep K70 1440 x 3200 at 1:1, including small regions of a tall app.
+    // Bound allocation on tablets and foldables independently of aspect.
+    private val ratio=if(highResolution)minOf(1f,3200f/max(width,height),
+        sqrt(4608000f/width/height)) else min(1f,1440f/max(width,height))
     val bufferW=max(1,(width*ratio).roundToInt())
     val bufferH=max(1,(height*ratio).roundToInt())
     val videoW=max(1,(region.w*ratio).roundToInt())
@@ -78,7 +82,10 @@ internal fun CaptureInput.selection(frame:Box,drag:Box):Box? {
 }
 
 internal enum class Sharing(val appOnly:Boolean,val framed:Boolean) {
-    APP(true,false), APP_REGION(true,true), SCREEN_REGION(false,true);
+    APP(true,false), APP_REGION(true,true), SCREEN_REGION(false,true),
+    IN_PLACE(true,false), ROOT_PRIORITY(true,false);
+
+    val inPlace get()=this==IN_PLACE || this==ROOT_PRIORITY
 
     fun viewingArea(display:Box,dock:Box):Box=if(appOnly)display else dock
     fun closePreview()=if(framed)PreviewExit.PICK_AGAIN else PreviewExit.STOP

@@ -199,7 +199,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     return out.read()
 
 
-def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None):
+def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None, check_layer=False):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -211,6 +211,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     )
     cp = os.pathsep.join([str(root / "app/build/tmp/kotlin-classes/debug"), str(lib)])
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
+    if check_layer:
+        args.insert(1, "-Dlumina.checkLayer=true")
     selections = dict(cosmetics or {})
     if eye is not None:
         selections["eye"] = (eye, strength)
@@ -329,6 +331,7 @@ if __name__ == "__main__":
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
+    ap.add_argument("--check-layer", action="store_true", help="report live tracking and motion gate totals without PNGs")
     ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
     ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
     options = {
@@ -352,4 +355,5 @@ if __name__ == "__main__":
         ap.error("--strength requires --eye and a value from 0 to 100")
     if args.sample_ms < 0:
         ap.error("--sample-ms must be nonnegative")
-    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only, args.eye, args.strength, cosmetics)
+    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
+        args.eye, args.strength, cosmetics, args.check_layer)

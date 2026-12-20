@@ -6,7 +6,7 @@ from replay import Frame, buf, program
 from OpenGL.GL import (
     GL_ARRAY_BUFFER, GL_FLOAT, GL_TEXTURE0, GL_TRIANGLES, glActiveTexture,
     glBindBuffer, glBindTexture, glDrawArrays, glGenTextures, glUniform1i,
-    glUniform4f, glUniformMatrix4fv, glVertexAttribPointer,
+    glUniform2f, glUniform4f, glUniformMatrix4fv, glVertexAttribPointer,
 )
 
 # An EGLImage backed by a 2D texture acts as the external producer.
@@ -46,6 +46,18 @@ try:
             expected = (pixels if invert else pixels[::-1])[y:y+height, x:x+width]
             np.testing.assert_array_equal(out.read(), expected)
             count += 1
+    # 4:1 reduction. Two opposite quarters of the checker are white.
+    pixels[:, :, :] = 0
+    pixels[0::4, :, :] = 255
+    pixels[1::4, :, :] = 255
+    texture.upload(pixels)
+    out = Frame(w//4, h//4)
+    out.begin()
+    glUniform4f(u("uSource"), 0, 0, 1, 1)
+    glUniform2f(u("uFootprint"), .25/out.w, .25/out.h)
+    glDrawArrays(GL_TRIANGLES, 0, 3)
+    assert np.max(np.abs(out.read().astype(float)-127.5)) <= 1
+    print("Detector prefilter passed")
 finally:
     destroy(sh.display, image)
 print(count, "external texture and crop checks passed")

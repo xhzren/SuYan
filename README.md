@@ -1,6 +1,6 @@
 # SuYan
 
-**映柔 · Lumina 0.7.1**　Android 视频美颜播放器
+**映柔 · Lumina 0.8.0**　Android 视频美颜播放器
 
 [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
 
@@ -21,6 +21,18 @@
 ## 看其他应用的视频
 
 在映柔首页点「悬浮美颜」。首次使用按系统提示开启「显示在其他应用上层」，回到映柔后确认本次屏幕共享。Android 13 及以上可允许通知，方便随时停止。
+
+### 原位美颜（实验功能）
+
+建议红米 K70、Android 16 先用「原位美颜 · 免 Root」。在系统选择器中**只共享播放视频的单个应用**，保持它在前台占满屏幕。选成整个屏幕可能出现黑块或反馈，请先停止并重选。只有整屏选项的设备请使用下方兼容框选。
+
+- 默认开启。从视频中检测到连续运动的人脸后，映柔在原位置显示变化的像素。无需框选。紫色悬浮球表示已开启，粉色表示正在美颜，深色表示已关或正在等共享应用。
+- 轻点悬浮球关闭或恢复美颜。拖动可以挪开。长按可以切换风格、看采样分辨率和每秒采样帧数，或点「结束共享」。暂停美颜会断开取帧，仍保留共享授权。切换到敏感内容前请结束共享。
+- 采样计数只统计映柔收到的新帧。原视频编码帧率、屏幕刷新率和检测频率可能都不同。更高的采样分辨率也无法恢复原片缺少的细节。
+- 画面层不接收触摸。部分应用会拒绝被覆盖时的触摸，遇到问题请关闭原位美颜或结束共享。动态判断可能误判移动图片、静止人像或滚动中的页面。快速运动可能有重影。分屏、小窗与受保护视频不在支持范围。
+- 「原位美颜 · Root 线程调度」供已有 Root 的设备自选。确认后通过 su 尝试提高映柔自己的 GL 线程优先级，失败会提示并沿用普通调度。使用同一套单应用授权和画面处理流程。无需为此给手机解锁或 Root。
+
+### 小窗和框选
 
 | 想看的内容 | 操作 |
 | --- | --- |
@@ -72,7 +84,7 @@
 
 ## 运行边界
 
-- 当前同时处理最多两张脸。快速运动、遮挡、远距离人物和严重压缩会影响跟踪。内置播放器美颜路径的最长边上限为 1920 像素，悬浮模式共享画面的长边上限为 1440 像素，原画对比也受这个处理分辨率限制。
+- 当前同时处理最多两张脸。快速运动、遮挡、远距离人物和严重压缩会影响跟踪。内置播放器与普通小窗的美颜处理长边上限为 1920 像素。Android 14 起，悬浮采集与原位美颜的长边上限为 3200 像素，约 461 万像素以内，不放大小尺寸输入。较早系统保持原采集长边 1440 像素。
 - 没有可用的人脸轨迹时显示原画。内置播放器检测到 HDR 或美颜渲染初始化异常时，尝试系统原画兼容播放。已对同一素材做离线画面对照，录屏尺寸与压缩不同，尚无同设备实时对测结果。
 - 应用不申请摄像头、麦克风或整个媒体库权限。通过系统文件选择器读取授权的视频。播放网络媒体会访问相应服务器，HTTP 明文链接会有传输风险。人脸坐标仅在内存使用，不上传视频帧。第三方组件可包含标准运行指标收集功能。
 - 本版本为个人试用构建。真机帧率、续航、不同厂商解码器、直播与不同网络环境均需进一步测试。
@@ -92,6 +104,7 @@
 | MainActivity.kt、Design.kt | 播放控制、本地选择器、网络输入和界面基础组件 |
 | LegacyCapture.kt | Android 8 和 9 的独立取帧、行对齐和重复画面过滤 |
 | OverlayLaunch.kt、OverlayService.kt | 悬浮权限、屏幕共享授权、前台服务和停止入口 |
+| InPlaceOverlay.kt、LivePolicy.kt、RenderPriority.kt | 原位美颜、悬浮球、尺寸校验、动态判断、帧率统计和可选线程调度 |
 | OverlayWindow.kt、OverlayBounds.kt、AppPicker.kt | 悬浮预览、区域选择、窗口布局、裁剪与妆容调节 |
 | BeautyPanel.kt、PreviewTile.kt | 美颜面板、风格卡片、妆容图标与强度滑杆 |
 | Film.kt、Graphics.kt | 解码表面、纹理、缩小取样、脸部蒙版、引导滤波、合成与显示 |
@@ -116,13 +129,15 @@ python -m pip install mediapipe==0.10.32 opencv-contrib-python PyOpenGL numpy
 python tools/verify_shaders.py
 python tools/check_display.py
 python tools/check_capture.py
+python tools/check_layer.py
 python tools/check_youth.py
 python tools/replay.py sample.mp4 frames --preset 经典
 python tools/replay.py sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
+python tools/replay.py sample.mp4 layer --preset 冻龄 --check-layer
 python tools/replay.py sample.mp4 mix --preset 童真 --eye ice --strength 73 --lip orange --lip-strength 63 --blush frost --blush-strength 35 --contour glow --contour-strength 40
 ```
 
-第三条回放命令在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
+第三条回放命令检查原位跟踪与动态判断并输出统计。第四条回放命令在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
 
 Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、脸宽和跟踪强度。最后三列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数和实际瘦脸系数。日志含面部位置，应按个人数据保存。第二条回放命令每隔至少 66 毫秒才执行一次检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
 

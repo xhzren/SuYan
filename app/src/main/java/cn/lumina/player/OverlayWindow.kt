@@ -17,7 +17,7 @@ internal class OverlayWindow(
     private val disconnect:()->Unit,
     private val stop:()->Unit,
     private val guard:(()->Unit)->Unit
-) {
+):OverlaySession {
     private val single=sharing.appOnly
     private val fixed=Build.VERSION.SDK_INT<=28
     private val wm=ctx.getSystemService(WindowManager::class.java)
@@ -31,7 +31,9 @@ internal class OverlayWindow(
     private var full=displayBounds()
     private var safeArea=available()
     private var room=safeArea
-    private var input=CaptureInput(full.w,full.h)
+    private fun source(w:Int,h:Int,region:Box=Box(0,0,w,h))=
+        CaptureInput(w,h,region,highResolution=Build.VERSION.SDK_INT>=34)
+    private var input=source(full.w,full.h)
     private var root:View?=null
     private var film:Film?=null
     private var sink:Surface?=null
@@ -116,8 +118,8 @@ internal class OverlayWindow(
         root=null;position=null;editing=false
         pausedForPanel=false;resizing=false;revision++
     }
-    fun close(){detach()}
-    fun start(){
+    override fun close(){detach()}
+    override fun start(){
         if(sharing.framed)compact() else preview()
     }
     private fun button(key:String,desc:String,action:()->Unit)=
@@ -128,7 +130,7 @@ internal class OverlayWindow(
         // Cancel this selection only. The compact bar owns the session's ×.
         canResume=false
         lastPreview=null
-        input=CaptureInput(input.width,input.height)
+        input=source(input.width,input.height)
         compact()
     }
 
@@ -160,7 +162,7 @@ internal class OverlayWindow(
                     !single && available().dock(region,ctx.dp(10),ctx.dp(210),minDockH)==null->
                         toast("请缩小选区，为预览留出空间")
                     else->{
-                        input=CaptureInput(input.width,input.height,region)
+                        input=source(input.width,input.height,region)
                         canResume=true;large=false;lastPreview=null
                         preview()
                     }
@@ -397,7 +399,7 @@ internal class OverlayWindow(
         }
         layoutPreview(resume)
     }
-    fun refresh(){
+    override fun refresh(){
         val video=film?:return
         status?.apply{
             val on=controls.on && controls.amount>0
@@ -410,10 +412,10 @@ internal class OverlayWindow(
             setTextColor(if(on && video.count>0)accent else dim)
         }
     }
-    fun resizeApp(w:Int,h:Int){
+    override fun resizeApp(w:Int,h:Int){
         if(!single || (input.width==w && input.height==h))return
         val hadCrop=sharing.framed && canResume
-        input=CaptureInput(w,h)
+        input=source(w,h)
         if(hadCrop){
             canResume=false;lastPreview=null
             if(picker==null){
@@ -426,12 +428,12 @@ internal class OverlayWindow(
         sink?.let{attach(it)}
         if(film!=null)layoutPreview()
     }
-    fun visibility(shown:Boolean){
+    override fun visibility(shown:Boolean){
         if(!single)return
         visible=shown
         cover?.visibility=if(shown)View.GONE else View.VISIBLE
     }
-    fun rotate(){
+    override fun rotate(){
         val next=displayBounds()
         if(next==full && available()==safeArea)return
         full=next
@@ -446,7 +448,7 @@ internal class OverlayWindow(
             if(sharing.framed){
                 if(canResume || picker!=null)toast("屏幕布局已变化，请重新框选视频")
                 canResume=false
-                input=if(single)CaptureInput(input.width,input.height) else CaptureInput(full.w,full.h)
+                input=if(single)source(input.width,input.height) else source(full.w,full.h)
             }
             compact()
         }

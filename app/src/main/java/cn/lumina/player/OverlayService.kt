@@ -14,6 +14,15 @@ import android.util.Log
 import android.view.*
 import android.widget.Toast
 
+internal interface OverlaySession {
+    fun start()
+    fun close()
+    fun resizeApp(w:Int,h:Int)
+    fun visibility(shown:Boolean)
+    fun rotate()
+    fun refresh()
+}
+
 @Suppress("DEPRECATION")
 class OverlayService:Service() {
     companion object {
@@ -25,7 +34,7 @@ class OverlayService:Service() {
     private val main=Handler(Looper.getMainLooper())
     private var projection:MediaProjection?=null
     private var display:VirtualDisplay?=null
-    private var overlay:OverlayWindow?=null
+    private var overlay:OverlaySession?=null
     private var listening=false
     private var stopping=false
     private val lock=object:BroadcastReceiver(){
@@ -54,10 +63,11 @@ class OverlayService:Service() {
         if(stopping || projection!=null)return START_NOT_STICKY
         val grant=intent.getParcelableExtra<Intent>("grant")
         if(grant==null || !Settings.canDrawOverlays(this)){end();return START_NOT_STICKY}
-        val single=intent.getBooleanExtra("single",false) && Build.VERSION.SDK_INT>=34
+        val sharing=Sharing.entries.find{it.name==intent.getStringExtra("sharing")}
+        if(sharing==null || (sharing.appOnly && Build.VERSION.SDK_INT<34)){end();return START_NOT_STICKY}
         guard {
             // Android 14 requires this order and only one display per grant.
-            foreground(single)
+            foreground(sharing.appOnly)
             val p=checkNotNull(getSystemService(MediaProjectionManager::class.java)
                 .getMediaProjection(Activity.RESULT_OK,grant))
             projection=p
@@ -71,12 +81,9 @@ class OverlayService:Service() {
                 createDisplayContext(screen).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
             }else this
             active=true
-            val sharing=when{
-                !single->Sharing.SCREEN_REGION
-                intent.getBooleanExtra("framed",false)->Sharing.APP_REGION
-                else->Sharing.APP
-            }
-            overlay=OverlayWindow(context,sharing,::connect,::disconnect,::end,::guard)
+            overlay=if(sharing.inPlace)
+                InPlaceOverlay(context,sharing,::connect,::disconnect,::end,::guard)
+            else OverlayWindow(context,sharing,::connect,::disconnect,::end,::guard)
             overlay?.start()
             main.post(checkWindow)
         }

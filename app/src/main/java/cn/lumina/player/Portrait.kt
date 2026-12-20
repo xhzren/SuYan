@@ -141,7 +141,7 @@ fun direct(n:Int):ByteBuffer=ByteBuffer.allocateDirect(n).order(ByteOrder.native
 
 // Adapted from Rouguang's face.js (MIT) for a fixed-size GPU mesh, with a third
 // lip channel and nose handles. MediaPipe coordinates use the top-left origin.
-class FaceMesh {
+class FaceMesh(live:Boolean=false) {
     val fill=direct(2*36*3*9*5*4).asFloatBuffer()
     val cut=direct(2*80*9*5*4).asFloatBuffer()
     val lips=direct(2*24*9*5*4).asFloatBuffer()
@@ -157,7 +157,7 @@ class FaceMesh {
     var nf=0
     var content=floatArrayOf(0f,0f,1f,1f)
     var faceHeight=0f
-    private val tracking=Tracking()
+    private val tracking=Tracking(live)
     private val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
     private val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
     private val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)

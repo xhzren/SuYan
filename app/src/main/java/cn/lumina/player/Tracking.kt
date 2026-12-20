@@ -13,7 +13,8 @@ internal data class Track(
 // changing a slider or drawing an intermediate frame must not advance the filter.
 internal val contour=intArrayOf(10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109)
 
-internal class Tracking {
+internal class Tracking(private val live:Boolean=false) {
+    private val lifetime=if(live)405 else 285
     private var tracks=emptyList<Track>()
     private var current:Sample?=null
     private var pendingRect:FloatArray?=null
@@ -65,16 +66,24 @@ internal class Tracking {
         if(to==null || from===to)return null
         return Registration.fit(t.p,from,to)
     }
-    private fun envelope(t:Track,now:Long):Float {
-        val x=((now-t.seen-120)/165f).coerceIn(0f,1f)
-        return t.strength*(1-x*x*(3-2*x))
+    private fun envelope(t:Track,now:Long,alignment:Estimate?):Float {
+        // Live detection can miss a few frames. Give the current image a
+        // vote: only a well registered face can extend the original decay.
+        fun decay(hold:Long):Float {
+            val x=((now-t.seen-hold)/165f).coerceIn(0f,1f)
+            return 1-x*x*(3-2*x)
+        }
+        val base=decay(120)
+        if(!live || alignment==null)return t.strength*base
+        val support=((19f-alignment.error)/9f).coerceIn(0f,1f)
+        return t.strength*(base+(decay(240)-base)*support)
     }
     private fun advance(s:Sample,w:Int,h:Int){
         val old=current
         if(old!=null && s.epoch==old.epoch && s.time<old.time)return
         val reset=old==null || old.epoch!=s.epoch || s.time-old.time>300
         lockBorders(s.content,reset)
-        val previous=if(reset)mutableListOf() else tracks.filter{it.seen<=s.time && s.time-it.seen<285}.toMutableList()
+        val previous=if(reset)mutableListOf() else tracks.filter{it.seen<=s.time && s.time-it.seen<lifetime}.toMutableList()
         // A new epoch may start at full strength. After a genuine stretch of
         // empty frames, ramp up over several confirmations instead of flashing
         // a single full-strength warp when a face is briefly reacquired.
@@ -119,7 +128,7 @@ internal class Tracking {
                 (dt/(dt+146f)+max(0f,abs(front-t.angleGain)-.065f)*2f).coerceAtMost(1f)
             val previousTime=old?.time?:s.time
             val confidence=if(t.seen==previousTime && t.strength==1f)1f
-                else min(1f,envelope(t,previousTime)+((s.time-previousTime)/130f).coerceIn(.12f,.5f))
+                else min(1f,envelope(t,previousTime,fit)+((s.time-previousTime)/130f).coerceIn(.12f,.5f))
             next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence))
         }
         for(t in previous){
@@ -135,9 +144,10 @@ internal class Tracking {
         if(s!==current)advance(s,w,h)
         val visible=ArrayList<Track>(2)
         for(t in tracks){
-            val f=envelope(t,pts)
-            if(f<=0f || pts<t.seen)continue
+            if(pts<t.seen || pts-t.seen>=lifetime)continue
             val motion=predict(t,target)
+            val f=envelope(t,pts,motion)
+            if(f<=0f)continue
             if(motion!=null && motion.error>25f)continue
             val confidence=if(motion==null)1f else ((25f-motion.error)/10f).coerceIn(0f,1f)
             visible.add(t.copy(p=motion?.points?:t.p,strength=f*confidence))

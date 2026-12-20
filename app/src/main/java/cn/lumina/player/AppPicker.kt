@@ -17,7 +17,7 @@ internal class AppPicker(
     private val connect:(CaptureInput,Surface)->Unit,
     private val disconnect:()->Unit
 ):FrameLayout(ctx),TextureView.SurfaceTextureListener {
-    private var input=CaptureInput(source.width,source.height)
+    private var input=source.copy(region=Box(0,0,source.width,source.height))
     private val video=TextureView(ctx)
     private var target:Surface?=null
     private var ready=false
