@@ -23,30 +23,53 @@ enum class Knob(val label:String, val min:Int=0, val max:Int=100) {
 }
 
 // The makeup and tone response stay with a look when it becomes custom.
-enum class Finish(val palette:Float=0f) {
-    STANDARD, NATIVE, FROZEN(1f), YOUTH(2f);
+enum class Finish(
+    val palette:Float=0f,
+    private val lipstick:String=Knob.ROSE.label,
+    private val rouge:String=Knob.ROUGE.label,
+    private val shadow:String=Knob.SHADOW.label,
+    private val contour:String=Knob.CONTOUR.label,
+    val followsLids:Boolean=false
+) {
+    STANDARD, NATIVE,
+    FROZEN(1f,"西柚色","日常腮红","经典眼妆","减龄立体"),
+    YOUTH(2f,"西柚色",shadow="韩漫眼妆",contour="减龄立体",followsLids=true),
+    INNOCENT(3f,"珊瑚色",contour="自然立体"),
+    CLASSIC(4f,"珊瑚色","日常腮红","韩漫眼妆","自然立体",followsLids=true),
+    ADVANCED(5f,"复古红","知性腮红","美拉德眼妆","V脸立体",followsLids=true);
 
-    fun label(key:Knob?):String {
-        if(key==null)return "总强度"
-        if(this!=FROZEN && this!=YOUTH)return key.label
-        return when(key){
-            Knob.SLIM -> "自然瘦脸"
-            Knob.ROSE -> "西柚色"
-            Knob.ROUGE -> if(this==FROZEN)"日常腮红" else key.label
-            Knob.SHADOW -> if(this==YOUTH)"韩漫眼妆" else "经典眼妆"
-            Knob.CONTOUR -> "减龄立体"
+    fun label(key:Knob?):String = when(key){
+        null -> "总强度"
+        Knob.SLIM -> when(this){
+            FROZEN,YOUTH,CLASSIC,ADVANCED -> "自然瘦脸"
             else -> key.label
         }
+        Knob.ROSE -> lipstick
+        Knob.ROUGE -> rouge
+        Knob.SHADOW -> shadow
+        Knob.CONTOUR -> contour
+        else -> key.label
     }
 }
 
 data class Look(
-    val smooth:Float=.94f, val light:Float=.13f, val blush:Float=.10f,
-    val slim:Float=.79f, val eyes:Float=.71f, val nose:Float=.73f,
-    val detail:Float=.46f, val lips:Float=.20f,
+    val smooth:Float, val light:Float, val blush:Float, val slim:Float,
+    val eyes:Float, val nose:Float, val detail:Float, val lips:Float,
     private val extra:List<Float> = List(Knob.entries.size-8){0f},
     val finish:Finish=Finish.STANDARD
 ) {
+    private constructor(a:List<Float>,finish:Finish):
+        this(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a.drop(8),finish)
+
+    // Both first launch and the reset button use the recorded 高级 recipe.
+    constructor():this(recipe(
+        Knob.SMOOTH to 60, Knob.LIGHT to 20, Knob.SLIM to 40,
+        Knob.NARROW to 20, Knob.CHEEKBONE to 20, Knob.HEAD to 30,
+        Knob.FOLD to 30, Knob.CIRCLES to 50, Knob.NOSE to 30,
+        Knob.WING to 15, Knob.BRIDGE to 10, Knob.POSITION to 10,
+        Knob.TEETH to 20, Knob.ROSE to 20, Knob.ROUGE to 70,
+        Knob.SHADOW to 45, Knob.CONTOUR to 40),Finish.ADVANCED)
+
     fun values() = floatArrayOf(smooth,light,blush,slim,eyes,nose,detail,lips)+extra
     // uAdjust[5] holds eye makeup, contour, native tone and the unscaled palette ID.
     val uniforms=FloatArray(24){extra.getOrElse(it){0f}}.also{
@@ -62,6 +85,29 @@ data class Look(
     }
     companion object {
         const val defaultName="高级"
+        // Omitted controls are off, including menu entries marked 无.
+        private fun recipe(vararg settings:Pair<Knob,Int>):List<Float> {
+            val values=MutableList(Knob.entries.size){0f}
+            for((key,percent) in settings)values[key.ordinal]=key.clamp(percent/100f)
+            return values
+        }
+        private fun innocentStyle()=Look(recipe(
+            Knob.SMOOTH to 30, Knob.LIGHT to 70, Knob.HEAD to 20,
+            Knob.FOLD to 30, Knob.EYES to 40, Knob.IRIS to 5,
+            Knob.LID to 10, Knob.CIRCLES to 50, Knob.NOSE to 30,
+            Knob.WING to 10, Knob.TEETH to 20, Knob.ROSE to 15,
+            Knob.CONTOUR to 30),Finish.INNOCENT)
+
+        private fun classicStyle()=Look(recipe(
+            Knob.SMOOTH to 60, Knob.LIGHT to 40, Knob.SLIM to 35,
+            Knob.CHEEKBONE to 20, Knob.JAW to 10, Knob.HEAD to 50,
+            Knob.FOLD to 30, Knob.EYES to 30, Knob.IRIS to 5,
+            Knob.LID to 10, Knob.CIRCLES to 50, Knob.NOSE to 30,
+            Knob.WING to 10, Knob.BRIDGE to 10, Knob.SMILE to 5,
+            Knob.POSITION to 10, Knob.WIDTH to -5, Knob.UPPER to 5,
+            Knob.TEETH to 20, Knob.ROSE to 40, Knob.ROUGE to 20,
+            Knob.SHADOW to 20, Knob.CONTOUR to 40),Finish.CLASSIC)
+
         private fun nativeStyle():Look {
             val v=FloatArray(Knob.entries.size)
             fun set(key:Knob,percent:Int){v[key.ordinal]=percent/100f}
@@ -100,12 +146,13 @@ data class Look(
             set(Knob.SHADOW,60);set(Knob.CONTOUR,40)
             return from(v,Finish.YOUTH)
         }
-        val looks=linkedMapOf(defaultName to Look(), "原生" to nativeStyle(),
+        val looks=linkedMapOf(defaultName to Look(), "童真" to innocentStyle(), "经典" to classicStyle(),
+            "原生" to nativeStyle(),
             "冻龄" to frozenStyle(), "幼态" to youthStyle(),
             "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
         fun from(v:FloatArray,finish:Finish=Finish.STANDARD):Look {
             val a=Knob.entries.map{it.clamp(v.getOrElse(it.ordinal){0f})}
-            return Look(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a.drop(8),finish)
+            return Look(a,finish)
         }
         fun restore(saved:Map<String,*>):Pair<String,Look> {
             val name=saved["preset"] as? String
@@ -115,7 +162,9 @@ data class Look(
             val retired=name in listOf("自然","清透","暖颜") && "lookVersion" in saved &&
                 (0..7).all{saved["v"+it] is Float}
             if(name!="自定" && !retired)return defaultName to looks.getValue(defaultName)
-            val values=Look().values()
+            // Preserve pre-0.4.3 fallback values for partial custom snapshots.
+            // In particular, never inherit new makeup from the default preset.
+            val values=Look(.94f,.13f,.10f,.79f,.71f,.73f,.46f,.20f).values()
             for(i in values.indices)values[i]=saved["v"+i] as? Float ?: values[i]
             val finish=if(retired)Finish.STANDARD else
                 Finish.entries.find{it.name==saved["finish"]} ?:

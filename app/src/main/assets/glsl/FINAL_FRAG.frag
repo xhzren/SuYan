@@ -29,7 +29,7 @@ float soft(vec2 d) {
 
 // Work in source eye widths after the inverse warp. The corner heights set
 // the slope of each lid, while the two midpoints follow blinks independently.
-vec3 manhwa(vec2 d, vec4 lids, float outward, float width) {
+vec3 lidMakeup(vec2 d, vec4 lids, float outward, float width, bool mocha) {
     float opening=lids.y-lids.w;
     float fade=smoothstep(.045,.19,opening)*smoothstep(6.,18.,width);
     if(fade<=0. || abs(d.x)>.76 || abs(d.y)>.65)return vec3(0.);
@@ -43,6 +43,14 @@ vec3 manhwa(vec2 d, vec4 lids, float outward, float width) {
     float wing=max(0.,x-.5);
     float feather=max(.052,1.45/width);
     float liner=soft(vec2((x-.17)/.52,(top+.022+.48*wing)/feather));
+    if(mocha){
+        // Warm brown crease, deeper outer corner and a soft lower lash line.
+        float crease=soft(vec2((x-.07)/.60,(top+.126)/.188));
+        float outer=soft(vec2((x-.38)/.30,(top+.055)/.185));
+        float lower=soft(vec2((x-.21)/.40,(bottom-.043)/.092));
+        return -fade*(crease*vec3(.096,.150,.174)+outer*vec3(.132,.182,.189)
+                      +lower*vec3(.082,.123,.136)+liner*vec3(.29,.318,.314));
+    }
     float peach=soft(vec2((x-.08)/.63,(top+.105)/.19))
               +.72*soft(vec2((x-.18)/.55,(bottom-.088)/.135));
     float gleam=soft(vec2((x+.035)/.36,(bottom-.068)/max(.057,feather)));
@@ -62,13 +70,17 @@ void main(){
     // Faces that overlap must never apply the same deformation twice.
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
+    float blushZone=0.,jawShade=0.;
     float fold=0.,ridge=0.,side=0.,shadow=0.,teeth=0.;
     vec4 shape=uAdjust[0], head=uAdjust[1], eyesNose=uAdjust[2], lips=uAdjust[3], tint=uAdjust[4];
     vec2 makeup=uAdjust[5].xy;
     float nativeCurve=uAdjust[5].z;
-    // IDs 1 and 2 share natural slimming, grapefruit lips and soft contour.
-    float natural=min(1.,uAdjust[5].w);
-    bool youth=uAdjust[5].w>1.5;
+    // Finish.palette is an unscaled ID, even for an edited look.
+    float palette=uAdjust[5].w;
+    float natural=min(1.,palette);
+    bool coral=palette==3. || palette==4.;
+    bool advanced=palette==5.;
+    bool followsLids=palette==2. || palette==4. || advanced;
     vec3 eyePaint=vec3(0.);
     for(int i=0;i<2;i++){
         if(i>=uFaceCount)break;
@@ -130,6 +142,14 @@ void main(){
             float seam=abs(n.x)-.113-clamp(n.y,0.,.32)*.37;
             fold=soft(vec2(seam/.096,(n.y-.151)/.213));
             side=soft(vec2((ax-.374)/.205,(y-.29)/.55));
+            blushZone=cheek;
+            if(advanced){
+                // Sweep the blush towards the temple. V contour shades below
+                // the cheekbone and tapers inward along the lower jaw.
+                blushZone=soft(vec2((ax-.315)/.205,(y-.30+.63*(ax-.315))/.167));
+                float jawLine=.404-.34*smoothstep(.38,1.06,y);
+                jawShade=soft(vec2((ax-jawLine)/.166,(y-.59)/.42));
+            }
             // Keep the mouth transformation local to the measured lip width.
             float span=clamp(power.w,.17*b.x,.64*b.x);
             vec2 m=(q+shift-mouth)*b.xy/span;
@@ -156,10 +176,10 @@ void main(){
                 float lid=soft((d-vec2(0.,.16))/vec2(.67,.27));
                 local-=e.z*e.w*front*(.39*head.w*v*soft(v/vec2(.33,.25))
                                        +vec2(0.,.111*eyesNose.x*lid));
-                if(youth){
+                if(followsLids){
                     if(makeup.x>0.){
                         vec2 mapped=((p-e.xy)*rot+local)/e.z;
-                        eyePaint+=front*manhwa(mapped,uLids[2*i+j],j==0?-1.:1.,e.z);
+                        eyePaint+=front*lidMakeup(mapped,uLids[2*i+j],j==0?-1.:1.,e.z,advanced);
                     }
                 }else{
                     float lidShade=soft((d+vec2(0.,.206))/vec2(.82,.27));
@@ -244,22 +264,28 @@ void main(){
         col+=fill*(.084*mid+diffShade*.68)*vec3(.94,1.,1.08);
         float contour=mix(ridge*.103+cheek*.042-side*.114,
                           ridge*.032+cheek*.038-side*.068,natural);
+        if(coral)contour=ridge*.061+cheek*.023-side*.052;
+        if(advanced)contour=ridge*.065+cheek*.027-side*.050-jawShade*.107;
         col+=tone*mid*(ridge*.081*eyesNose.w+makeup.y*contour);
         vec3 blush=mix(vec3(.121,-.050,-.003),vec3(.077,-.039,.012),natural);
-        col+=tone*cheek*mid*tint.w*blush;
-        if(youth){
+        if(advanced)blush=vec3(.058,-.035,-.044);
+        col+=tone*blushZone*mid*tint.w*blush;
+        if(followsLids){
             col+=eyePaint*makeup.x*mid;
         }else{
             vec3 shade=mix(vec3(.067,.123,.115),vec3(.091,.160,.153),natural);
             col-=zone*shadow*(1.-eye)*makeup.x*mid*shade;
         }
-        // Muted rose or grapefruit. Keep the source lip luminance variation. Exclude
+        // Keep the source lip luminance variation. Exclude
         // the oral cavity and keep bright neutral teeth out of the pigment.
         float pigment=mask.b*(1.-teeth)*smoothstep(.027,.120,src.r-src.g)
                       *smoothstep(.09,.32,lum)*(1.-smoothstep(.72,.91,lum));
         vec3 rose=vec3(lum*.91)+vec3(.194,-.051,-.018);
         vec3 grapefruit=vec3(lum*.89)+vec3(.296,-.068,-.104);
-        col=mix(col,mix(rose,grapefruit,natural),pigment*tint.z*.84);
+        vec3 lipstick=mix(rose,grapefruit,natural);
+        if(coral)lipstick=vec3(lum*.92)+vec3(.278,-.074,-.054);
+        if(advanced)lipstick=vec3(lum*.72)+vec3(.278,-.151,-.103);
+        col=mix(col,lipstick,pigment*tint.z*.84);
         float enamel=teeth*mask.b*smoothstep(.38,.72,lum)
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);

@@ -181,7 +181,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.4.2  ·  个人自用版
+        val note="""映柔  0.4.3  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -558,7 +558,11 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val grid=row(true)
         val items=mutableMapOf<Knob?,TextView>()
         val rail=row()
-        val param=rail.put(label("",13,paper),60,40)
+        fun knobLabel(text:String)=label(text,13).apply{
+            setHorizontallyScrolling(false)
+            setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        val param=rail.put(knobLabel(""),76,40)
         val slider=rail.put(SeekBar(this).apply{
             thumbTintList=ColorStateList.valueOf(accent);progressTintList=ColorStateList.valueOf(accent)
         },0,46,1f)
@@ -598,7 +602,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                     val index=rowIndex*4+column
                     if(index<keys.size){
                         val key=keys[index]
-                        val button=label(settings.look.finish.label(key),13)
+                        val button=knobLabel(settings.look.finish.label(key))
                         line.put(button,0,38,1f);items[key]=button
                         button.setOnClickListener{setting=key;refresh()}
                     }else line.gap()
@@ -609,9 +613,9 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         }
         Look.looks.forEach{(s,look)->
             if(tags.isNotEmpty())presets.gap(4)
-            val item=label(s,13,paper,true)
+            val item=label(s,13,paper,true).apply{minimumWidth=dp(46)}
             tags[s]=item
-            presets.put(item,0,39,1f)
+            presets.put(item,W,39,1f)
             item.setOnClickListener{
                 preset=s;adjust(settings.copy(look=look,on=true,amount=100))
                 remember();select("肤质",null)
@@ -622,7 +626,15 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             tabs.put(tab,0,40,1f);tabViews[s]=tab
             tab.setOnClickListener{select(s,if(s=="肤质")null else keys.first())}
         }
-        panel.put(presets,F,44)
+        // Keep all seven labels readable in a narrow landscape side panel.
+        val strip=HorizontalScrollView(this).apply{
+            isFillViewport=true
+            addView(presets)
+        }
+        panel.put(strip,F,44)
+        tags[preset]?.let{selected->
+            strip.post{strip.scrollTo(selected.left-(strip.width-selected.width)/2,0)}
+        }
         panel.put(tabs,F,42)
         panel.put(grid,F,W)
         panel.put(rail,F,48)

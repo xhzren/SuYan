@@ -23,7 +23,6 @@ class LookTest {
     private val frozen=Look.looks.getValue("冻龄")
 
     @Test fun frozenMatchesRecordingAndLeavesUnspecifiedControlsOff(){
-        assertEquals(listOf("高级","原生","冻龄","幼态","精致"),Look.looks.keys.toList())
         val recorded=mapOf("磨皮" to 90,"美白" to 60,"自然瘦脸" to 40,"小脸" to 0,"窄脸" to 0,
             "瘦颧骨" to 20,"下颌" to 20,"小头" to 35,"额头" to 0,"法令纹" to 40,
             "大眼" to 50,"瞳孔大小" to 5,"眼睑下至" to 10,"黑眼圈" to 90,"瘦鼻" to 45,
@@ -65,11 +64,75 @@ class LookTest {
         assertEquals(.60f,youth.values()[Knob.SHADOW.ordinal],0f)
     }
 
+    private fun checkRecording(name:String,expected:Map<String,Int>){
+        val look=Look.looks.getValue(name)
+        val values=Controls(look).effective.values()
+        val actual=Knob.entries.associate{look.finish.label(it) to (values[it.ordinal]*100).roundToInt()}
+        assertEquals(27,expected.size)
+        assertEquals(expected+mapOf("红润" to 0,"唇色" to 0,"清晰" to 0),actual)
+    }
+
+    @Test fun innocentLeavesSlimmingBlushAndEyeMakeupOff(){
+        checkRecording("童真",mapOf("磨皮" to 30,"美白" to 70,"瘦脸" to 0,"小脸" to 0,"窄脸" to 0,
+            "瘦颧骨" to 0,"下颌" to 0,"小头" to 20,"额头" to 0,"法令纹" to 30,
+            "大眼" to 40,"瞳孔大小" to 5,"眼睑下至" to 10,"黑眼圈" to 50,"瘦鼻" to 30,
+            "鼻翼" to 10,"鼻梁" to 0,"微笑" to 0,"嘴形" to 0,"嘴巴位置" to 0,
+            "嘴巴宽度" to 0,"丰上唇" to 0,"白牙" to 20,"珊瑚色" to 15,
+            "腮红" to 0,"眼妆" to 0,"自然立体" to 30))
+    }
+
+    @Test fun classicMatchesRecording(){
+        checkRecording("经典",mapOf("磨皮" to 60,"美白" to 40,"自然瘦脸" to 35,"小脸" to 0,"窄脸" to 0,
+            "瘦颧骨" to 20,"下颌" to 10,"小头" to 50,"额头" to 0,"法令纹" to 30,
+            "大眼" to 30,"瞳孔大小" to 5,"眼睑下至" to 10,"黑眼圈" to 50,"瘦鼻" to 30,
+            "鼻翼" to 10,"鼻梁" to 10,"微笑" to 5,"嘴形" to 0,"嘴巴位置" to 10,
+            "嘴巴宽度" to -5,"丰上唇" to 5,"白牙" to 20,"珊瑚色" to 40,
+            "日常腮红" to 20,"韩漫眼妆" to 20,"自然立体" to 40))
+    }
+
+    @Test fun advancedReplacesTheDefaultAndSavedPreset(){
+        checkRecording("高级",mapOf("磨皮" to 60,"美白" to 20,"自然瘦脸" to 40,"小脸" to 0,"窄脸" to 20,
+            "瘦颧骨" to 20,"下颌" to 0,"小头" to 30,"额头" to 0,"法令纹" to 30,
+            "大眼" to 0,"瞳孔大小" to 0,"眼睑下至" to 0,"黑眼圈" to 50,"瘦鼻" to 30,
+            "鼻翼" to 15,"鼻梁" to 10,"微笑" to 0,"嘴形" to 0,"嘴巴位置" to 10,
+            "嘴巴宽度" to 0,"丰上唇" to 0,"白牙" to 20,"复古红" to 20,
+            "知性腮红" to 70,"美拉德眼妆" to 45,"V脸立体" to 40))
+        val old=mapOf("preset" to "高级","lookVersion" to 4,"v0" to .94f,"finish" to "STANDARD")
+        assertEquals("高级" to Look(),Look.restore(old))
+        assertEquals("高级" to Look(),Look.restore(emptyMap<String,Any>()))
+    }
+
+    @Test fun oldCustomSlidersDoNotInheritNewAdvancedMakeup(){
+        val old=mapOf("preset" to "自定","lookVersion" to 4,"v0" to .65f,"finish" to "STANDARD")
+        val look=Look.restore(old).second
+        assertEquals(Finish.STANDARD,look.finish)
+        assertFalse(look.extended)
+        assertEquals(.65f,look.smooth,0f)
+        assertEquals(.71f,look.eyes,0f)
+    }
+
+    @Test fun newPalettesSurviveEditsScalingAndRestart(){
+        for(name in listOf("高级","童真","经典")){
+            val edited=Look.looks.getValue(name).edit(Knob.WIDTH.ordinal,-.19f)
+            val saved=mutableMapOf<String,Any>("preset" to "自定","finish" to edited.finish.name)
+            edited.values().forEachIndexed{i,v->saved["v"+i]=v}
+            assertEquals("自定" to edited,Look.restore(saved))
+            val half=edited.scaled(50)
+            assertEquals(edited.uniforms[23],half.uniforms[23],0f)
+            assertEquals(edited.finish,half.finish)
+            assertArrayEquals(edited.values().map{it*.5f}.toFloatArray(),half.values(),.00001f)
+            assertFalse(edited.scaled(0).extended)
+        }
+    }
+
     @Test fun finishIsExclusiveAndItsStrengthScalesWithTheSliders(){
+        val palettes=linkedMapOf("高级" to 5f,"童真" to 3f,"经典" to 4f,"原生" to 0f,
+            "冻龄" to 1f,"幼态" to 2f,"精致" to 0f)
+        assertEquals(palettes.keys.toList(),Look.looks.keys.toList())
         for((name,look) in Look.looks){
             val u=look.uniforms
             assertEquals(if(name=="原生")1f else 0f,u[22],0f)
-            assertEquals(when(name){"冻龄"->1f;"幼态"->2f;else->0f},u[23],0f)
+            assertEquals(palettes.getValue(name),u[23],0f)
             assertEquals(name to look,Look.restore(mapOf("preset" to name,"finish" to "FROZEN")))
         }
         val half=frozen.scaled(50)
@@ -111,7 +174,7 @@ class LookTest {
         val full=native.values()
         assertEquals(native,Look.from(full,Finish.NATIVE))
         assertEquals(Finish.NATIVE,native.edit(0,.5f).finish)
-        assertEquals(Finish.STANDARD,Look().finish)
+        assertEquals(Finish.ADVANCED,Look().finish)
         assertTrue(native.scaled(0).values().all{it==0f})
         assertArrayEquals(FloatArray(full.size){full[it]*.5f},native.scaled(50).values(),.00001f)
         assertEquals(-.25f,full[Knob.FOREHEAD.ordinal],0f)

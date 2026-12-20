@@ -1,4 +1,4 @@
-"""Exercise the actual eye shader with synthetic inputs, no portrait required."""
+"""Check eye makeup, lip colours, blush and contour on synthetic inputs."""
 import numpy as np
 import replay
 
@@ -11,9 +11,9 @@ features = np.float32([80, 54, 176, 54, 30, 0, 5, 0])
 bounds = np.float32([0, 0, 1, 1])
 
 
-def render(strength=.60, width=40, opening=.28, front=1, palette=2):
+def render(strength=.60, width=40, opening=.28, front=1, palette=2, index=28):
     look = np.zeros(32, np.float32)
-    look[28], look[31] = strength, palette
+    look[index], look[31] = strength, palette
     pose = np.float32([128, 54, 1, 0, 210, 112, 0, 0, 128, 86, 128, 111, 0, 1, front, 50])
     eyes = np.float32([80, 54, width, 1, 176, 54, width, 1])
     lids = np.float32([0, opening/2, 0, -opening/2] * 2)
@@ -32,3 +32,35 @@ assert np.all(dark[:28] == 0) and np.all(dark[80:] == 0)
 assert np.all(dark[:, 112:144] == 0), "tint crossed the nose"
 assert np.max(np.abs(source.astype(float) - render(.30) - dark/2)) <= 1
 print("Youth eye makeup checks passed")
+
+# Classic reuses the manhwa eye paint. Advanced uses a brown crease with
+# the same aperture and angular limits but a different colour/shape.
+assert np.array_equal(full, render(palette=4))
+brown = render(palette=5)
+assert not np.array_equal(full, brown)
+assert np.array_equal(brown, brown[:, ::-1])
+assert np.all(brown[42:54, 60:100, 0] <= brown[42:54, 60:100, 2])
+for case in (dict(opening=0), dict(front=0), dict(width=6), dict(strength=0)):
+    assert np.array_equal(render(palette=5, **case), source)
+
+# A constant colour and mask let us compare pigments and contour placement
+# independently of the input portrait. The texture readback is BGR.
+source[:] = [125, 148, 195]
+parts[0] = np.float32([0, 0, 1, 1, 1, 2, 0, 1, 1, 1, 0, 2, 1, 1, 1])
+
+
+def paint_only(palette, index):
+    return render(strength=1, palette=palette, index=index)
+
+
+coral = paint_only(3, 26)
+assert np.array_equal(coral, paint_only(4, 26))
+assert not np.array_equal(coral, paint_only(2, 26))
+assert paint_only(5, 26)[110, 128, 1] < coral[110, 128, 1] < source[110, 128, 1]
+daily = paint_only(4, 27)
+assert np.array_equal(daily, paint_only(1, 27))
+assert not np.array_equal(daily, paint_only(5, 27))
+natural = paint_only(3, 29)
+assert np.array_equal(natural, paint_only(4, 29))
+assert paint_only(5, 29)[117, 194, 1] < natural[117, 194, 1] < source[117, 194, 1]
+print("Innocent, classic and advanced palette checks passed")

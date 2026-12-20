@@ -1,8 +1,17 @@
 # 映柔开发指南
 
-[项目首页](README.md) · [构建与签名](BUILD.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数与手势](NATIVE.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
+[项目首页](README.md) · [构建与签名](BUILD.md) · [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数与手势](NATIVE.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
 
-本指南对应 SuYan 仓库中的映柔 0.4.2。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+本指南对应 SuYan 仓库中的映柔 0.4.3。应用在播放自己的视频时处理画面。声音与播放进度由 Media3 管理，原视频不会被重编码。当前没有录制、导出或对其他应用加滤镜的功能。
+
+## 0.4.3 变更与验证
+
+- 新增童真、经典，按录屏替换默认高级。逐帧检查童真 776 帧、经典 746 帧、高级 880 帧。三套各 27 项，按滑杆位置、正负范围及「无」选框复核了[参数表与抽查帧](STYLES.md)。红润、清晰和旧唇色均默认关闭。
+- 风格栏扩展至七项，窄屏可横向滚动，打开面板时定位到选中项。保留第 4 版偏好格式，`Look()`、重置和按名称恢复高级共用新版配方。恢复旧自定时用历史默认值补齐缺失项，避免给旧用户叠加新妆容。
+- 童真和经典共用珊瑚色及自然立体。经典沿用幼态的韩漫眼妆和冻龄的日常腮红。高级用眼角和上下眼睑拟合美拉德眼妆，棕调集中在上眼褶与外眼角。知性腮红沿颧骨斜向晕染，V 脸立体沿下颌向内收窄阴影。复古红保留唇部明暗变化并避开口腔和亮色牙齿。以上均在现有合成阶段完成，未增加模型、纹理和渲染通道，未修改播放时序或跟踪器。
+- 38 项 JVM 测试全部通过，包括三套配方、升级与重置、自定恢复、强度和双人眼睑数据。调试版和发布版构建通过，发布包证书与 0.4.2 一致，v2、v3 和 16 KB ZIP 对齐检查通过。编译仍提示旧版 API 被弃用。
+- Mesa 编译链接 10 个着色器程序，18 组分屏和缩放检查通过。合成输入验证了两种眼妆的差异及闭眼衰减、两款口红、腮红位置和下颌阴影。对比基线 `a0cedf4` 的原生、冻龄、幼态、精致各 5 帧（0、50、110、190、232），20 组输出逐像素一致。
+- 使用同一段 480 × 800 原片分别回放童真、经典和高级，每次 233 帧均直接检出单脸。检查了近景、推拉前后和约 6.37 秒处的暂停画面。参考录屏有压缩和播放图标遮挡，妆容是近似实现。没有连接 Android 设备，仍需实测覆盖安装、窄屏交互、实时帧率和功耗。
 
 ## 0.4.2 变更与验证
 
@@ -74,7 +83,7 @@ Kotlin 入口位于 [cn.lumina.player](app/src/main/java/cn/lumina/player)，渲
 
 ### 预设和着色器
 
-1. 预设和参数定义在 [Look.kt](app/src/main/java/cn/lumina/player/Look.kt)。`Knob` 的顺序对应本机偏好键，前八项沿用旧版顺序。后 22 项按顺序装入六组 `vec4`，最后一组的前两个分量为眼妆和立体强度，第三个分量标记原生曲线，第四个分量是配色编号（0 为基础，1 为冻龄，2 为幼态）。着色器将编号 1 和 2 共享的混合权重限制在 1，避免外推。调节单项或总强度时保留 `Finish` 枚举值。调整总强度时只缩放渲染副本，分项配方和负值保留。新增项要同步检查 `sections`、取值范围、偏好存储、桌面工具与着色器。原始配方见[原生](NATIVE.md)、[冻龄](FROZEN.md)和[幼态](YOUTH.md)参数表。
+1. 预设和参数定义在 [Look.kt](app/src/main/java/cn/lumina/player/Look.kt)。`Knob` 的顺序对应本机偏好键，前八项沿用旧版顺序。后 22 项按顺序装入六组 `vec4`，最后一组的前两个分量为眼妆和立体强度，第三个分量标记原生曲线，第四个分量是配色编号（0 为基础，1 为冻龄，2 为幼态，3 为童真，4 为经典，5 为高级）。编号不随强度缩放。需要眼睑坐标的配方要同步设置 `Finish.followsLids` 和 `FINAL_FRAG` 的 `followsLids`。调节单项或总强度时保留 `Finish` 枚举值。调整总强度时只缩放渲染副本，分项配方和负值保留。新增项要同步检查 `sections`、取值范围、偏好存储、桌面工具与着色器。原始配方见[童真、经典与高级](STYLES.md)、[原生](NATIVE.md)、[冻龄](FROZEN.md)和[幼态](YOUTH.md)参数表。
 2. 改磨皮范围检查 `Film.paint`、`DOWN_FRAG`、`BOX_FRAG`、`AB_FRAG` 和 `NEIGHBOURS`。改脸型或眼睛先核对 `FaceMesh.pose`、`eyes` 与 [FINAL_FRAG.frag](app/src/main/assets/glsl/FINAL_FRAG.frag) 中的像素单位及数组布局。
 3. 增减 uniform 或渲染步骤时同步检查 [tools/MeshStream.java](tools/MeshStream.java) 的写入顺序及 [tools/replay.py](tools/replay.py) 的读取与 `paint`，避免桌面预览与安卓代码走不同路径。
 
@@ -109,8 +118,8 @@ python -m pip install mediapipe==0.10.32 opencv-contrib-python PyOpenGL numpy
 python tools/verify_shaders.py
 python tools/check_display.py
 python tools/check_youth.py
-python tools/replay.py test-media/sample.mp4 frames --preset 幼态
-python tools/replay.py test-media/sample.mp4 sparse --preset 幼态 --sample-ms 66 --track-only
+python tools/replay.py test-media/sample.mp4 frames --preset 童真
+python tools/replay.py test-media/sample.mp4 sparse --preset 经典 --sample-ms 66 --track-only
 ```
 
 [MeshStream.java](tools/MeshStream.java) 使用 Gradle 编译出的 Kotlin 类决定检测区域和跟踪结果，Python 运行模型并调用应用的着色器。首条回放生成 PNG 和 CSV，第二条只记日志。若更新 Kotlin 版本，检查脚本中的标准库缓存路径。这里的计算耗时不能用作真机帧率。
@@ -124,7 +133,9 @@ python tools/replay.py test-media/sample.mp4 sparse --preset 幼态 --sample-ms 
 
 ### 真机检查
 
-- 从旧版分别保存已移除的预设和自定值后覆盖升级，检查恢复结果。确认风格栏有五项。点「幼态」核对小脸 30、小头 60、嘴巴宽度 −10 和韩漫眼妆 60。调低眼妆，重启后确认名称与读数。再点「幼态」恢复预设。
+- 从旧版分别保存已移除的预设和自定值后覆盖升级，检查恢复结果。确认风格栏有七项。旧高级应载入新配方，旧自定应保持原来的读数和妆容。
+- 在窄屏和横屏侧栏滑动到末尾选精致，关闭并重开面板，检查选中项。回转箭头应恢复高级，核对大眼 0、知性腮红 70 和美拉德眼妆 45。切换童真，确认瘦脸、眼妆、腮红都为 0。切换经典，确认嘴巴宽度 −5、珊瑚色 40、韩漫眼妆 20。
+- 点「幼态」核对小脸 30、小头 60、嘴巴宽度 −10 和韩漫眼妆 60。调低眼妆，重启后确认名称与读数。再点「幼态」恢复预设。
 - 点「冻龄」核对磨皮 90、自然瘦脸 40、嘴巴宽度 −20、西柚色 50 和减龄立体 60。修改一个滑杆并重启，确认自定状态下仍显示冻龄妆容名称。
 - 选中「原生」核对 100、额头 −25、嘴巴宽度 −5、豆沙粉 50。修改并重启，核对负值。总强度调至 0 验证原画，再点「原生」恢复默认值。
 - 逐项检查暂停和播放两种状态。拖动分割线到两侧边缘，双指放大，松开一指后继续平移，再点还原。确认原片和处理画面没有错帧、分割线不随平移移动、还原不改变播放位置。打开或关闭美颜面板后重复上述动作。

@@ -1,8 +1,8 @@
 # SuYan
 
-**映柔 · Lumina 0.4.2**　Android 视频美颜播放器
+**映柔 · Lumina 0.4.3**　Android 视频美颜播放器
 
-[幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
+[童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
 
 个人自用的安卓视频播放器。支持打开本地视频或 HTTP / HTTPS 视频直链，在播放时自动处理人脸。所有美颜运算在手机上运行，关闭后可直接查看原画。原文件不会被覆盖。本版没有导出、录制和全局悬浮功能。
 
@@ -14,7 +14,7 @@
 2. 进入「打开本地视频」，选择一段明亮、正脸、清晰的普通 SDR 视频。也可从系统的分享菜单把视频发送给映柔。建议先用 H.264 编码的 MP4。
 3. 点「播放网络视频」可粘贴 MP4、HLS（.m3u8）或 DASH（.mpd）直链。优先用 HTTPS。网页分享链接、需登录或有 DRM 保护的内容无法直接使用。格式和最高分辨率取决于手机解码器。
 4. 轻触画面显示控制栏，双击暂停或播放。按住画面临时查看原片，松开恢复。右上角的分屏图标可以对比左右画面，左边是原画，右边是处理结果。左右拖动白线或箭头可动态比较。分屏期间暂缓补帧，保证两边时间一致。
-5. 「美颜」提供高级、[原生](NATIVE.md)、[冻龄](FROZEN.md)、[幼态](YOUTH.md)、精致五种预设。点「幼态」载入 26 项录屏设置，包括自然瘦脸、西柚色口红、韩漫眼妆和减龄立体。选择预设后总强度为 100。可在肤质、脸型、眼鼻、唇颊中调节 30 项参数。首次打开默认选中「高级」。升级时，已移除风格的完整设置会转为「自定」，原有自定值、总强度和美颜开关会保留。旋转箭头恢复高级预设。右上角的状态按钮可快速停用整套美颜。
+5. 「美颜」提供[高级、童真、经典](STYLES.md)、[原生](NATIVE.md)、[冻龄](FROZEN.md)、[幼态](YOUTH.md)、精致七种预设。窄屏可左右滑动风格栏。童真关闭瘦脸、眼妆和腮红，经典搭配珊瑚色和韩漫眼妆。新版高级采用复古红、知性腮红、美拉德眼妆和 V 脸立体。选择预设后总强度为 100。可在肤质、脸型、眼鼻、唇颊中调节 30 项参数。首次打开或升级前选中「高级」时使用新版配方。原有自定值、总强度和美颜开关会保留。旋转箭头恢复高级预设。右上角的状态按钮可快速停用整套美颜。
 6. 双指张开可放大至 6 倍，单指在分割线以外平移。捏合缩小或点左侧中部的半透明「还原」返回原始大小。
 7. 播放控制栏支持进度拖动、倍速、单片循环和横竖屏切换。上次打开且获得持续读取权限的本地文件会保留一条继续播放记录，点记录旁的 × 可删除。网络地址不会加入播放记录。
 
@@ -67,7 +67,7 @@
 | app/src/main/assets/glsl | GLSL ES 3.00 着色器 |
 | tools/flow_graph.py | 构建并验证无学习参数的推理图模板。已有模板随包分发，安卓编译无需执行 |
 | tools/verify_shaders.py | Linux Mesa EGL 着色器编译与链接测试 |
-| tools/check_youth.py | 用合成眼睑数据检查韩漫眼妆的范围、方向和强度 |
+| tools/check_youth.py | 用合成数据检查眼妆、口红、腮红和立体效果 |
 | tools/replay.py、tools/MeshStream.java | 离线回放，复用 Gradle 编译的 FaceMesh、应用模型和着色器 |
 
 ## 桌面回放测试
@@ -80,7 +80,7 @@ python -m pip install mediapipe==0.10.32 opencv-contrib-python PyOpenGL numpy
 python tools/verify_shaders.py
 python tools/check_display.py
 python tools/check_youth.py
-python tools/replay.py sample.mp4 frames --preset 幼态
+python tools/replay.py sample.mp4 frames --preset 经典
 python tools/replay.py sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 ```
 

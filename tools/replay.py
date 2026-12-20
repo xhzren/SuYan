@@ -315,7 +315,7 @@ if __name__ == "__main__":
     ap.add_argument("video", type=pathlib.Path)
     ap.add_argument("output_dir", type=pathlib.Path)
     ap.add_argument(
-        "--preset", default="高级", choices=["高级", "原生", "冻龄", "幼态", "精致"]
+        "--preset", default="高级", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
