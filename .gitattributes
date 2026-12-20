@@ -6,3 +6,4 @@
 *.bin binary
 *.tpl binary
 /app/src/main/assets/motion/rt_v7s.json -text
+/signing/lumina-signing.tar.asc text eol=lf

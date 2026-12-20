@@ -56,7 +56,7 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ## 4. 构建和签名正式版
 
-### 4.1 换账号或电脑前先备份
+### 4.1 发布配置
 
 要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.4.1 的版本号是 6，后续发布使用更高的版本号。
 
@@ -68,11 +68,32 @@ adb shell am start -n cn.lumina.player/.MainActivity
 | APK 签名方案 | v2、v3 |
 | 签名证书 SHA-256 | `497b7716ec0ee11ddbd02e8a3f20d1866464b1c55d34b29995b8520734375e02` |
 
-1. **离开原环境前**，把 `personal.p12` 加密备份到自己控制的位置，将口令另存到密码管理器。原构建环境的 `.lumina-signing` 目录与项目目录同级，`key.pass` 是明文口令文件。请勿将它和密钥库一起打包、上传 GitHub 或粘贴到聊天中。
-2. **在新环境**，把密钥库恢复到仓库外，例如 `$HOME/.lumina-signing/personal.p12`。在 Linux 或 macOS 上，将目录权限设为 `700`，文件权限设为 `600`。签名时可直接输入口令，无需把明文口令文件复制到新环境。
-3. **核对签名**。第 4.3 节的命令在签名前核对密钥库证书，签名后再核对 APK 证书。表中指纹对应签名证书，APK 文件的 SHA-256 会随版本变化。确认新环境能签名并通过核验后，再停用原环境。
+### 换环境恢复签名
 
-GitHub 只保存配置说明。仅凭仓库、别名、证书指纹或旧 APK 无法恢复私钥。缺少密钥时仍可按第 3 节构建调试版。不要为了测试而卸载已有正式版，也不要用同名新密钥替代旧密钥。
+仓库中的[签名备份](signing/lumina-signing.tar.asc)包含原密钥库 `personal.p12` 和签名口令文件 `key.pass`，整个归档由 GnuPG 加密。**恢复码文件 `SuYan-recovery.txt` 由密钥持有人单独保管**。拿到恢复码的人可以使用这份公开备份签发应用更新，请把它保存在密码管理器或受控的离线存储中。
+
+在可信设备上安装 GnuPG 2.4 或更新版本。用安全方式把恢复码文件放到仓库外，例如 `$HOME/SuYan-recovery.txt`。下例在项目根目录用 Bash 运行，适用于 Linux 和 macOS。已有 `$HOME/.lumina-signing` 目录时，命令会停止以避免覆盖。
+
+```bash
+(
+  set -eo pipefail
+  umask 077
+  RECOVERY="${LUMINA_RECOVERY_FILE:-$HOME/SuYan-recovery.txt}"
+  DEST="$HOME/.lumina-signing"
+  BACKUP=signing/lumina-signing.tar.asc
+  test -s "$RECOVERY" || { echo "找不到恢复码文件" >&2; exit 1; }
+  mkdir -m 700 "$DEST"
+  gpg --batch --no-symkey-cache --pinentry-mode loopback \
+    --passphrase-file "$RECOVERY" --decrypt "$BACKUP" |
+    tar -xf - -C "$DEST" personal.p12 key.pass
+  chmod 600 "$DEST/personal.p12" "$DEST/key.pass"
+  echo "签名文件已恢复到 $DEST"
+)
+```
+
+若因恢复码错误而失败，检查恢复目录是否为空。空目录可用 `rmdir "$HOME/.lumina-signing"` 移除后重试。恢复成功后运行第 4.2 和 4.3 节。核对 APK 签名证书指纹后，再停用原环境。若原来已有密钥库，也可以直接使用它，跳过恢复步骤。
+
+恢复码与 APK 签名口令用途不同。恢复码只用于解开备份。请勿提交恢复码、解密后的归档、密钥库或口令。若缺少恢复码和原密钥库，仍可按第 3 节构建调试版。新建同名密钥无法覆盖安装原版。
 
 ### 4.2 构建未签名 APK
 
@@ -86,11 +107,11 @@ GitHub 只保存配置说明。仅凭仓库、别名、证书指纹或旧 APK �
 
 ### 4.3 命令行签名和校验
 
-在项目根目录使用 Bash。示例默认从终端读取口令。若密钥库保存在其他位置，提前设置 `LUMINA_KEYSTORE` 为密钥库的绝对路径。若由可信的构建环境提供口令文件，可把 `LUMINA_PASS_FILE` 设为该文件的绝对路径，只需一行原口令。本项目的密钥库和私钥共用该口令，签名时只指定一次 `--ks-pass`。两个变量都只填写路径。例如在原构建环境中，可先在项目根目录运行以下两行。新环境按实际存放位置调整，交互输入口令时跳过第二行。
+在项目根目录使用 Bash。示例默认从终端读取口令。若密钥库保存在其他位置，提前设置 `LUMINA_KEYSTORE` 为密钥库的绝对路径。若由可信的构建环境提供口令文件，可把 `LUMINA_PASS_FILE` 设为该文件的绝对路径，只需一行原口令。本项目的密钥库和私钥共用该口令，签名时只指定一次 `--ks-pass`。两个变量都只填写路径。使用第 4.1 节恢复的文件时，先执行以下两行。其他环境按实际存放位置调整。交互输入口令时跳过第二行。
 
 ```sh
-export LUMINA_KEYSTORE="$(dirname "$PWD")/.lumina-signing/personal.p12"
-export LUMINA_PASS_FILE="$(dirname "$PWD")/.lumina-signing/key.pass"
+export LUMINA_KEYSTORE="$HOME/.lumina-signing/personal.p12"
+export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 ```
 
 接着执行以下命令。

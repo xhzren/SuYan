@@ -47,7 +47,7 @@
 
 ## 工程说明
 
-使用 JDK 17、Android SDK Platform 35、Gradle 8.10.2、Android Gradle Plugin 8.7.3 和 Kotlin 2.0.21。在 Android Studio 打开本目录或在配置好 Android SDK 的环境运行以下命令。首次构建需要联网下载公开依赖。源码包不含私钥，重新签名的 APK 无法直接覆盖原签名版本。
+使用 JDK 17、Android SDK Platform 35、Gradle 8.10.2、Android Gradle Plugin 8.7.3 和 Kotlin 2.0.21。在 Android Studio 打开本目录或在配置好 Android SDK 的环境运行以下命令。首次构建需要联网下载公开依赖。使用其他签名证书的 APK 无法覆盖安装原版。维护者换环境时可按[构建指南](BUILD.md#换环境恢复签名)使用单独保管的恢复码解开签名备份。
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug
@@ -82,7 +82,7 @@ python tools/replay.py sample.mp4 frames --preset 冻龄
 python tools/replay.py sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 ```
 
-Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、脸宽和跟踪强度。最后三列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数和实际瘦脸系数。日志含面部位置，应按个人数据保存。第二条回放命令每隔至少 66 毫秒才执行一次检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。测试素材、用户画面、签名密钥均未打入源码包。
+Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、脸宽和跟踪强度。最后三列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数和实际瘦脸系数。日志含面部位置，应按个人数据保存。第二条回放命令每隔至少 66 毫秒才执行一次检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
 
 此前的小脸测试详见 [0.3.1 回放记录](SMALL_FACES.md)。[0.3.0 记录](STABILITY.md)中的稀疏回放采用旧方法，先对所有帧执行模型，再筛选送入跟踪器的结果。
 

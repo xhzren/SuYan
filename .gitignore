@@ -12,6 +12,9 @@ local.properties
 *.p12
 *.pem
 *.pass
+SuYan-recovery*.txt
+lumina-signing.tar
+.lumina-signing/
 key.properties
 keystore.properties
 signing.properties
