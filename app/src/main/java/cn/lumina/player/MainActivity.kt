@@ -68,7 +68,7 @@ class MainActivity: Activity() {
             insets
         }
         root.requestApplyInsets()
-        overlayLaunch.single=state?.getBoolean("sharingApp")?:false
+        overlayLaunch.mode=Sharing.entries.find{it.name==state?.getString("sharingMode")}?:Sharing.SCREEN_REGION
         portraitMode=resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE
         val (name,look)=Look.restore(prefs.all)
         preset=name
@@ -92,7 +92,7 @@ class MainActivity: Activity() {
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)
-        out.putBoolean("sharingApp",overlayLaunch.single)
+        out.putString("sharingMode",overlayLaunch.mode.name)
         out.putString("current",uri?.toString())
         out.putLong("time",player?.currentPosition?:0);out.putBoolean("play",player?.playWhenReady==true)
     }
@@ -186,13 +186,13 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.7.0  ·  个人自用版
+        val note="""映柔  0.7.1  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
 播放中轻点画面显示控制栏，按住看原片。分屏时可拖动白线。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
 
-悬浮美颜通过系统屏幕共享处理其他应用的画面。切换到敏感内容前请点悬浮窗 × 结束。
+悬浮美颜通过系统屏幕共享处理其他应用的画面。框选预览的 × 返回悬浮条。切换到敏感内容前，请从悬浮条、通知或首页结束共享。
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 

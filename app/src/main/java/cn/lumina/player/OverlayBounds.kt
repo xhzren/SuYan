@@ -61,3 +61,26 @@ internal fun CaptureInput.copyRows(src:java.nio.ByteBuffer,stride:Int,dst:java.n
     }
     dst.flip()
 }
+
+// App-only sharing has its own pixel space. Never assume the app starts
+// below a particular status bar or occupies the entire physical screen.
+internal fun CaptureInput.fittedIn(bounds:Box):Box {
+    val fit=VideoWindow().fit(bounds.w,bounds.h,width,height)
+    return Box(bounds.x+fit.left,bounds.y+fit.top,fit.width,fit.height)
+}
+
+internal fun CaptureInput.selection(frame:Box,drag:Box):Box? {
+    if(frame.w<=0 || frame.h<=0 || drag.w<=0 || drag.h<=0 || !frame.overlaps(drag))return null
+    fun x(edge:Int)=((edge-frame.x).coerceIn(0,frame.w).toDouble()*width/frame.w).roundToInt()
+    fun y(edge:Int)=((edge-frame.y).coerceIn(0,frame.h).toDouble()*height/frame.h).roundToInt()
+    val left=x(drag.x);val top=y(drag.y)
+    return Box(left,top,x(drag.right)-left,y(drag.bottom)-top).takeIf{it.w>0 && it.h>0}
+}
+
+internal enum class Sharing(val appOnly:Boolean,val framed:Boolean) {
+    APP(true,false), APP_REGION(true,true), SCREEN_REGION(false,true);
+
+    fun viewingArea(display:Box,dock:Box):Box=if(appOnly)display else dock
+    fun closePreview()=if(framed)PreviewExit.PICK_AGAIN else PreviewExit.STOP
+}
+internal enum class PreviewExit { PICK_AGAIN, STOP }

@@ -71,7 +71,12 @@ class OverlayService:Service() {
                 createDisplayContext(screen).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
             }else this
             active=true
-            overlay=OverlayWindow(context,single,::connect,::disconnect,::end,::guard)
+            val sharing=when{
+                !single->Sharing.SCREEN_REGION
+                intent.getBooleanExtra("framed",false)->Sharing.APP_REGION
+                else->Sharing.APP
+            }
+            overlay=OverlayWindow(context,sharing,::connect,::disconnect,::end,::guard)
             overlay?.start()
             main.post(checkWindow)
         }

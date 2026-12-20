@@ -2,6 +2,7 @@ package cn.lumina.player
 
 import android.content.Context
 import android.graphics.*
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.*
 import android.view.WindowManager.LayoutParams as Params
@@ -11,14 +12,13 @@ import kotlin.math.*
 @Suppress("DEPRECATION")
 internal class OverlayWindow(
     private val ctx:Context,
-    private val single:Boolean,
+    private val sharing:Sharing,
     private val connect:(CaptureInput,Surface)->Unit,
     private val disconnect:()->Unit,
     private val stop:()->Unit,
     private val guard:(()->Unit)->Unit
 ) {
-    // Changing the bounds of a mirrored SurfaceView can hang the old
-    // display compositor. Keep its size fixed and zoom in GL on API 26–28.
+    private val single=sharing.appOnly
     private val fixed=Build.VERSION.SDK_INT<=28
     private val wm=ctx.getSystemService(WindowManager::class.java)
     private val prefs=ctx.getSharedPreferences("floating-looks",Context.MODE_PRIVATE)
@@ -35,11 +35,15 @@ internal class OverlayWindow(
     private var root:View?=null
     private var film:Film?=null
     private var sink:Surface?=null
+    private var picker:AppPicker?=null
     private var status:TextView?=null
     private var cover:TextView?=null
     private var panel:BeautyPanel?=null
+    private var header:LinearLayout?=null
+    private var fit:TextView?=null
     private var expand:Symbol?=null
     private var large=false
+    private var fill=true
     private var editing=false
     private var pausedForPanel=false
     private var resizing=false
@@ -48,8 +52,12 @@ internal class OverlayWindow(
     private var position:Box?=null
     private var lastPreview:Box?=null
     private var canResume=false
+    private var unregisterBack:(()->Unit)?=null
+    private val hide=Runnable{if(large && !editing)chrome(false)}
     private val rail get()=ctx.dp(40)
     private val minDockH get()=if(fixed)rail+ctx.dp(BeautyPanel.HEIGHT) else ctx.dp(116)
+    private val immersive get()=large && single && film!=null
+
     private fun displayBounds():Box {
         if(Build.VERSION.SDK_INT>=30){
             val bounds=wm.maximumWindowMetrics.bounds
@@ -71,13 +79,17 @@ internal class OverlayWindow(
         return Box(0,top,size.x,max(1,size.y-top))
     }
     private fun params(b:Box):Params {
-        val flags=Params.FLAG_NOT_FOCUSABLE or Params.FLAG_LAYOUT_IN_SCREEN or
+        val focus=if(immersive)Params.FLAG_FULLSCREEN or Params.FLAG_ALT_FOCUSABLE_IM or
+            Params.FLAG_KEEP_SCREEN_ON else Params.FLAG_NOT_FOCUSABLE
+        val flags=focus or Params.FLAG_LAYOUT_IN_SCREEN or Params.FLAG_HARDWARE_ACCELERATED or
             (if(single)Params.FLAG_SECURE else 0)
         return Params(b.w,b.h,Params.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT).apply{
             gravity=Gravity.TOP or Gravity.LEFT
             x=b.x;y=b.y
-            if(Build.VERSION.SDK_INT>=28)layoutInDisplayCutoutMode=Params.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
+            if(Build.VERSION.SDK_INT>=30){
+                layoutInDisplayCutoutMode=Params.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+            }else if(Build.VERSION.SDK_INT>=28)layoutInDisplayCutoutMode=Params.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
     }
     private fun show(v:View,b:Box){
@@ -85,74 +97,94 @@ internal class OverlayWindow(
         position=b
         wm.addView(v,params(b))
     }
-    private fun move(b:Box){
+    private fun move(b:Box,force:Boolean=false){
         val current=root?:return
-        if(b==position)return
+        if(!force && b==position)return
         position=b
         wm.updateViewLayout(current,params(b))
     }
     private fun detach(){
-        if(sink!=null)disconnect()
+        root?.removeCallbacks(hide)
+        unregisterBack?.invoke()
+        unregisterBack=null
+        if(sink!=null || picker!=null)disconnect()
+        picker?.release();picker=null
         sink=null
         film?.dispose()
-        film=null;status=null;cover=null;panel=null;expand=null
+        film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
         root?.let{runCatching{wm.removeViewImmediate(it)}}
         root=null;position=null;editing=false
         pausedForPanel=false;resizing=false;revision++
     }
-    fun close(){
-        sink=null
-        detach()
-    }
+    fun close(){detach()}
     fun start(){
-        if(single)preview() else compact()
+        if(sharing.framed)compact() else preview()
     }
     private fun button(key:String,desc:String,action:()->Unit)=
         ctx.symbol(key,desc,paper,18).tap{guard(action)}
 
+    private fun closePreview(){
+        if(sharing.closePreview()==PreviewExit.STOP){stop();return}
+        // Cancel this selection only. The compact bar owns the session's ×.
+        canResume=false
+        lastPreview=null
+        input=CaptureInput(input.width,input.height)
+        compact()
+    }
+
     private fun compact(){
-        if(film!=null && !pausedForPanel)lastPreview=position
+        if(canResume && film!=null && !large && !pausedForPanel)lastPreview=position
         detach()
+        large=false;fill=true
         val area=available()
         val line=ctx.row().apply{
             background=ctx.shape(ink,22,plum)
             val handle=put(ctx.symbol("overlay","拖动悬浮条",accent,19),38,40)
             drag(handle,{available()}){}
-            if(canResume || single)put(ctx.label("继续",13,accent,true).tap{guard{preview()}},52,40)
-            if(!single)put(ctx.label("框选",14,ink,true).tap(accent,18){guard{pick()}},60,34)
+            if(canResume || !sharing.framed)put(ctx.label("继续",13,accent,true).tap{guard{preview()}},52,40)
+            if(sharing.framed)put(ctx.label("框选",14,ink,true).tap(accent,18){guard{pick()}},60,34)
             put(button("exit","结束共享",stop),40,40)
         }
-        val width=ctx.dp(if(single)134 else if(canResume)194 else 144)
+        val width=ctx.dp(if(!sharing.framed)134 else if(canResume)194 else 144)
         show(line,area.place(width,ctx.dp(44),area.right-width-ctx.dp(8),area.y+area.h*2/3))
     }
 
     private fun pick(){
         detach()
-        val picker=RegionPicker(ctx,{guard{compact()}}){absolute->
+        val select=RegionPicker(ctx,{guard{compact()}}){absolute->
             guard{
-                val dock=available().dock(absolute,ctx.dp(10),ctx.dp(210),minDockH)
-                if(dock==null || !absolute.inside(full)){
-                    toast(if(fixed)"请缩小选区，为预览和调妆面板留出空间" else "请缩小选区，给预览留出上、下或侧边的空间")
-                }else{
-                    room=dock
-                    input=CaptureInput(full.w,full.h,absolute)
-                    canResume=true;large=false;lastPreview=null
-                    preview()
+                val region=if(single)picker?.toSource(absolute) else absolute
+                when{
+                    region==null || !region.inside(Box(0,0,input.width,input.height))->
+                        toast("请在视频画面中框选")
+                    !single && available().dock(region,ctx.dp(10),ctx.dp(210),minDockH)==null->
+                        toast("请缩小选区，为预览留出空间")
+                    else->{
+                        input=CaptureInput(input.width,input.height,region)
+                        canResume=true;large=false;lastPreview=null
+                        preview()
+                    }
                 }
             }
         }
-        show(picker,full)
+        if(!single){show(select,full);return}
+        // The system projects only the chosen app. Draw its actual buffers
+        // behind the picker, so a split-screen or letterboxed app maps exactly.
+        val app=AppPicker(ctx,select,input,guard,connect,disconnect)
+        picker=app
+        show(app,full)
     }
 
     private fun preview(){
         detach()
-        room=if(single)available() else dock() ?: run{
+        room=if(single)safeArea else dock() ?: run{
             canResume=false
             compact()
             return
         }
-        val body=ctx.row(true).apply{background=ctx.shape(ink,15,plum)}
+        val body=FrameLayout(ctx)
         val line=ctx.row()
+        header=line
         val label=ctx.label(name,13,accent,true)
         status=label
         label.contentDescription="拖动悬浮窗，点击切换原画"
@@ -160,30 +192,30 @@ internal class OverlayWindow(
             controls=controls.copy(on=!controls.on)
             film?.configure(controls)
             refresh()
+            chrome(true)
         }
         drag(label,{room}){label.performClick()}
         line.put(label,0,40,1f)
+        fit=ctx.label("完整",13,paper,true).tap{
+            fill=!fill
+            film?.fillScreen=fill && !editing
+            updateFit()
+            chrome(true)
+        }.also{line.put(it,44,40)}
         line.put(ctx.label("美颜",13,ink,true).tap(accent,14){
             guard{editor(!editing)}
         },48,30)
-        expand=button(if(large)"shrink" else "expand",if(fixed)"放大或还原画面" else "切换预览大小"){
-            large=!large
-            layoutPreview()
-        }.also{line.put(it,36,40)}
+        expand=button("expand",if(single)"全屏" else "净屏",::toggleSize).also{line.put(it,36,40)}
         line.put(button("minimize","收起并暂停取帧"){compact()},36,40)
-        line.put(button("exit","结束共享",stop),36,40)
-        body.put(line,F,40)
+        line.put(button("exit",if(sharing.framed)"关闭预览，返回框选" else "结束共享",::closePreview),36,40)
         val surface=FrameLayout(ctx).apply{setBackgroundColor(Color.BLACK)}
         lateinit var video:Film
         video=Film(ctx,{s->
             if(film===video)guard{attach(s)}
         },{toast(it)},{if(film===video){toast("无法初始化美颜画面");stop()}})
         film=video
-        // Only single-app sharing permits overlap. If the user accidentally
-        // shared the display instead, a secure preview cannot mirror itself.
         video.setSecure(single)
         video.strength=controls
-        if(fixed && large)video.window=VideoWindow(1.5f)
         surface.addView(video,F,F)
         val hidden=ctx.label("请返回共享的视频应用",14,dim).apply{
             setBackgroundColor(ink)
@@ -191,20 +223,33 @@ internal class OverlayWindow(
         }
         cover=hidden
         surface.addView(hidden,F,F)
-        drag(surface,{room}){large=!large;layoutPreview()}
-        body.put(surface,F,0,1f)
+        drag(surface,{room}){
+            when{
+                editing->editor(false)
+                large->chrome(header?.visibility!=View.VISIBLE)
+                else->toggleSize()
+            }
+        }
+        body.addView(surface,F,F)
+        body.addView(line,F,W)
         val editor=BeautyPanel(ctx,page,levels,{controls},{name},
             {preset,next->name=preset;controls=next;video.configure(next);refresh()},
             {prefs.saveLook(name,controls,levels)},{guard{editor(false)}})
         panel=editor
         editor.visibility=View.GONE
-        if(fixed){
-            editor.setBackgroundColor(ink)
-            surface.addView(editor,FrameLayout.LayoutParams(F,ctx.dp(BeautyPanel.HEIGHT),Gravity.BOTTOM))
-        }else body.put(editor,F,BeautyPanel.HEIGHT)
+        editor.setBackgroundColor(ink)
+        body.addView(editor,FrameLayout.LayoutParams(F,ctx.dp(BeautyPanel.HEIGHT),Gravity.BOTTOM))
+        body.setOnKeyListener{_,code,event->
+            if(!large || code!=KeyEvent.KEYCODE_BACK)false else {
+                if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)guard{back()}
+                true
+            }
+        }
         refresh()
         show(body,previewBox(lastPreview))
+        presentation()
     }
+
     private fun attach(surface:Surface){
         val video=film?:return
         if(sink!=null)disconnect()
@@ -213,6 +258,7 @@ internal class OverlayWindow(
         if(!pausedForPanel && !resizing)connect(input,target)
     }
     private fun previewBox(anchor:Box?):Box {
+        if(large)return sharing.viewingArea(full,room)
         val area=room
         if(fixed){
             val width=min(area.w,ctx.dp(300))
@@ -224,29 +270,98 @@ internal class OverlayWindow(
         val options=if(editing)ctx.dp(BeautyPanel.HEIGHT) else 0
         val maxH=max(1,area.h-rail-options)
         val minW=min(area.w,ctx.dp(if(editing)330 else 216))
-        val fitW=if(large || editing)area.w else min(area.w,ctx.dp(260))
-        val fitH=if(large || editing)maxH else min(maxH,(area.h*.54f).roundToInt())
+        val fitW=if(editing)area.w else min(area.w,ctx.dp(260))
+        val fitH=if(editing)maxH else min(maxH,(area.h*.54f).roundToInt())
         val scale=min(fitW.toFloat()/input.videoW,fitH.toFloat()/input.videoH)
-        val w=if(large)area.w else (input.videoW*scale).roundToInt().coerceIn(minW,area.w)
-        val h=if(large)area.h else rail+options+max(ctx.dp(70),(input.videoH*scale).roundToInt())
+        val w=(input.videoW*scale).roundToInt().coerceIn(minW,area.w)
+        val h=rail+options+max(ctx.dp(70),(input.videoH*scale).roundToInt())
         return area.place(w,h,anchor?.x ?: (area.right-w-ctx.dp(6)),
             anchor?.y ?: (area.y+(area.h-h)/2))
     }
-    private fun layoutPreview(resume:Boolean=false){
-        expand?.glyph=if(large)"shrink" else "expand"
-        if(fixed){
-            film?.window=if(large)VideoWindow(1.5f) else VideoWindow()
+
+    private fun back(){if(editing)editor(false) else if(large)toggleSize()}
+    private fun toggleSize(){
+        if(editing)editor(false)
+        if(!large)lastPreview=position
+        large=!large
+        fill=true
+        // API 26–28 must not resize a live mirrored SurfaceView. Disconnect
+        // and use a new fixed-size surface on the existing virtual display.
+        if(fixed){preview();return}
+        layoutPreview(force=true)
+        presentation()
+    }
+    private fun updateFit(){
+        fit?.apply{
+            visibility=if(large && (position?.w?:0)>=ctx.dp(256))View.VISIBLE else View.GONE
+            text=if(fill)"完整" else "铺满"
+            contentDescription=if(fill)"显示完整画面" else "等比铺满"
+        }
+    }
+    private fun chrome(show:Boolean){
+        root?.removeCallbacks(hide)
+        header?.visibility=if(!large || show)View.VISIBLE else View.GONE
+        if(show && large && !editing)root?.postDelayed(hide,2500)
+    }
+    private fun presentation(){
+        val container=root as? FrameLayout ?:return
+        val video=film?:return
+        val top=if(immersive)safeArea.y else 0
+        val left=if(immersive)safeArea.x else 0
+        val right=if(immersive)full.right-safeArea.right else 0
+        container.setBackgroundColor(if(large)Color.BLACK else ink)
+        val content=container.getChildAt(0)
+        content.layoutParams=FrameLayout.LayoutParams(F,F).apply{topMargin=if(large)0 else rail}
+        header?.apply{
+            background=if(large)GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xbb000000.toInt(),Color.TRANSPARENT)) else ctx.shape(ink,15,plum)
+            setPadding(left,top,right,if(large)ctx.dp(16) else 0)
+        }
+        expand?.apply{
+            glyph=if(large)"shrink" else "expand"
+            contentDescription=if(large)"返回小窗" else if(single)"全屏" else "净屏"
+        }
+        video.fillScreen=large && fill && !editing
+        updateFit()
+        chrome(!large || editing)
+        unregisterBack?.invoke();unregisterBack=null
+        container.isFocusableInTouchMode=immersive
+        if(!immersive){
+            container.systemUiVisibility=View.SYSTEM_UI_FLAG_VISIBLE
             return
         }
-        val box=previewBox(position)
-        if(box==position && !resizing && !pausedForPanel && !resume)return
-        // Suspend the direct producer during resize, or while the editor
-        // overlaps the movie. Resume only after the new window is in its dock.
+        container.requestFocus()
+        container.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        container.post{
+            if(root!==container || !immersive || !container.isAttachedToWindow)return@post
+            // Some vendors reserve control over system bars for activities.
+            // Keep our own fullscreen playback usable in that case.
+            runCatching{hideSystemBars(container)}
+            if(Build.VERSION.SDK_INT>=33 && unregisterBack==null){
+                val dispatcher=container.findOnBackInvokedDispatcher()?:return@post
+                val callback=android.window.OnBackInvokedCallback{guard{back()}}
+                dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,callback)
+                unregisterBack={dispatcher.unregisterOnBackInvokedCallback(callback)}
+            }
+        }
+    }
+    private fun hideSystemBars(container:View){
+        if(Build.VERSION.SDK_INT>=30)container.windowInsetsController?.apply{
+            systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsets.Type.systemBars())
+        }
+    }
+    private fun layoutPreview(resume:Boolean=false,force:Boolean=false){
+        val box=previewBox(if(force)lastPreview else position)
+        if(box==position && !resizing && !pausedForPanel && !resume && !force)return
         val current=root?:return
         val id=++revision
         resizing=true
         if(sink!=null)disconnect()
-        move(box)
+        move(box,force)
         current.postOnAnimation {
             current.postOnAnimation {
                 if(revision==id && root===current)guard {
@@ -256,28 +371,30 @@ internal class OverlayWindow(
             }
         }
     }
-    private fun dock()=available().dock(input.region,ctx.dp(10),ctx.dp(210),minDockH)
+    private fun dock()=safeArea.dock(input.region,ctx.dp(10),ctx.dp(210),minDockH)
     private fun editor(open:Boolean){
         if(!open && editing)prefs.saveLook(name,controls,levels)
+        if(open && large && !single && room.h<rail+ctx.dp(BeautyPanel.HEIGHT))toggleSize()
         val resume=pausedForPanel && !open
         editing=open
-        if(fixed){
-            film?.panelInset=if(open)ctx.dp(BeautyPanel.HEIGHT) else 0
-            panel?.visibility=if(open)View.VISIBLE else View.GONE
-            return
+        val height=ctx.dp(BeautyPanel.HEIGHT)
+        val bottom=if(immersive)full.bottom-safeArea.bottom else 0
+        panel?.apply{
+            layoutParams=FrameLayout.LayoutParams(F,height+bottom,Gravity.BOTTOM)
+            setPadding(if(immersive)safeArea.x else 0,0,if(immersive)full.right-safeArea.right else 0,bottom)
+            visibility=if(open)View.VISIBLE else View.GONE
         }
+        film?.panelInset=if(open)height+bottom else 0
+        film?.fillScreen=large && fill && !editing
+        chrome(true)
+        if(fixed || large)return
         pausedForPanel=open && !single && room.h<rail+ctx.dp(BeautyPanel.HEIGHT+72)
         if(pausedForPanel){
-            // The remaining strip cannot fit both the panel and a video.
-            // Suspend sampling before moving the controls over the source.
-            room=available()
+            room=safeArea
             toast("空间不足，暂用当前画面调妆，点完成恢复实时预览")
         }else if(!open && !single){
-            val safe=dock()
-            if(safe==null){canResume=false;compact();return}
-            room=safe
+            room=dock()?:run{closePreview();return}
         }
-        panel?.visibility=if(open)View.VISIBLE else View.GONE
         layoutPreview(resume)
     }
     fun refresh(){
@@ -295,7 +412,17 @@ internal class OverlayWindow(
     }
     fun resizeApp(w:Int,h:Int){
         if(!single || (input.width==w && input.height==h))return
+        val hadCrop=sharing.framed && canResume
         input=CaptureInput(w,h)
+        if(hadCrop){
+            canResume=false;lastPreview=null
+            if(picker==null){
+                compact()
+                toast("共享应用尺寸已变化，请重新框选")
+                return
+            }
+        }
+        picker?.resize(input)
         sink?.let{attach(it)}
         if(film!=null)layoutPreview()
     }
@@ -310,11 +437,17 @@ internal class OverlayWindow(
         full=next
         safeArea=available()
         lastPreview=null
-        if(single && film!=null){
+        if(single && !sharing.framed && film!=null){
             room=safeArea
             layoutPreview()
+            presentation()
+            if(editing)editor(true)
         }else{
-            if(!single){canResume=false;toast("屏幕布局已变化，请重新框选视频")}
+            if(sharing.framed){
+                if(canResume || picker!=null)toast("屏幕布局已变化，请重新框选视频")
+                canResume=false
+                input=if(single)CaptureInput(input.width,input.height) else CaptureInput(full.w,full.h)
+            }
             compact()
         }
     }
@@ -331,7 +464,7 @@ internal class OverlayWindow(
                 MotionEvent.ACTION_MOVE->{
                     val dx=e.rawX-downX;val dy=e.rawY-downY
                     if(abs(dx)>slop || abs(dy)>slop)moved=true
-                    if(moved)original?.let{b->guard{
+                    if(moved && !large)original?.let{b->guard{
                         move(bounds().place(b.w,b.h,b.x+dx.roundToInt(),b.y+dy.roundToInt()))
                     }}
                 }

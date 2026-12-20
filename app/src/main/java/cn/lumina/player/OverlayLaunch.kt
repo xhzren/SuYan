@@ -19,7 +19,8 @@ internal class OverlayLaunch(private val host:Activity) {
     private val notifications=411
     private val captureApp=412
     private val captureArea=413
-    var single=false
+    private val captureCrop=414
+    var mode=Sharing.SCREEN_REGION
     fun open(){
         if(OverlayService.active){
             AlertDialog.Builder(host).setTitle("悬浮美颜正在运行")
@@ -28,22 +29,36 @@ internal class OverlayLaunch(private val host:Activity) {
                 .setNegativeButton("继续使用",null).show()
             return
         }
-        val supportsApp=Build.VERSION.SDK_INT>=34
-        val text=if(supportsApp)
-            "推荐选「单个应用」，在系统弹窗中只共享播放视频的 App。若系统只能共享整个屏幕，请改用「框选区域」。\n\n"
-            else ""
         val dialog=AlertDialog.Builder(host).setTitle("悬浮美颜")
-            .setMessage(text+"框选区域会共享整个屏幕。先切到视频 App，再点悬浮条的「框选」，拖出视频范围，给预览留出一侧空位。\n\n画面只在本机实时处理，不保存、不上传。受保护的视频可能黑屏。点 × 或通知中的停止即可结束。")
             .setNegativeButton("取消",null)
-        if(supportsApp){
-            dialog.setPositiveButton("单个应用"){_,_->begin(true)}
-            dialog.setNeutralButton("框选区域"){_,_->begin(false)}
-        }else dialog.setPositiveButton("框选区域"){_,_->begin(false)}
-        dialog.show()
+        if(Build.VERSION.SDK_INT>=34){
+            dialog.setItems(arrayOf("框选区域  ·  单个应用，可全屏","单个应用  ·  直接预览","兼容框选  ·  共享整个屏幕")){_,index->
+                val choice=listOf(Sharing.APP_REGION,Sharing.APP,Sharing.SCREEN_REGION)[index]
+                if(choice.appOnly)explainApp(choice) else explainDisplay()
+            }.show()
+        }else explainDisplay()
     }
 
-    private fun begin(app:Boolean){
-        single=app
+    private fun explainApp(choice:Sharing){
+        val instructions=if(choice.framed)
+            "播放后点悬浮条的「框选」，在共享画面中拖选视频。预览的 × 返回框选条，悬浮条的 × 结束共享。"
+            else "点画面进入全屏，轻点唤出控制栏。点 × 结束共享。"
+        AlertDialog.Builder(host).setTitle(if(choice.framed)"应用内框选" else "单个应用")
+            .setMessage("下一步请只共享播放视频的应用，才能全屏美颜。如果系统只支持整个屏幕，请取消并选「兼容框选」。\n\n"+
+                instructions+"画面仅在本机处理，不保存、不上传。受保护的内容可能黑屏。")
+            .setPositiveButton("选择应用"){_,_->begin(choice)}
+            .setNegativeButton("取消",null).show()
+    }
+
+    private fun explainDisplay(){
+        AlertDialog.Builder(host).setTitle("框选区域")
+            .setMessage("此模式会共享整个屏幕。切到视频 App，点悬浮条「框选」，拖出视频范围。为避免重复录入预览，净屏时只在选区外放大。\n\n预览的 × 返回框选条。点悬浮条的 × 或通知中的停止才会结束共享。画面不保存、不上传。受保护的视频可能黑屏。")
+            .setPositiveButton("框选区域"){_,_->begin(Sharing.SCREEN_REGION)}
+            .setNegativeButton("取消",null).show()
+    }
+
+    private fun begin(choice:Sharing){
+        mode=choice
         if(Settings.canDrawOverlays(host)){afterOverlay();return}
         toast("请允许映柔显示在其他应用上层，完成后返回")
         runCatching{
@@ -65,22 +80,27 @@ internal class OverlayLaunch(private val host:Activity) {
     private fun askCapture(){
         runCatching{
             val manager=host.getSystemService(MediaProjectionManager::class.java)
-            val prompt=if(!single && Build.VERSION.SDK_INT>=34)
+            val prompt=if(!mode.appOnly && Build.VERSION.SDK_INT>=34)
                 manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
             else manager.createScreenCaptureIntent()
-            host.startActivityForResult(prompt,if(single)captureApp else captureArea)
+            host.startActivityForResult(prompt,when(mode){
+                Sharing.APP->captureApp
+                Sharing.APP_REGION->captureCrop
+                Sharing.SCREEN_REGION->captureArea
+            })
         }.onFailure{toast("当前系统不支持屏幕共享")}
     }
 
     fun result(code:Int,result:Int,data:Intent?){
         when(code){
             overlay-> if(Settings.canDrawOverlays(host))afterOverlay() else toast("未开启悬浮窗权限")
-            captureApp,captureArea->{
+            captureApp,captureArea,captureCrop->{
                 if(result!=Activity.RESULT_OK || data==null){toast("已取消屏幕共享");return}
                 if(!Settings.canDrawOverlays(host)){toast("悬浮窗权限已关闭");return}
                 runCatching{
                     host.startForegroundService(Intent(host,OverlayService::class.java)
-                        .putExtra("grant",data).putExtra("single",code==captureApp))
+                        .putExtra("grant",data).putExtra("single",code!=captureArea)
+                        .putExtra("framed",code!=captureApp))
                 }.onFailure{toast("无法启动悬浮美颜，请从映柔首页重试")}
             }
         }

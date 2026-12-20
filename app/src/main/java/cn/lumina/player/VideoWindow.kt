@@ -7,8 +7,10 @@ import kotlin.math.*
 internal data class VideoWindow(val zoom:Float=1f,val cx:Float=.5f,val cy:Float=.5f,val split:Float=.5f) {
     val enlarged get()=zoom>1f
     fun reset()=VideoWindow(split=split)
-    fun fit(w:Int,h:Int,videoW:Int,videoH:Int):Crop {
-        val fit=min(w.toFloat()/videoW,h.toFloat()/videoH)
+    fun fit(w:Int,h:Int,videoW:Int,videoH:Int,fill:Boolean=false):Crop {
+        val sx=w.toFloat()/videoW
+        val sy=h.toFloat()/videoH
+        val fit=if(fill)max(sx,sy) else min(sx,sy)
         val fullW=max(1f,videoW*fit*zoom)
         val fullH=max(1f,videoH*fit*zoom)
         val width=min(w,fullW.roundToInt())

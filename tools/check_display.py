@@ -34,3 +34,20 @@ for u, v, du, dv in [(0, 0, 1, 1), (.125, .375, .5, .5), (.75, 0, .25, .25)]:
                 assert abs(float(px[1]) - (v*h + (y+.5)*dv - .5)) <= 1
                 assert px[2] == (0 if x < split*w else 255)
 print("18 viewport and split combinations passed")
+
+# Cover the entire destination with a centred, aspect-preserving crop.
+# Check all pixels including the very first and last rows and columns.
+for tw, th in [(256, 160), (160, 256), (180, 180), (333, 105), (123, 267)]:
+    target = Frame(tw, th)
+    scale = max(tw / w, th / h)
+    du, dv = tw / (scale * w), th / (scale * h)
+    draw(target, "PRESENT", Frame=b, Original=a,
+         Window=((1 - du) / 2, (1 - dv) / 2, du, dv),
+         Divider=(-1, tw, th, 1.0))
+    rgb = target.read()[::-1].astype(float)
+    xs = (np.arange(tw) - (tw - 1) / 2) / scale + (w - 1) / 2
+    ys = (np.arange(th) - (th - 1) / 2) / scale + (h - 1) / 2
+    assert np.max(np.abs(rgb[:, :, 0] - xs)) <= 1
+    assert np.max(np.abs(rgb[:, :, 1] - ys[:, None])) <= 1
+    assert np.all(rgb[:, :, 2] == 255)
+print("5 edge-to-edge centre crop checks passed")

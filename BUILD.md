@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.7.0
+# 构建和安装映柔 0.7.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.7.0`，版本号为 `11`。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.7.1`，版本号为 `12`。
 
 ## 1. 准备环境
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.7.0 的版本号是 11，后续发布使用更高的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.7.1 的版本号是 12，后续发布使用更高的版本号。
 
-| 配置项 | 0.4.0 至 0.7.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.7.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -160,6 +160,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.7.1 构建核对
+
+沿用下节的依赖、校验和构建命令，无新增权限或 SDK。按第 4 节签名后用 `aapt dump badging` 检查包名 `cn.lumina.player`、版本号 12 和版本名 0.7.1。覆盖安装前核对签名证书。验收时分别测试[应用内框选与兼容框选](README.md#看其他应用的视频)。应用内框选需要系统提供单应用共享，通常为 Android 14 QPR2 或更新版本。测试记录见[开发指南](DEVELOPMENT.md#071-框选和全屏)。
+
+本次 66 项单元测试通过。已核对 0.7.1 的版本信息，证书指纹与 0.7.0 一致，v2、v3 签名验证、16 KB ZIP 对齐与 APK 完整性检查通过。
 
 ## 0.7.0 构建核对
 

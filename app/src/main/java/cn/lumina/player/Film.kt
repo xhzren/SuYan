@@ -69,6 +69,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private lateinit var scratch:java.nio.ByteBuffer
     @Volatile internal var window=VideoWindow()
         set(value){field=value;requestRender()}
+    @Volatile internal var fillScreen=false
+        set(value){field=value;requestRender()}
     @Volatile internal var panelInset=0
         set(value){field=value;requestRender()}
     private val density=resources.displayMetrics.density
@@ -285,7 +287,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         glBindFramebuffer(GL_FRAMEBUFFER,0)
         glClear(GL_COLOR_BUFFER_BIT)
         if(screenW<=0 || screenH<=0)return
-        val area=window.fit(screenW,max(1,screenH-panelInset),w,h)
+        val area=window.fit(screenW,max(1,screenH-panelInset),w,h,fillScreen)
         glViewport(area.left,screenH-area.top-area.height,area.width,area.height)
         val c=strength
         // After a seek the cached beauty buffer may outlive its source texture.
