@@ -62,6 +62,8 @@ public class MeshStream {
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
     Sample s=null;
+    int lag=Integer.getInteger("lumina.lagMs",0);
+    var pending=new ArrayDeque<Sample>();
     boolean captions=live && Boolean.getBoolean("lumina.captions");
     ScreenGuard guard=null;
     while (true) {
@@ -75,7 +77,8 @@ public class MeshStream {
       }
       ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
       Guide guide=Guide.Companion.from(image,sw,sh);
-      if(n>=0)s=new Sample(1,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
+      if(n>=0)pending.addLast(new Sample(1,pts,faces,PortraitKt.contentRect(image,sw,sh),guide));
+      while(!pending.isEmpty() && pending.peekFirst().getTime()<=pts-lag)s=pending.removeFirst();
       boolean valid=s!=null && mesh.update(s,pts,w,h,look,guide);
       if(live){
         if(valid)treated++;else original++;

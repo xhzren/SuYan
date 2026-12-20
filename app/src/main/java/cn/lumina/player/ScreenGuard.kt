@@ -17,6 +17,7 @@ class ScreenGuard(private val width:Int,private val height:Int) {
     private val bytes=ByteArray(width*height*4)
     private val marks=IntArray(w*h)
     private val bars=IntArray(w*h)
+    private val rowCounts=IntArray(h)
     private val queue=IntArray(w*h)
     private val distance=IntArray(w*h)
     private var last:Guide?=null
@@ -109,23 +110,38 @@ class ScreenGuard(private val width:Int,private val height:Int) {
             }
             val dx=right-left+1;val dy=bottom-top+1
             val longest=max(dx,dy)
-            // Repeated thin strokes (including dark text), or a bounded
-            // high-contrast contour such as a button, heart or avatar rim.
-            // Sparse dark contours and tiny highlights often follow an eye
-            // or the hairline. Require a group of densely marked cells.
-            val text=tail>=8 && min(dx,dy)>=2 && tail*2>=dx*dy && strokes>=tail
-            // Large letters may have widely separated sides without a border.
-            val lettering=tail>=12 && min(dx,dy)>=3 && tail*4>=dx*dy && edges>=tail*2
-            val symbol=tail>=10 && edges>=tail*2 && outlines>=tail
+            // A cheek or a strand of hair against a window can contain
+            // many high-contrast edges. Require repeated strokes or a dense
+            // glyph, and reject tall single edges even with a bright rim.
+            val horizontal=dx>=3 && dy>=2 && dx*3>=dy*2
+            val text=horizontal && tail>=8 && tail*3>=dx*dy && strokes>=tail
+            val glyph=horizontal && tail>=12 && edges>=tail*2 &&
+                (tail*3>=dx*dy*2 || (dx>=dy*2 && tail*4>=dx*dy && strokes*4>=tail))
+            val symbol=dx>=5 && dy>=5 && tail>=10 && outlines>=tail &&
+                ((longest*4<=min(dx,dy)*5 && edges>=tail*2 && tail*2>=dx*dy) ||
+                 (longest<=min(dx,dy)*3 && tail*4>=dx*dy && edges>=tail*3 && strokes*2>=tail))
             val icon=solid>=max(10,tail*2) && outlines>=5
-            if(!text && !lettering && !symbol && !icon)continue
+            if(!text && !glyph && !symbol && !icon)continue
             if(longest<=11 && min(dx,dy)>=2 && tail>=longest*3/2){
                 // Fill small enclosed symbols, including the hole in a glyph.
                 for(y in top..bottom)distance.fill(0,y*w+left,y*w+right+1)
             }else{
                 // Never turn the bounding box of a long caption, scrolling
                 // text or connected scenery into a rectangular face cutout.
-                for(n in 0 until tail)distance[queue[n]]=0
+                // A loose strand or a shoulder can touch a line of type.
+                // Clip sparse extensions above and below its occupied rows.
+                if(dx>=12 && dx>=2*dy){
+                    rowCounts.fill(0,top,bottom+1)
+                    var peak=0
+                    for(n in 0 until tail)peak=max(peak,++rowCounts[queue[n]/w])
+                    val minimum=max(2,peak/5)
+                    while(top<bottom && rowCounts[top]<minimum)top++
+                    while(bottom>top && rowCounts[bottom]<minimum)bottom--
+                }
+                for(n in 0 until tail){
+                    val k=queue[n]
+                    if(k/w in top..bottom)distance[k]=0
+                }
                 // Close small holes inside a line of text. Leave gaps between
                 // words, and do not span unrelated parts of a large image.
                 if(dx>=8 && dy<=10){
@@ -144,7 +160,7 @@ class ScreenGuard(private val width:Int,private val height:Int) {
     private fun lines(start:Int,step:Int,length:Int){
         // Short horizontal ridges can be eyelashes. A free-standing bar
         // needs a longer uninterrupted run than a group of text strokes.
-        val minimum=max(12,length/4)
+        val minimum=max(12,length/3)
         var run=0
         for(j in 0 until length){
             val k=start+j*step

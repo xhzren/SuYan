@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.8.3
+# 构建和安装映柔 0.8.4
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.3`，版本号为 `16`。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.4`，版本号为 `17`。
 
 ## 1. 准备环境
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.3 的版本号是 16，后续发布使用更高的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.4 的版本号是 17，后续发布使用更高的版本号。
 
-| 配置项 | 0.4.0 至 0.8.3 的发布配置 |
+| 配置项 | 0.4.0 至 0.8.4 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -160,6 +160,14 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.8.4 构建核对
+
+包名 `cn.lumina.player`，版本名 0.8.4，版本号 17。SDK、模型、ABI 及权限未变。免 Root 与可选 Root 线程调度使用相同的处理逻辑。
+
+1. 执行 `sha256sum -c SHA256SUMS` 和 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleDebug assembleRelease`，95 项测试全部通过。首次下载依赖请省略 `--offline`。
+2. 按[桌面回放测试](README.md#桌面回放测试)检查着色器和画面。可用 `python tools/replay.py sample.mp4 lag --shared --captions --preset 高级 --sample-ms 95 --lag-ms 31 --track-only` 复查稀疏检测和迟到结果。输出目录须为新目录。[回放结果与限制](DEVELOPMENT.md#084-移动与侧脸稳定性)。
+3. 按第 4 节使用原密钥签名。已核实证书与 0.8.3 相同，支持覆盖安装。v2、v3 签名、16 KB ZIP 对齐、压缩包完整性和包内 13 个着色器内容校验通过。本次签名 APK 的 SHA-256 为 `cc4b5da355f32690be19e22aa3e30aa4b5d11af2ab2beb8f89610b989d6d697f`。
 
 ## 0.8.3 构建核对
 

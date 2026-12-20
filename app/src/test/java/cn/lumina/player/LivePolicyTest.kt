@@ -125,4 +125,18 @@ class LivePolicyTest {
         assertSame(empty,Results(seen.copy(time=66),empty).forFrame(5,q.target))
         assertNull(Results(empty,seen).forFrame(6,q.target))
     }
+
+    @Test fun sharedAnalysisDeadlineNeverMovesOnARepaint(){
+        val q=FrameTimeline()
+        assertEquals(0L,q.remainingAnalysisMs(1000))
+        q.append(1_000_000L,1000,true)
+        assertEquals(52L,q.remainingAnalysisMs(1033))
+        assertFalse(q.append(1_000_000L,1066,true))
+        assertEquals(19L,q.remainingAnalysisMs(1066))
+        assertEquals(0L,q.remainingAnalysisMs(1085))
+        assertFalse(q.captureIdle(1085))
+        assertEquals(0L,q.remainingAnalysisMs(1100))
+        q.reset()
+        assertEquals(0L,q.remainingAnalysisMs(1101))
+    }
 }

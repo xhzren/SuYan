@@ -109,4 +109,28 @@ class ScreenGuardTest {
         assertArrayEquals(before.pixels,after.pixels)
         assertTrue(before.sameStill(after))
     }
+
+    @Test fun hairAgainstABrightWindowIsNotType(){
+        val guard=ScreenGuard(w,h)
+        for(shift in 0..9){
+            val p=image{x,y->
+                val edge=30+shift+(y-21)/5
+                if(y in 21..79 && x in edge..edge+2)5 else 0
+            }
+            assertTrue(guard.analyze(p,shift*33L).all{it.toInt()==-1})
+        }
+    }
+
+    @Test fun aStrandTouchingTypeDoesNotBecomePartOfTheLabel(){
+        val p=image{x,y->
+            when{
+                x in 12..83 && y in 66..77->7
+                x in 49..50 && y in 51..65->1
+                else->0
+            }
+        }
+        val g=ScreenGuard(w,h).analyze(p,0)
+        assertEquals(0,g.room(16,23))
+        assertTrue(g.room(16,17)>=24)
+    }
 }

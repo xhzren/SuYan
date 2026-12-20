@@ -39,6 +39,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     internal val sampleRate=SampleRate()
     private var notifiedEpoch=-1
     private var askedPriority=false
+    @Volatile private var awaitingAnalysis=false
+    private val analysisTimeout=Runnable{if(!closed && awaitingAnalysis)requestRender()}
     private val drainCapture=Runnable{if(!closed && !layerSuspended)requestRender()}
     private var nextCaptureFrame=0L
     private var scheduled=false
@@ -65,6 +67,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         return legacy?.surface ?: surface
     }
     private fun cancelCaptureCallbacks(){
+        awaitingAnalysis=false
+        removeCallbacks(analysisTimeout)
         removeCallbacks(drawCapture)
         removeCallbacks(drainCapture)
         scheduled=false;pending.set(false);nextCaptureFrame=0
@@ -216,7 +220,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         preserveEGLContextOnPause=true
         setRenderer(this)
         renderMode=RENDERMODE_WHEN_DIRTY
-        finder=Portrait(context,::info){if(!closed && (!running || waiting || lastAnalyze<0))requestRender()}
+        finder=Portrait(context,::info){if(!closed && (!running || waiting || awaitingAnalysis || lastAnalyze<0))requestRender()}
     }
     fun configure(c:Controls){
         if(c.motion && !strength.motion && !preparingMotion && model==null){
@@ -458,6 +462,24 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             lastEpoch=id;hasImage=false;resetTracking()
             if(live!=null)outputValid=false
         }
+        // A busy detector used to alternate fresh meshes with increasingly
+        // stale estimates. Keep the complete output and leave pending set.
+        // SurfaceTexture coalesces arrivals while the GL thread is free.
+        if(inPlace && !layerSuspended && pending.get() && c.on && lastAnalyze==serial){
+            val left=frames.remainingAnalysisMs(clock)
+            if(left>0 && finder.analyzing){
+                if(!awaitingAnalysis){
+                    awaitingAnalysis=true
+                    postDelayed(analysisTimeout,left)
+                }
+                // A completion before arming the callback must not be lost.
+                if(finder.analyzing){keepDisplayed();return}
+            }
+        }
+        if(awaitingAnalysis){
+            awaitingAnalysis=false
+            removeCallbacks(analysisTimeout)
+        }
         val reader=legacy
         val incoming=pending.getAndSet(false)
         val pixelsIn=if(incoming)reader?.take() else null
@@ -556,8 +578,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         // reuse detection time for a still image, allowing minor codec noise.
         val unchanged=live!=null && data?.guide!=null && targetGuide!=null &&
             data.guide.sameStill(targetGuide)
+        // Reusing the detector time on a still image must not rewind the
+        // display filter when a shared producer repeats the same pixels.
         val valid=c.on && data!=null && face.update(data,if(unchanged)data.time else target,
-            w,h,c.effective,if(unchanged)data.guide else targetGuide)
+            w,h,c.effective,if(unchanged)data.guide else targetGuide,displayTime=target)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx

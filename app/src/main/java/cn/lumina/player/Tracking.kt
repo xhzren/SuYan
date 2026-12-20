@@ -6,7 +6,8 @@ private fun span(p:FloatArray,w:Int,h:Int)=hypot((p[20]-p[304])*w,(p[21]-p[305])
 private fun dist(a:FloatArray,b:FloatArray,w:Int,h:Int)=hypot((a[8]-b[8])*w,(a[9]-b[9])*h)
 
 internal data class Track(
-    val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float
+    val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float,
+    val identity:Any=Any()
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -14,6 +15,7 @@ internal data class Track(
 internal val contour=intArrayOf(10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109)
 
 internal class Tracking(private val requireFace:Boolean=false) {
+    private val display=if(requireFace)SharedMotion() else null
     private val lifetime=285
     private var tracks=emptyList<Track>()
     private var current:Sample?=null
@@ -35,7 +37,13 @@ internal class Tracking(private val requireFace:Boolean=false) {
     private fun gain(a:FloatArray,w:Int,h:Int):Float {
         fun d(i:Int,j:Int)=hypot((a[2*i]-a[2*j])*w,(a[2*i+1]-a[2*j+1])*h)
         fun symmetry(i:Int,j:Int)=abs(d(i,4)-d(j,4))/max(1f,d(i,j))
-        val weight=if(cropped(a)).68f else 0f
+        // The forehead or chin can cross a crop edge repeatedly on a
+        // close-up. Blend the two yaw measurements through that boundary.
+        val weight=if(requireFace){
+            val edge=min(min(a[468]-rect[0],rect[2]-a[908])*w,
+                min(a[21]-rect[1],rect[3]-a[305])*h)
+            .68f*(.5f-edge/max(1f,d(234,454)*.14f)).coerceIn(0f,1f)
+        }else if(cropped(a)).68f else 0f
         return (1f-(symmetry(234,454)*(1-weight)+symmetry(33,263)*weight)*1.8f).coerceIn(0f,1f)
     }
 
@@ -99,7 +107,12 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val t=previous.minByOrNull{dist(it.p,a,w,h)}
             val front=gain(a,w,h)
             if(t==null || t.p.size!=a.size || dist(a,t.p,w,h)>.32f*size){
-                next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f))
+                val strength=when{
+                    !returning -> 1f
+                    requireFace -> .10f
+                    else -> .30f
+                }
+                next.add(Track(a,s.time,s.guide,front,strength))
                 continue
             }
             previous.remove(t)
@@ -128,7 +141,8 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val previousTime=old?.time?:s.time
             val confidence=if(t.seen==previousTime && t.strength==1f)1f
                 else min(1f,envelope(t,previousTime)+((s.time-previousTime)/130f).coerceIn(.12f,.5f))
-            next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence))
+            next.add(t.copy(p=points,seen=s.time,guide=s.guide,
+                angleGain=t.angleGain+angleK*(front-t.angleGain),strength=confidence))
         }
         for(t in previous){
             if(next.size==2)break
@@ -138,7 +152,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
         current=s
     }
 
-    fun resolve(s:Sample,pts:Long,w:Int,h:Int,target:Guide?):List<Track>{
+    fun resolve(s:Sample,pts:Long,w:Int,h:Int,target:Guide?,displayTime:Long=pts):List<Track>{
         if(s.time>pts)return emptyList()
         if(s!==current)advance(s,w,h)
         val visible=ArrayList<Track>(2)
@@ -152,6 +166,6 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val confidence=if(motion==null)1f else ((25f-motion.error)/10f).coerceIn(0f,1f)
             visible.add(t.copy(p=motion?.points?:t.p,strength=f*confidence))
         }
-        return visible
+        return display?.frame(s.epoch,displayTime,visible,w,h)?:visible
     }
 }
