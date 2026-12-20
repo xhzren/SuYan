@@ -15,12 +15,19 @@ class BeautyPage {
 }
 
 class BeautyPanel(
-    ctx:Context, private val page:BeautyPage, private val levels:EyeLevels,
+    ctx:Context, private val page:BeautyPage, private val levels:MakeupLevels,
     private val current:()->Controls, private val preset:()->String,
     private val change:(String,Controls)->Unit, private val save:()->Unit, done:()->Unit
 ):LinearLayout(ctx) {
     companion object { const val HEIGHT=192 }
     private val options=FrameLayout(ctx)
+    private val tabStrip=HorizontalScrollView(ctx).apply {
+        isFillViewport=true
+        isHorizontalScrollBarEnabled=false
+        isHorizontalFadingEdgeEnabled=true
+        setFadingEdgeLength(ctx.dp(10))
+    }
+    private val slot get()=MakeupSlot.entries.find{it.title==page.tab}
     private val tabs=mutableMapOf<String,TextView>()
     private val choices=mutableMapOf<String,View>()
     private val title=ctx.label("",13,paper,true).fit()
@@ -42,12 +49,15 @@ class BeautyPanel(
         put(rail,F,48)
         put(options,F,94)
         val nav=ctx.row()
-        for(name in listOf("风格","眼妆")+Knob.sections.keys){
+        val tabLine=ctx.row()
+        for(name in listOf("风格")+MakeupSlot.entries.map{it.title}+Knob.sections.keys){
             val text=ctx.label(name,14,paper,true).fit()
             tabs[name]=text
             text.tap{open(name)}
-            nav.put(text,0,46,1f)
+            tabLine.put(text,48,46,1f)
         }
+        tabStrip.addView(tabLine)
+        nav.put(tabStrip,0,46,1f)
         nav.gap(5)
         nav.put(ctx.label("完成",13,ink,true).tap(accent,18){done()},48,36)
         put(nav,F,50)
@@ -59,7 +69,7 @@ class BeautyPanel(
                 if(k==null)change(preset(),current().copy(amount=value,on=true))
                 else {
                     val next=look.edit(k.ordinal,value/100f)
-                    if(k==Knob.SHADOW)levels.record(next)
+                    slot?.let{levels.record(next,it)}
                     change("自定",current().copy(look=next,on=true))
                 }
                 number.text=value.toString()
@@ -83,10 +93,11 @@ class BeautyPanel(
 
     private fun open(tab:String,key:Knob?=null){
         page.tab=tab
-        page.key=when(tab){
-            "风格"->null
-            "眼妆"->Knob.SHADOW
-            else->key ?: Knob.sections.getValue(tab).first()
+        val module=slot
+        page.key=when{
+            tab=="风格" -> null
+            module!=null -> module.knob
+            else -> key ?: Knob.sections.getValue(tab).first()
         }
         tabs.forEach{(name,text)->
             val selected=name==tab
@@ -94,27 +105,31 @@ class BeautyPanel(
             text.setTextColor(if(selected)accent else dim)
             text.background=if(selected)context.shape(plum,18) else null
         }
+        val active=tabs.getValue(tab)
+        tabStrip.post {
+            if(page.tab==tab){
+                val x=tabStrip.scrollX
+                if(active.left<x || active.right>x+tabStrip.width)
+                    tabStrip.scrollTo(active.left-(tabStrip.width-active.width)/2,0)
+            }
+        }
         choices.clear()
         options.removeAllViews()
-        when(tab){
-            "风格"->tiles(false)
-            "眼妆"->tiles(true)
-            else->grid(tab)
-        }
+        if(tab=="风格" || module!=null)tiles(module) else grid(tab)
         refresh()
     }
 
-    private fun tiles(eyes:Boolean){
+    private fun tiles(module:MakeupSlot?){
         val line=context.row()
-        fun tile(name:String,style:EyeStyle?,action:()->Unit){
+        fun tile(name:String,style:MakeupStyle?,action:()->Unit){
             val item=PreviewTile(context,name,style)
             item.setOnClickListener{action();refresh()}
-            line.put(item,if(eyes)54 else 60,90,1f)
+            line.put(item,if(module!=null)50 else 60,90,1f)
             choices[name]=item
         }
-        if(eyes){
-            for(style in EyeStyle.entries)tile(style.title,style){
-                if(look.eye!=style){
+        if(module!=null){
+            for(style in module.options)tile(style.title,style){
+                if(look.makeup[module]!=style){
                     val next=levels.select(look,style)
                     change("自定",current().copy(look=next,on=true))
                     save()
@@ -129,7 +144,7 @@ class BeautyPanel(
             addView(line)
         }
         options.addView(strip,F,F)
-        choices[if(eyes)look.eye.title else preset()]?.let{item->
+        choices[if(module!=null)look.makeup[module].title else preset()]?.let{item->
             strip.post{strip.scrollTo(item.left-(strip.width-item.width)/2,0)}
         }
     }
@@ -143,9 +158,10 @@ class BeautyPanel(
                 val key=keys.getOrNull(4*y+x)
                 if(x!=0)line.gap(4)
                 if(key==null)line.gap() else{
-                    val button=context.label(if(key==Knob.SHADOW)"眼妆  ›" else look.label(key),13).fit()
+                    val link=MakeupSlot.forKnob(key)
+                    val button=context.label(if(link!=null)link.title+"  ›" else look.label(key),13).fit()
                     button.setOnClickListener{
-                        if(key==Knob.SHADOW)open("眼妆")
+                        if(link!=null)open(link.title)
                         else {page.key=key;refresh()}
                     }
                     choices[key.name]=button
@@ -159,11 +175,8 @@ class BeautyPanel(
 
     private fun refresh(){
         val k=page.key
-        val selected=when(page.tab){
-            "风格"->preset()
-            "眼妆"->look.eye.title
-            else->k?.name
-        }
+        val style=slot?.let{look.makeup[it]}
+        val selected=style?.title ?: k?.name ?: preset()
         for((name,item) in choices){
             item.isSelected=name==selected
             if(item is TextView){
@@ -171,9 +184,9 @@ class BeautyPanel(
                 item.background=context.shape(if(item.isSelected)plum else tile,12,if(item.isSelected)accent else 0)
             }
         }
-        val off=k==Knob.SHADOW && look.eye==EyeStyle.NONE
-        title.text=if(off)"无眼妆" else look.label(k)
-        val value=if(k==null)current().amount else (look.values()[k.ordinal]*100).roundToInt()
+        val off=style?.code==0
+        title.text=if(off)"无"+page.tab else look.label(k)
+        val value=if(k==null)current().amount else (look.strength(k)*100).roundToInt()
         number.text=value.toString()
         slider.contentDescription=title.text
         slider.isEnabled=!off

@@ -16,7 +16,7 @@ class EyeStyleTest {
 
     @Test fun everyPresetCanWearEveryEyeWithoutAffectingTheRest(){
         for(base in Look.looks.values)for(style in EyeStyle.entries){
-            val look=base.withEye(style,82)
+            val look=base.withStyle(style,82)
             val expected=base.values().apply{this[Knob.SHADOW.ordinal]=if(style==EyeStyle.NONE)0f else .82f}
             assertArrayEquals(expected,look.values(),0f)
             assertEquals(base.finish,look.finish)
@@ -28,7 +28,7 @@ class EyeStyleTest {
     }
 
     @Test fun zeroIsNotNoneAndHasItsOwnMemory(){
-        val levels=EyeLevels(empty)
+        val levels=MakeupLevels(empty)
         val start=Look.looks.getValue("童真")
         val ice=levels.select(start,EyeStyle.ICE)
         assertEquals(.30f,ice.shadow,0f)
@@ -38,7 +38,7 @@ class EyeStyleTest {
         assertEquals(start,off)
         val saved=mutableMapOf<String,Int>()
         levels.save{key,value->saved[key]=value}
-        val restored=EyeLevels(saved)
+        val restored=MakeupLevels(saved)
         assertEquals(zero,restored.select(off,EyeStyle.ICE))
         assertEquals(other,restored.select(zero,EyeStyle.MANHWA))
         assertEquals(0f,zero.shadow,0f)
@@ -46,7 +46,7 @@ class EyeStyleTest {
     }
 
     @Test fun customEyeRestoresAndOldSnapshotsUseTheirOwnRecipe(){
-        val custom=Look().withEye(EyeStyle.ICE,67)
+        val custom=Look().withStyle(EyeStyle.ICE,67)
         val saved=mutableMapOf<String,Any>("preset" to "自定","finish" to "ADVANCED","eyeStyle" to "ICE")
         custom.values().forEachIndexed{i,v->saved["v"+i]=v}
         assertEquals(custom,Look.restore(saved).second)
@@ -68,7 +68,7 @@ class EyeStyleTest {
     }
 
     @Test fun pausedChangeAtEqualStrengthInvalidatesTheLook(){
-        val ice=Look().withEye(EyeStyle.ICE,45)
+        val ice=Look().withStyle(EyeStyle.ICE,45)
         assertArrayEquals(Look().values(),ice.values(),0f)
         assertNotEquals(Look(),ice)
         assertNotEquals(Controls(Look()).effective,Controls(ice).effective)

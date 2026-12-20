@@ -34,7 +34,7 @@ class MainActivity: Activity() {
     private var settings=Controls(Look())
     private var preset=Look.defaultName
     private val page=BeautyPage()
-    private val eyeLevels by lazy { EyeLevels(prefs.all) }
+    private val makeupLevels by lazy { MakeupLevels(prefs.all) }
     private var framing=VideoWindow()
     private lateinit var touch:FrameLayout
     private lateinit var restore:View
@@ -72,7 +72,7 @@ class MainActivity: Activity() {
         preset=name
         settings=Controls(look,prefs.getBoolean("on",true),
             amount=prefs.getInt("amount",100).coerceIn(0,100))
-        if(prefs.contains("preset") && prefs.getInt("lookVersion",0)<5)remember()
+        if(prefs.contains("preset") && prefs.getInt("lookVersion",0)<6)remember()
         val requested=state?.getString("current")?.let(Uri::parse)?:external(intent)
         if(requested!=null && valid(requested))open(requested,state?.getLong("time")?:0,state?.getBoolean("play")?:true)
         else home()
@@ -103,9 +103,9 @@ class MainActivity: Activity() {
         prefs.edit().apply {
             settings.look.values().forEachIndexed{i,v->putFloat("v"+i,v)}
             putString("finish",settings.look.finish.name);remove("nativeCurve")
-            putString("eyeStyle",settings.look.eye.name)
-            eyeLevels.save{key,value->putInt(key,value)}
-            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",5);putInt("amount",settings.amount)
+            for(slot in MakeupSlot.entries)putString(slot.preference,settings.look.makeup[slot].name)
+            makeupLevels.save{key,value->putInt(key,value)}
+            putBoolean("on",settings.on);putString("preset",preset);putInt("lookVersion",6);putInt("amount",settings.amount)
         }.apply()
     }
     private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
@@ -183,7 +183,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.5.0  ·  个人自用版
+        val note="""映柔  0.6.0  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -541,7 +541,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     }
     private fun rightToDp(n:Int)=(n/resources.displayMetrics.density).roundToInt()
     private fun decimal(f:Float)=f.toString().removeSuffix(".0")
-    private fun makePanel()=BeautyPanel(this,page,eyeLevels,
+    private fun makePanel()=BeautyPanel(this,page,makeupLevels,
         current={settings},preset={preset},
         change={name,next->preset=name;adjust(next)},
         save=::remember,done={editor=false;controls()})

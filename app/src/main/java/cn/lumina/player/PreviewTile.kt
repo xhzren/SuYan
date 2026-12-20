@@ -7,7 +7,7 @@ import android.widget.Button
 import kotlin.math.min
 
 // Scalable local illustrations. No frame capture or network artwork.
-class PreviewTile(ctx:Context,private val title:String,private val eye:EyeStyle?):View(ctx) {
+class PreviewTile(ctx:Context,private val title:String,private val style:MakeupStyle?):View(ctx) {
     private val p=Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap=Paint.Cap.ROUND
         strokeJoin=Paint.Join.ROUND
@@ -17,7 +17,7 @@ class PreviewTile(ctx:Context,private val title:String,private val eye:EyeStyle?
     private val clip=Path().apply{addRoundRect(box,23f,23f,Path.Direction.CW)}
     private val frame=RectF(-7f,-7f,107f,107f)
     init {
-        contentDescription=if(eye==null)"$title 风格" else if(eye==EyeStyle.NONE)"无眼妆" else title+"眼妆"
+        contentDescription=if(style==null)"$title 风格" else title+style.slot.title
         isFocusable=true
     }
     override fun getAccessibilityClassName():CharSequence=Button::class.java.name
@@ -45,7 +45,13 @@ class PreviewTile(ctx:Context,private val title:String,private val eye:EyeStyle?
             c.drawRoundRect(frame,29f,29f,p)
         }
         c.clipPath(clip)
-        if(eye==null)emblem(c) else drawEye(c,eye)
+        when {
+            style==null -> emblem(c)
+            style.code==0 -> drawNone(c)
+            style is EyeStyle -> drawEye(c,style)
+            style is LipStyle -> drawLip(c,style)
+            else -> drawFace(c,style)
+        }
         c.restore()
         fill(if(isSelected)accent else paper)
         p.textSize=context.dp(12).toFloat()
@@ -53,14 +59,127 @@ class PreviewTile(ctx:Context,private val title:String,private val eye:EyeStyle?
         c.drawText(title,x,context.dp(81).toFloat(),p)
     }
 
-    private fun drawEye(c:Canvas,style:EyeStyle){
-        if(style==EyeStyle.NONE){
-            c.drawColor(tile)
-            line(dim,4f)
-            c.drawCircle(50f,50f,25f,p)
-            c.drawLine(33f,33f,67f,67f,p)
-            return
+    private fun drawNone(c:Canvas){
+        c.drawColor(tile)
+        line(dim,4f)
+        c.drawCircle(50f,50f,25f,p)
+        c.drawLine(33f,33f,67f,67f,p)
+    }
+
+    // Paint a soft elliptical patch in the tile's local coordinates.
+    private fun wash(c:Canvas,x:Float,y:Float,w:Float,h:Float,color:Int,angle:Float=0f){
+        c.save()
+        c.translate(x,y)
+        c.rotate(angle)
+        c.scale(w,h)
+        fill(color)
+        p.shader=RadialGradient(0f,0f,1f,color,color and 0xffffff,Shader.TileMode.CLAMP)
+        c.drawCircle(0f,0f,1f,p)
+        c.restore()
+    }
+
+    private fun drawLip(c:Canvas,lip:LipStyle){
+        val pigment=when(lip){
+            LipStyle.CORAL -> 0xffe73446
+            LipStyle.GRAPEFRUIT -> 0xfffa675f
+            LipStyle.ROSE -> 0xffbd667a
+            LipStyle.ORANGE -> 0xfff27635
+            LipStyle.VINTAGE -> 0xffa61130
+            LipStyle.NONE -> return
+        }.toInt()
+        gradient(0xfffff7ef.toInt(),0xffffe8f0.toInt())
+        c.drawRect(box,p)
+        wash(c,50f,57f,47f,27f,0x45a95067)
+        val upper=Path().apply{
+            moveTo(7f,46f)
+            cubicTo(28f,46f,32f,25f,50f,36f)
+            cubicTo(68f,25f,72f,46f,93f,46f)
         }
+        val lips=Path(upper).apply{cubicTo(68f,83f,32f,83f,7f,46f);close()}
+        fill(pigment)
+        c.drawPath(lips,p)
+        c.save()
+        c.clipPath(lips)
+        wash(c,50f,45f,50f,14f,0x963f071b.toInt())
+        wash(c,49f,63f,34f,13f,0x88fff2cd.toInt())
+        c.restore()
+        line(0x80420b20.toInt(),1.6f)
+        c.drawPath(Path().apply{moveTo(10f,46f);quadTo(50f,53f,90f,46f)},p)
+        line(0xc4ffffff.toInt(),2.2f)
+        c.drawLine(54f,63f,62f,61f,p)
+        c.drawPoint(68f,58f,p)
+    }
+
+    private fun drawFace(c:Canvas,style:MakeupStyle){
+        gradient(0xff845358.toInt(),0xff3b273c.toInt())
+        c.drawRect(box,p)
+        val oval=Path().apply{
+            moveTo(10f,15f);cubicTo(10f,-19f,90f,-19f,90f,15f)
+            cubicTo(97f,67f,67f,97f,50f,97f)
+            cubicTo(33f,97f,3f,67f,10f,15f)
+        }
+        gradient(0xffffe9d8.toInt(),0xfff9c7b7.toInt())
+        c.drawPath(oval,p)
+        c.clipPath(oval)
+        val dark=0xc890463b.toInt()
+        val light=0xf5fffafa.toInt()
+        repeat(2){
+            c.save()
+            if(it==1)c.scale(-1f,1f,50f,50f)
+            when(style){
+                BlushStyle.DAILY -> wash(c,26f,58f,21f,15f,0xefef5f84.toInt())
+                BlushStyle.TANGERINE -> wash(c,24f,55f,25f,11f,0xffff8129.toInt(),10f)
+                BlushStyle.ROSE -> wash(c,22f,59f,18f,25f,0xe8cc437e.toInt(),-27f)
+                BlushStyle.CHIC -> wash(c,20f,56f,22f,12f,0xeee36848.toInt(),35f)
+                BlushStyle.FROST -> wash(c,29f,55f,25f,18f,0xffff3c56.toInt())
+                ContourStyle.NATURAL -> {
+                    wash(c,25f,56f,18f,13f,light)
+                    wash(c,15f,64f,11f,31f,dark,-16f)
+                }
+                ContourStyle.SCULPT -> {
+                    wash(c,42f,45f,6f,25f,dark)
+                    wash(c,33f,30f,20f,11f,dark)
+                    wash(c,19f,66f,13f,28f,dark,-24f)
+                }
+                ContourStyle.GLOW -> {
+                    wash(c,27f,53f,25f,22f,light)
+                    wash(c,28f,55f,15f,9f,light)
+                }
+                ContourStyle.VFACE -> {
+                    wash(c,23f,74f,11f,35f,dark,-35f)
+                    wash(c,43f,48f,5f,23f,dark)
+                }
+                ContourStyle.YOUTH -> {
+                    wash(c,28f,60f,16f,24f,light,-12f)
+                    wash(c,14f,60f,12f,28f,dark)
+                }
+                else -> Unit
+            }
+            line(0xff704141.toInt(),2.2f)
+            c.drawPath(Path().apply{moveTo(18f,32f);quadTo(25f,26f,40f,33f)},p)
+            fill(Color.WHITE);c.drawOval(21f,37f,39f,45f,p)
+            fill(0xff402431.toInt());c.drawCircle(31f,41f,4.6f,p)
+            line(0xff402431.toInt(),2.4f)
+            c.drawPath(Path().apply{moveTo(19f,39f);quadTo(30f,34f,39f,41f)},p)
+            fill(Color.WHITE);c.drawCircle(32f,40f,1.4f,p)
+            c.restore()
+        }
+        if(style==BlushStyle.FROST){
+            wash(c,50f,59f,13f,10f,0xf5e72d4b.toInt())
+            wash(c,50f,87f,15f,10f,0xbdef4c60.toInt())
+        }
+        if(style is ContourStyle){
+            wash(c,50f,46f,5f,23f,light)
+            if(style!=ContourStyle.SCULPT)wash(c,50f,17f,26f,17f,light)
+            if(style==ContourStyle.GLOW || style==ContourStyle.VFACE)wash(c,50f,86f,14f,10f,light)
+        }
+        line(0x99915252.toInt(),1.6f)
+        c.drawArc(44f,57f,56f,63f,15f,150f,false,p)
+        fill(0xffc35060.toInt())
+        c.drawPath(Path().apply{moveTo(37f,73f);quadTo(50f,69f,63f,73f);quadTo(50f,84f,37f,73f)},p)
+    }
+
+    private fun drawEye(c:Canvas,style:EyeStyle){
         val ice=style==EyeStyle.ICE
         val mocha=style==EyeStyle.MOCHA
         val pink=style==EyeStyle.MANHWA

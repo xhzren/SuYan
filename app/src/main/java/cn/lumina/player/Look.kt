@@ -22,46 +22,14 @@ enum class Knob(val label:String, val min:Int=0, val max:Int=100) {
     }
 }
 
-// Stable IDs shared with FINAL_FRAG and the desktop replay tool.
-enum class EyeStyle(val code:Int,val title:String,val initial:Int,val followsLids:Boolean=false) {
-    NONE(0,"无",0), CLASSIC(1,"经典",45), ICE(2,"冰透",30,true),
-    MOCHA(3,"美拉德",100,true), MANHWA(4,"韩漫",60,true)
-}
-
-// Store unscaled slider positions, including zero. A preset still supplies its
-// own strength when explicitly selected, even if the user edited that style.
-class EyeLevels(saved:Map<String,*>) {
-    private val levels=EyeStyle.entries.associateWith {
-        (saved[key(it)] as? Int)?.coerceIn(0,100) ?: it.initial
-    }.toMutableMap()
-    private fun key(style:EyeStyle)="eyeLevel_"+style.name
-    fun record(look:Look){
-        if(look.eye!=EyeStyle.NONE)levels[look.eye]=kotlin.math.round(look.shadow*100).toInt()
-    }
-    fun select(look:Look,style:EyeStyle):Look {
-        if(style==look.eye)return look
-        record(look)
-        return look.withEye(style,levels.getValue(style))
-    }
-    fun save(put:(String,Int)->Unit){
-        for((style,value) in levels)if(style!=EyeStyle.NONE)put(key(style),value)
-    }
-}
-
-// Finish keeps tone, lip, blush and contour together. Eye makeup is independent.
-enum class Finish(
-    val palette:Float=0f,
-    private val lipstick:String=Knob.ROSE.label,
-    private val rouge:String=Knob.ROUGE.label,
-    val defaultEye:EyeStyle=EyeStyle.NONE,
-    private val contour:String=Knob.CONTOUR.label
-) {
-    STANDARD, NATIVE,
-    FROZEN(1f,"西柚色","日常腮红",EyeStyle.CLASSIC,"减龄立体"),
-    YOUTH(2f,"西柚色",defaultEye=EyeStyle.MANHWA,contour="减龄立体"),
-    INNOCENT(3f,"珊瑚色",contour="自然立体"),
-    CLASSIC(4f,"珊瑚色","日常腮红",EyeStyle.MANHWA,"自然立体"),
-    ADVANCED(5f,"复古红","知性腮红",EyeStyle.MOCHA,"V脸立体");
+// The base palette controls skin and geometry. A recipe also supplies its starting makeup.
+enum class Finish(val palette:Float=0f,val makeup:Makeup=Makeup()) {
+    STANDARD, NATIVE(makeup=Makeup(lip=LipStyle.ROSE)),
+    FROZEN(1f,Makeup(EyeStyle.CLASSIC,LipStyle.GRAPEFRUIT,BlushStyle.DAILY,ContourStyle.YOUTH)),
+    YOUTH(2f,Makeup(EyeStyle.MANHWA,LipStyle.GRAPEFRUIT,contour=ContourStyle.YOUTH)),
+    INNOCENT(3f,Makeup(lip=LipStyle.CORAL,contour=ContourStyle.NATURAL)),
+    CLASSIC(4f,Makeup(EyeStyle.MANHWA,LipStyle.CORAL,BlushStyle.DAILY,ContourStyle.NATURAL)),
+    ADVANCED(5f,Makeup(EyeStyle.MOCHA,LipStyle.VINTAGE,BlushStyle.CHIC,ContourStyle.VFACE));
 
     fun label(key:Knob?):String = when(key){
         null -> "总强度"
@@ -69,9 +37,6 @@ enum class Finish(
             FROZEN,YOUTH,CLASSIC,ADVANCED -> "自然瘦脸"
             else -> key.label
         }
-        Knob.ROSE -> lipstick
-        Knob.ROUGE -> rouge
-        Knob.CONTOUR -> contour
         else -> key.label
     }
 }
@@ -81,10 +46,10 @@ data class Look(
     val eyes:Float, val nose:Float, val detail:Float, val lips:Float,
     private val extra:List<Float> = List(Knob.entries.size-8){0f},
     val finish:Finish=Finish.STANDARD,
-    val eye:EyeStyle=finish.defaultEye
+    val makeup:Makeup=finish.makeup
 ) {
-    private constructor(a:List<Float>,finish:Finish,eye:EyeStyle=finish.defaultEye):
-        this(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a.drop(8),finish,eye)
+    private constructor(a:List<Float>,finish:Finish,makeup:Makeup=finish.makeup):
+        this(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a.drop(8),finish,makeup)
 
     // Both first launch and the reset button use the recorded 高级 recipe.
     constructor():this(recipe(
@@ -102,16 +67,26 @@ data class Look(
         it[23]=finish.palette
     }
     internal val extended=extra.any{it!=0f}
-    val shadow get()=extra[Knob.SHADOW.ordinal-8]
-    fun label(key:Knob?)=if(key==Knob.SHADOW && eye!=EyeStyle.NONE)eye.title+"眼妆" else finish.label(key)
-    fun withEye(style:EyeStyle,percent:Int)=from(values().apply{
-        this[Knob.SHADOW.ordinal]=percent/100f
-    },finish,style)
-    fun edit(index:Int,v:Float)=from(values().apply{this[index]=v},finish,eye)
+    val eye get()=makeup.eye
+    val shadow get()=strength(Knob.SHADOW)
+    fun strength(key:Knob)=if(key.ordinal>=8)extra[key.ordinal-8] else values()[key.ordinal]
+    fun label(key:Knob?):String {
+        val slot=MakeupSlot.forKnob(key) ?: return finish.label(key)
+        val style=makeup[slot]
+        return when {
+            style.code==0 -> slot.title
+            slot==MakeupSlot.LIP -> style.title
+            else -> style.title+slot.title
+        }
+    }
+    fun withStyle(style:MakeupStyle,percent:Int)=from(values().apply{
+        this[style.slot.knob.ordinal]=percent/100f
+    },finish,makeup.with(style))
+    fun edit(index:Int,v:Float)=from(values().apply{this[index]=v},finish,makeup)
     fun scaled(percent:Int):Look {
         if(percent==100)return this
         val factor=percent.coerceIn(0,100)/100f
-        return from(values().apply{for(i in indices)this[i]*=factor},finish,eye)
+        return from(values().apply{for(i in indices)this[i]*=factor},finish,makeup)
     }
     companion object {
         const val defaultName="高级"
@@ -180,16 +155,11 @@ data class Look(
             "原生" to nativeStyle(),
             "冻龄" to frozenStyle(), "幼态" to youthStyle(),
             "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
-        fun from(v:FloatArray,finish:Finish=Finish.STANDARD,eye:EyeStyle?=null):Look {
+        fun from(v:FloatArray,finish:Finish=Finish.STANDARD,makeup:Makeup?=null):Look {
             val a=Knob.entries.map{it.clamp(v.getOrElse(it.ordinal){0f})}.toMutableList()
-            // Pre-v5 custom looks only stored a palette and shadow strength.
-            val style=eye ?: when{
-                finish.defaultEye!=EyeStyle.NONE -> finish.defaultEye
-                a[Knob.SHADOW.ordinal]>0f -> EyeStyle.CLASSIC
-                else -> EyeStyle.NONE
-            }
-            if(style==EyeStyle.NONE)a[Knob.SHADOW.ordinal]=0f
-            return Look(a,finish,style)
+            val selected=makeup ?: finish.makeup.restore(a,emptyMap<String,Any>())
+            for(slot in MakeupSlot.entries)if(selected[slot].code==0)a[slot.knob.ordinal]=0f
+            return Look(a,finish,selected)
         }
         fun restore(saved:Map<String,*>):Pair<String,Look> {
             val name=saved["preset"] as? String
@@ -206,8 +176,8 @@ data class Look(
             val finish=if(retired)Finish.STANDARD else
                 Finish.entries.find{it.name==saved["finish"]} ?:
                 if(saved["nativeCurve"]==true)Finish.NATIVE else Finish.STANDARD
-            val eye=if(retired)null else EyeStyle.entries.find{it.name==saved["eyeStyle"]}
-            return "自定" to from(values,finish,eye)
+            val makeup=finish.makeup.restore(values.asList(),if(retired)emptyMap<String,Any>() else saved)
+            return "自定" to from(values,finish,makeup)
         }
     }
 }

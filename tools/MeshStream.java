@@ -33,11 +33,18 @@ public class MeshStream {
     var input = new DataInputStream(new BufferedInputStream(System.in));
     var look= new Look();
     if(args.length>0)look=Look.Companion.getLooks().get(args[0]);
-    if(args.length>1) {
-      EyeStyle style=EyeStyle.valueOf(args[1]);
-      look=look.withEye(style,args.length>2?Integer.parseInt(args[2]):style.getInitial());
+    for(int i=1;i<args.length;i+=3){
+      var slot=MakeupSlot.valueOf(args[i]);
+      String name=args[i+1];
+      var style=slot.getOptions().stream().filter(s->s.getName().equals(name)).findFirst().orElseThrow();
+      int strength=args[i+2].isEmpty()?style.getInitial():Integer.parseInt(args[i+2]);
+      look=look.withStyle(style,strength);
     }
-    out.writeInt(look.getEye().getCode());
+    var makeup=look.getMakeup();
+    out.writeInt(makeup.getEye().getCode());
+    out.writeInt(makeup.getLip().getCode());
+    out.writeInt(makeup.getBlush().getCode());
+    out.writeInt(makeup.getContour().getCode());
     write(Arrays.copyOf(look.values(),8));write(look.getUniforms());out.flush();
     FaceMesh mesh=new FaceMesh();
     FaceSearch search=new FaceSearch();

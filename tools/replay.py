@@ -153,7 +153,7 @@ def allocate(width, height):
     matte = Frame(x, y)
 
 
-def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style):
+def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -191,12 +191,15 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Eyes=eyes,
         Lids=lids,
         EyeStyle=eye_style,
+        LipStyle=lip_style,
+        BlushStyle=blush_style,
+        ContourStyle=contour_style,
         Pose=pose,
     )
     return out.read()
 
 
-def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None):
+def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -208,10 +211,11 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     )
     cp = os.pathsep.join([str(root / "app/build/tmp/kotlin-classes/debug"), str(lib)])
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
+    selections = dict(cosmetics or {})
     if eye is not None:
-        args.append(eye.upper())
-        if strength is not None:
-            args.append(str(strength))
+        selections["eye"] = (eye, strength)
+    for slot, (style, value) in selections.items():
+        args.extend([slot.upper(), style.upper(), "" if value is None else str(value)])
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise ValueError("Cannot open input")
@@ -258,7 +262,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape\n")
-        eye_style = get(">i")
+        styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
         while True:
             ok, im = cap.read()
@@ -301,7 +305,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style)
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles)
                 log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
@@ -327,9 +331,25 @@ if __name__ == "__main__":
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
     ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
     ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
+    options = {
+        "lip": ["none", "coral", "grapefruit", "rose", "orange", "vintage"],
+        "blush": ["none", "daily", "tangerine", "rose", "chic", "frost"],
+        "contour": ["none", "natural", "sculpt", "glow", "vface", "youth"],
+    }
+    for slot, choices in options.items():
+        ap.add_argument("--" + slot, choices=choices)
+        ap.add_argument("--" + slot + "-strength", type=int, metavar="0..100")
     args = ap.parse_args()
+    cosmetics = {}
+    for slot in options:
+        style = getattr(args, slot)
+        value = getattr(args, slot + "_strength")
+        if value is not None and (style is None or not 0 <= value <= 100):
+            ap.error(f"--{slot}-strength requires --{slot} and a value from 0 to 100")
+        if style is not None:
+            cosmetics[slot] = (style, value)
     if args.strength is not None and (args.eye is None or not 0 <= args.strength <= 100):
         ap.error("--strength requires --eye and a value from 0 to 100")
     if args.sample_ms < 0:
         ap.error("--sample-ms must be nonnegative")
-    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only, args.eye, args.strength)
+    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only, args.eye, args.strength, cosmetics)
