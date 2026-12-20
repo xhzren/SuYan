@@ -5,15 +5,7 @@ import kotlin.math.*
 
 // A small, immutable copy of the image the detector actually saw. Use the
 // green channel as a cheap intensity estimate. No pixels are saved to disk.
-class Guide private constructor(val w:Int, val h:Int, val pixels:ByteArray,
-                                val clearance:ByteArray?=null) {
-    internal fun withClearance(field:ByteArray)=Guide(w,h,pixels,field)
-    internal fun covered(x:Int,y:Int):Boolean {
-        val field=clearance?:return false
-        return x in 0 until w && y in 0 until h && (field[y*w+x].toInt() and 255)<=10
-    }
-    internal fun covered(x:Float,y:Float)=covered((x*w).toInt(),(y*h).toInt())
-
+class Guide private constructor(val w:Int, val h:Int, val pixels:ByteArray) {
     companion object {
         fun from(rgba:ByteBuffer,width:Int,height:Int):Guide {
             val w=max(1,width/3);val h=max(1,height/3)
@@ -71,7 +63,7 @@ object Registration {
         for(j in -8..6)for(i in -6..6){
             val u=(cx+i*size*.069f).roundToInt()
             val v=(cy+j*size*.069f).roundToInt()
-            if(u !in 1 until w-1 || v !in 1 until h-1 || src.at(u,v)<12 || src.covered(u,v))continue
+            if(u !in 1 until w-1 || v !in 1 until h-1 || src.at(u,v)<12)continue
             x[n]=u-cx;y[n]=v-cy;g[n++]=src.at(u,v)
         }
         if(n<32)return null
@@ -86,18 +78,9 @@ object Registration {
             val limit=best*count
             var k=0
             var cropped=0
-            var excluded=0
             while(k<n){
                 val u=offsetX+z*x[k]-r*y[k]
                 val v=offsetY+z*y[k]+r*x[k]
-                // The caption may be new or moving independently. Discard
-                // covered pairs on both sides and require enough real support.
-                if(dst.clearance!=null && dst.covered((u+.5f).toInt(),(v+.5f).toInt())){
-                    excluded++
-                    if(excluded*3>count)return
-                    k+=stride
-                    continue
-                }
                 val value=when {
                     u<0f || u>=w-1 || v<0f || v>=h-1 -> 0f
                     fine -> dst.sample(u,v)
@@ -112,13 +95,10 @@ object Registration {
                 if(e>=limit)return
                 k+=stride
             }
-            e=e/(count-excluded) + .32f*(abs(tx)+abs(ty))/size + abs(z-1)*.6f + abs(r)
+            e=e/count + .32f*(abs(tx)+abs(ty))/size + abs(z-1)*.6f + abs(r)
             if(e<best){dx=tx;dy=ty;scale=z;turn=r;best=e}
         }
         probe(0f,0f,1f,0f,true)
-        // With too few unmasked correspondences, do not search for a
-        // different face in a neighbouring unoccluded part of the image.
-        if(dst.clearance!=null && best==Float.MAX_VALUE)return null
         if(best<1.6f)return Estimate(p,best,0f)
         val initial=best
         if(initial>7f){

@@ -16,27 +16,25 @@ class ScreenGuardTest {
         return p.apply{rewind()}
     }
     private fun caption(x:Int=16)=image{u,v->if(u in x..x+25 && v in 49..53)7 else 0}
-    private fun Guide.room(x:Int,y:Int)=clearance!![y*this.w+x].toInt() and 255
+    private fun ByteArray.room(x:Int,y:Int)=this[y*(w/3)+x].toInt() and 255
 
-    @Test fun smallFrameAlphaIsRestoredAndLandmarksUseOriginalColors(){
+    @Test fun protectionCannotRewriteTheSampleOrItsPosition(){
         val p=caption()
-        val g=ScreenGuard(w,h).analyze(p,0)
+        val copy=ByteArray(p.remaining())
+        p.duplicate().get(copy)
+        val field=ScreenGuard(w,h).analyze(p,0)
         assertEquals(0,p.position())
-        for(i in 0 until w*h){
-            assertEquals(255,p[4*i+3].toInt() and 255)
-            for(k in 0..2)assertEquals(100,p[4*i+k].toInt())
-        }
-        assertTrue(g.pixels.all{it.toInt()==100})
-        assertTrue(g.covered(8,16))
-        assertFalse(g.covered(8,29))
+        assertEquals(ByteBuffer.wrap(copy),p)
+        assertEquals(0,field.room(8,16))
+        assertEquals(12*8,field.room(8,29))
     }
     @Test fun markersFollowCurrentFrameAndLeaveOlderGuideIntact(){
         val guard=ScreenGuard(w,h)
         val first=guard.analyze(caption(),0)
-        val copy=first.clearance!!.clone()
-        assertFalse(first.covered(23,16))
+        val copy=first.clone()
+        assertTrue(first.room(23,16)>10)
         val second=guard.analyze(caption(60),33)
-        assertTrue(second.covered(23,16))
+        assertEquals(0,second.room(23,16))
         assertEquals(0,first.room(8,16))
         var room=second.room(8,16)
         assertTrue(room in 1..9)
@@ -47,7 +45,7 @@ class ScreenGuardTest {
             room=next.room(8,16)
         }
         assertTrue(room>64)
-        assertArrayEquals(copy,first.clearance)
+        assertArrayEquals(copy,first)
     }
     @Test fun oldMasksCannotCrossRestartsCutsOrLongPauses(){
         val guard=ScreenGuard(w,h)
@@ -61,13 +59,32 @@ class ScreenGuardTest {
     }
     @Test fun isolatedHighlightsAreNotControls(){
         val g=ScreenGuard(w,h).analyze(image{x,y->if(x%14==0 && y%14==0)7 else 0},0)
-        assertTrue(g.clearance!!.all{it.toInt()==-1})
+        assertTrue(g.all{it.toInt()==-1})
     }
     @Test fun shortLidEdgesAreNotProgressBars(){
         val g=ScreenGuard(w,h).analyze(image{x,y->
             if(y==50 && (x in 12..39 || x in 58..82))16 else 0
         },0)
-        assertTrue(g.clearance!!.all{it.toInt()==-1})
+        assertTrue(g.all{it.toInt()==-1})
+    }
+    @Test fun darkContoursAndSmallHighlightsDoNotSuppressBeauty(){
+        val g=ScreenGuard(w,h).analyze(image{x,y->
+            when{
+                x in 25..29 && y in 14..17->7
+                x in 12..76 && y==40->1
+                x in 61..62 && y in 58..87->32
+                else->0
+            }
+        },0)
+        assertTrue(g.all{it.toInt()==-1})
+    }
+    @Test fun anIsolatedArcIsNotAnOutlinedLabel(){
+        val g=ScreenGuard(w,h).analyze(image{x,y->
+            val column=x*(w/3)/w
+            val row=y*(h/3)/h
+            if(column in 7..12 && row==14+(column-7)/2)1 else 0
+        },0)
+        assertTrue(g.all{it.toInt()==-1})
     }
     @Test fun linesAndClosedButtonsKeepAFeatheredMargin(){
         val g=ScreenGuard(w,h).analyze(image{x,y->
@@ -84,9 +101,12 @@ class ScreenGuardTest {
         assertTrue(g.room(16,13) in 8..18)
         assertTrue(g.room(16,15)>g.room(16,13))
     }
-    @Test fun clearancesAreOptionalForOrdinaryPlayback(){
-        val g=Guide.from(image(),w,h)
-        assertNull(g.clearance)
-        assertFalse(g.covered(6,16))
+    @Test fun optionalProtectionDoesNotChangeRegistration(){
+        val p=caption()
+        val before=Guide.from(p,w,h)
+        ScreenGuard(w,h).analyze(p,0)
+        val after=Guide.from(p,w,h)
+        assertArrayEquals(before.pixels,after.pixels)
+        assertTrue(before.sameStill(after))
     }
 }

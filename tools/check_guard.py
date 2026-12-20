@@ -1,4 +1,4 @@
-"""Exercise screen sampling, Kotlin grouping, contour and final GLES warp.
+"""Exercise screen sampling, Kotlin grouping, bypass and final GLES warp.
 
 Uses synthetic geometry only. Run after ./gradlew compileDebugKotlin.
 """
@@ -7,26 +7,6 @@ import subprocess
 import cv2
 import numpy as np
 import replay as gl
-
-
-def ellipse():
-    # Independent face outline in the same format as FaceMesh.ring.
-    vertices = []
-    def emit(i, scale, weight):
-        a = i * np.pi / 18
-        vertices.extend(((144 + 94*scale*np.cos(a))/288,
-                         (225 + 115*scale*np.sin(a))/480, weight, 0, 0))
-    for i in range(36):
-        emit(i, 0, 1)
-        emit(i, .92, 1)
-        emit(i+1, .92, 1)
-        emit(i, .92, 1)
-        emit(i, 1.32, 0)
-        emit(i+1, .92, 1)
-        emit(i+1, .92, 1)
-        emit(i, 1.32, 0)
-        emit(i+1, 1.32, 0)
-    return np.float32(vertices)
 
 
 def check(k):
@@ -45,12 +25,11 @@ def check(k):
     look = np.zeros(32, np.float32)
     look[:8] = [.68, .48, .35, .68, .4, .25, .3, .4]
     look[8:13] = [.33, .12, .26, .2, .25]
-    outline = ellipse()
 
     def draw(src, field=None):
         return gl.paint(src, look, 230*k, parts, eyes, pose, (0., 0., 1., 1.),
                         np.zeros(8, np.float32), np.zeros(8, np.float32),
-                        0, 0, 0, 0, outline if field is not None else None, field)
+                        0, 0, 0, 0, field=field)
 
     def sample(j, src, t):
         j.stdin.write(struct.pack(">i", t) + gl.screen_sample(src).tobytes())
@@ -64,7 +43,12 @@ def check(k):
         first = sample(j, base, 0)
         normal = draw(base, first)
         assert first.min() == 255
-        np.testing.assert_array_equal(normal[:65*k], base[:65*k])
+        np.testing.assert_array_equal(normal, draw(base))
+        # A clear mask never changes geometry, including during a head turn.
+        for shift in (-4, 0, 4):
+            pose[0] = (144+shift)*k
+            np.testing.assert_array_equal(draw(base, first), draw(base))
+        pose[0] = 144*k
         cheek = np.s_[234*k:247*k, 92*k:105*k]
         assert np.abs(normal[cheek].astype(int)-base[cheek]).mean() > 2
         for n, color in enumerate(((255, 255, 255), (0, 222, 255), (0, 0, 0)), 1):

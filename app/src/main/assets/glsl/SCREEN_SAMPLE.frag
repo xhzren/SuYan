@@ -1,7 +1,7 @@
 #version 300 es
 // The already decoded sharing frame is in top-left image coordinates.
-// RGB is the detector image. Pack graphic edges into the spare alpha byte
-// of the same readback, so thin strokes survive the detector prefilter.
+// Only the optional caption pass reads this image. RGB detects scene cuts
+// and alpha stores stroke flags. Face detection uses the original OES path.
 precision highp float;
 precision highp sampler2D;
 uniform sampler2D uSrc;

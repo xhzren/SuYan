@@ -96,15 +96,10 @@ glEnableVertexAttribArray(0)
 glClearColor(0, 0, 0, 1)
 
 
-def mask(dest, parts, outline=None):
+def mask(dest, parts):
     dest.begin()
     program("MASK_FRAG")
-    if outline is not None:
-        glClearColor(0, 0, 0, 0)
     glClear(GL_COLOR_BUFFER_BIT)
-    glClearColor(0, 0, 0, 1)
-    if outline is not None:
-        glColorMask(True, True, True, False)
     glBindBuffer(GL_ARRAY_BUFFER, vbo)
     glVertexAttribPointer(0, 2, GL_FLOAT, False, 20, None)
     glEnableVertexAttribArray(1)
@@ -115,11 +110,6 @@ def mask(dest, parts, outline=None):
         glBlendEquation(op)
         glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STREAM_DRAW)
         glDrawArrays(GL_TRIANGLES, 0, len(data) // 5)
-    if outline is not None:
-        glColorMask(False, False, False, True)
-        glBufferData(GL_ARRAY_BUFFER, outline.nbytes, outline, GL_STREAM_DRAW)
-        glDrawArrays(GL_TRIANGLES, 0, len(outline) // 5)
-        glColorMask(True, True, True, True)
     glDisable(GL_BLEND)
     glBlendEquation(GL_FUNC_ADD)
     glDisableVertexAttribArray(1)
@@ -177,7 +167,7 @@ def read_clearance(stream):
     return np.frombuffer(data, np.uint8).reshape(clearance.h, clearance.w)
 
 
-def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style, outline=None, field=None):
+def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style, field=None):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -191,7 +181,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     draw(ab, "BOX_FRAG", Tex=aux, Dir=(0, step * dy))
     radius = max(2.8, min(22, height * 0.015))
     draw(tmp, "NEIGHBOURS", Src=raw, Radius=(radius / w, radius / h))
-    mask(matte, parts, outline)
+    mask(matte, parts)
     if field is not None:
         clearance.upload(cv2.cvtColor(field, cv2.COLOR_GRAY2BGR))
     draw(
@@ -241,10 +231,14 @@ def mesh_command():
     return ["java", "-cp", cp, str(root / "tools/MeshStream.java")]
 
 
-def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None, check_layer=False):
+def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None, check_layer=False, captions=False):
     args = mesh_command() + [preset]
     if check_layer:
         args.insert(1, "-Dlumina.checkLayer=true")
+    if captions:
+        if not check_layer:
+            raise ValueError("Caption protection requires shared playback")
+        args.insert(1, "-Dlumina.captions=true")
     selections = dict(cosmetics or {})
     if eye is not None:
         selections["eye"] = (eye, strength)
@@ -303,12 +297,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             if not ok:
                 break
             t = round(1000 * count / fps)
-            if check_layer:
-                rgba = screen_sample(im)
-                sample = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
-            else:
-                sample = cv2.resize(im, (x, y))
-                rgba = cv2.cvtColor(sample, cv2.COLOR_BGR2RGBA)
+            sample = cv2.resize(im, (x, y))
+            rgba = cv2.cvtColor(sample, cv2.COLOR_BGR2RGBA)
             update = t - last >= sample_ms
             j.stdin.write(struct.pack(">6i", w, h, t, x, y, 0 if update else -1))
             count_faces, passes = -1, 0
@@ -338,14 +328,16 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                     j.stdin.flush()
                 count_faces = get(">i")
             j.stdin.write(rgba.tobytes())
+            if captions:
+                j.stdin.write(screen_sample(im).tobytes())
             j.stdin.flush()
             if get(">?"):
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
-                outline, field = (arr(), read_clearance(j.stdout)) if check_layer else (None, None)
+                field = read_clearance(j.stdout) if captions else None
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles, outline, field)
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles, field=field)
                 log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
@@ -371,7 +363,8 @@ if __name__ == "__main__":
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
     modes = ap.add_mutually_exclusive_group()
     modes.add_argument("--check-layer", action="store_true", help="report shared playback counts without PNGs")
-    modes.add_argument("--shared", action="store_true", help="render shared playback with screen protection")
+    modes.add_argument("--shared", action="store_true", help="render stable shared playback")
+    ap.add_argument("--captions", action="store_true", help="enable optional protection with --shared")
     ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
     ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
     options = {
@@ -383,6 +376,8 @@ if __name__ == "__main__":
         ap.add_argument("--" + slot, choices=choices)
         ap.add_argument("--" + slot + "-strength", type=int, metavar="0..100")
     args = ap.parse_args()
+    if args.captions and not args.shared:
+        ap.error("--captions requires --shared")
     cosmetics = {}
     for slot in options:
         style = getattr(args, slot)
@@ -396,4 +391,4 @@ if __name__ == "__main__":
     if args.sample_ms < 0:
         ap.error("--sample-ms must be nonnegative")
     run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer or args.shared)
+        args.eye, args.strength, cosmetics, args.check_layer or args.shared, args.captions)

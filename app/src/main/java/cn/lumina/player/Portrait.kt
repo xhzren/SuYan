@@ -142,9 +142,6 @@ fun direct(n:Int):ByteBuffer=ByteBuffer.allocateDirect(n).order(ByteOrder.native
 // Adapted from Rouguang's face.js (MIT) for a fixed-size GPU mesh, with a third
 // lip channel and nose handles. MediaPipe coordinates use the top-left origin.
 class FaceMesh(requireFace:Boolean=false) {
-    // Independent contour falloff. Makeup masks contain eye and lip holes
-    // and a neck extension and must not be used for geometry.
-    val outline=if(requireFace)direct(2*36*9*5*4).asFloatBuffer() else null
     val fill=direct(2*36*3*9*5*4).asFloatBuffer()
     val cut=direct(2*80*9*5*4).asFloatBuffer()
     val lips=direct(2*24*9*5*4).asFloatBuffer()
@@ -168,7 +165,7 @@ class FaceMesh(requireFace:Boolean=false) {
     fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide):Boolean {
         val points=tracking.resolve(s,pts,w,h,target)
         content=tracking.rect
-        outline?.clear();fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
+        fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
         for(t in points) {
             val a=t.p
             val f=t.strength
@@ -187,8 +184,7 @@ class FaceMesh(requireFace:Boolean=false) {
                         0->buf.put(f*t).put(0f).put(0f)
                         1->buf.put(0f).put(f*t).put(0f)
                         2->buf.put(1f-t).put(1f).put(1f)
-                        3->buf.put(0f).put(0f).put(f*t)
-                        else->buf.put(t).put(0f).put(0f)
+                        else->buf.put(0f).put(0f).put(f*t)
                     }
                 }
                 for(k in loop.indices){
@@ -198,7 +194,6 @@ class FaceMesh(requireFace:Boolean=false) {
                     emit(j,inside,1f);emit(i,outside,0f);emit(j,outside,0f)
                 }
             }
-            outline?.let{ring(it,contour,.92f,1.32f,4)}
             ring(fill,contour,.91f,1.045f,0)
             ring(fill,contour,.95f,1.12f,1)
             ring(fill,contour,.52f,1.0f,1,(x(152)-x(10))*.41f,(y(152)-y(10))*.41f)
@@ -245,7 +240,7 @@ class FaceMesh(requireFace:Boolean=false) {
             ring(cut,mouth,.90f,1.20f,2);ring(lips,mouth,.76f,1.02f,3)
             nf++
         }
-        outline?.flip();fill.flip();cut.flip();lips.flip()
+        fill.flip();cut.flip();lips.flip()
         return fill.hasRemaining()
     }
 }

@@ -6,8 +6,8 @@ import kotlin.math.*
 /**
  * Screen-space protection for single-app playback. The GPU has classified
  * strokes in the alpha channel of the analysis image. Group them on the
- * registration grid (one cell per 3x3 samples), never on the full-size image.
- * Only the final clearance field is retained with its immutable Guide.
+ * small grid (one cell per 3x3 samples), never on the full-size image.
+ * Only the display pass reads this field. Detection and registration never see it.
  */
 class ScreenGuard(private val width:Int,private val height:Int) {
     private val w=max(1,width/3)
@@ -20,20 +20,19 @@ class ScreenGuard(private val width:Int,private val height:Int) {
     private val queue=IntArray(w*h)
     private val distance=IntArray(w*h)
     private var last:Guide?=null
+    private var previous:ByteArray?=null
     private var lastTime=0L
 
-    fun reset(){last=null}
+    fun reset(){last=null;previous=null}
 
-    fun analyze(pixels:ByteBuffer,time:Long):Guide {
-        pixels.rewind()
-        pixels.get(bytes)
+    fun analyze(pixels:ByteBuffer,time:Long):ByteArray {
+        pixels.duplicate().apply{rewind();get(bytes)}
         marks.fill(0);bars.fill(0)
         var i=3
         for(y in 0 until height){
             val row=rows[y]
             for(x in 0 until width){
                 val flags=((bytes[i].toInt() and 255)+2) shr 2
-                bytes[i]=(-1).toByte()
                 i+=4
                 if(flags==0)continue
                 val key=row+cols[x]
@@ -43,13 +42,10 @@ class ScreenGuard(private val width:Int,private val height:Int) {
                 marks[key]+=(flags and 1)+((flags and 2) shl 5)+((flags and 4) shl 10)+((flags and 8) shl 15)
             }
         }
-        // MediaPipe always receives an opaque image, including on a late retry.
-        pixels.rewind()
-        pixels.put(bytes).rewind()
         val grid=Guide.from(pixels,width,height)
         val prior=last
         val elapsed=time-lastTime
-        val history=if(prior!=null && elapsed in 1..240 && !cut(prior,grid))prior.clearance else null
+        val history=if(prior!=null && elapsed in 1..240 && !cut(prior,grid))previous else null
         distance.fill(255)
         components()
         // A straight rule may join a large, otherwise rejected component.
@@ -69,7 +65,9 @@ class ScreenGuard(private val width:Int,private val height:Int) {
             field[k]=d.toByte()
         }
         lastTime=time
-        return grid.withClearance(field).also{last=it}
+        previous=field
+        last=grid
+        return field
     }
 
     private fun cut(a:Guide,b:Guide):Boolean{
@@ -83,8 +81,7 @@ class ScreenGuard(private val width:Int,private val height:Int) {
 
     private fun components(){
         // 8-connected groups include outlines and antialiased corners.
-        // Visit each cell at most once. Negative marks retain the evidence
-        // for the subsequent straight-line pass.
+        // Visit each cell at most once. Negate a mark when enqueuing it.
         for(start in marks.indices){
             if(marks[start]<=0)continue
             var left=w;var right=0;var top=h;var bottom=0
@@ -114,11 +111,14 @@ class ScreenGuard(private val width:Int,private val height:Int) {
             val longest=max(dx,dy)
             // Repeated thin strokes (including dark text), or a bounded
             // high-contrast contour such as a button, heart or avatar rim.
-            val text=(strokes>=max(4,tail) && longest>=2) ||
-                (edges>=max(18,tail*2) && dx>=3 && dy in 3..10 && tail*3>=dx*dy)
-            val symbol=edges>=max(6,tail*2) && (outlines>=4 || strokes>=3) && longest>=2
+            // Sparse dark contours and tiny highlights often follow an eye
+            // or the hairline. Require a group of densely marked cells.
+            val text=tail>=8 && min(dx,dy)>=2 && tail*2>=dx*dy && strokes>=tail
+            // Large letters may have widely separated sides without a border.
+            val lettering=tail>=12 && min(dx,dy)>=3 && tail*4>=dx*dy && edges>=tail*2
+            val symbol=tail>=10 && edges>=tail*2 && outlines>=tail
             val icon=solid>=max(10,tail*2) && outlines>=5
-            if(!text && !symbol && !icon)continue
+            if(!text && !lettering && !symbol && !icon)continue
             if(longest<=11 && min(dx,dy)>=2 && tail>=longest*3/2){
                 // Fill small enclosed symbols, including the hole in a glyph.
                 for(y in top..bottom)distance.fill(0,y*w+left,y*w+right+1)
@@ -144,13 +144,12 @@ class ScreenGuard(private val width:Int,private val height:Int) {
     private fun lines(start:Int,step:Int,length:Int){
         // Short horizontal ridges can be eyelashes. A free-standing bar
         // needs a longer uninterrupted run than a group of text strokes.
-        val minimum=12
+        val minimum=max(12,length/4)
         var run=0
         for(j in 0 until length){
             val k=start+j*step
-            val m=abs(marks[k])
             val rule=if(step==1)bars[k] and 63 else bars[k] shr 6
-            if(rule>=2 || (m and 63)>=2 || ((m shr 6) and 63)>=2){
+            if(rule>=2){
                 run++
                 if(run==minimum)for(q in 1 until minimum)distance[k-q*step]=0
                 if(run>=minimum)distance[k]=0

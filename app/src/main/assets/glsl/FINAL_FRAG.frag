@@ -271,17 +271,17 @@ void main(){
     if(zone<=0.)return;
     float blend=1.;
     if(uGuarded){
-        // Use the display target's screen coordinates. No displaced lookup
-        // may pull a glyph into a neighbouring cheek or duplicate its rim.
-        float face=smoothstep(0.,1.,texture(uMask,vUv).a);
-        float room=texture(uClearance,vUv).r*(255./8.)-1.15;
-        if(face<=0. || room<=0.)return;
-        vec2 grid=vec2(textureSize(uClearance,0));
-        float travel=length(delta*uOutTexel*grid);
-        // Taper over more than twice the requested displacement so that a
-        // large jaw shift cannot fold over or produce a seam at the edge.
-        delta*=face*smoothstep(0.,max(2.25,2.5*travel),room);
-        blend=face*smoothstep(0.,1.15,room);
+        // No contour multiplier. A clear pixel must use the same inverse
+        // transform as normal playback, even on the edge of a moving face.
+        float field=texture(uClearance,vUv).r;
+        if(field<1.){
+            float room=field*(255./8.)-1.15;
+            if(room<=0.)return;
+            vec2 grid=vec2(textureSize(uClearance,0));
+            float travel=length(delta*uOutTexel*grid);
+            delta*=smoothstep(0.,max(2.25,2.5*travel),room);
+            blend=smoothstep(0.,1.15,room);
+        }
     }
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
@@ -365,6 +365,6 @@ void main(){
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
     }
-    col=clamp(col,0.,1.);
-    o=vec4(uGuarded ? mix(src,col,blend) : col,1.);
+    if(blend<1.)col=mix(src,clamp(col,0.,1.),blend);
+    o=vec4(clamp(col,0.,1.),1.);
 }

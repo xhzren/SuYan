@@ -37,7 +37,7 @@ public class MeshStream {
       ScreenGuard guard=new ScreenGuard(w,h);
       for(int t=input.readInt();t>=0;t=input.readInt()){
         ByteBuffer rgba=ByteBuffer.wrap(input.readNBytes(w*h*4));
-        out.write(guard.analyze(rgba,t).getClearance());
+        out.write(guard.analyze(rgba,t));
         out.flush();
       }
       return;
@@ -62,6 +62,7 @@ public class MeshStream {
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
     Sample s=null;
+    boolean captions=live && Boolean.getBoolean("lumina.captions");
     ScreenGuard guard=null;
     while (true) {
       int w=input.readInt();
@@ -73,12 +74,18 @@ public class MeshStream {
         out.writeInt(0);out.writeInt(faces.size());out.flush();
       }
       ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
-      if(live && guard==null)guard=new ScreenGuard(sw,sh);
-      Guide guide=live?guard.analyze(image,pts):Guide.Companion.from(image,sw,sh);
+      Guide guide=Guide.Companion.from(image,sw,sh);
       if(n>=0)s=new Sample(1,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
       boolean valid=s!=null && mesh.update(s,pts,w,h,look,guide);
       if(live){
         if(valid)treated++;else original++;
+      }
+      byte[] field=null;
+      if(captions){
+        ByteBuffer graphics=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
+        if(guard==null)guard=new ScreenGuard(sw,sh);
+        if(valid)field=guard.analyze(graphics,pts);
+        else guard.reset();
       }
       out.writeBoolean(valid);
       if(valid){
@@ -88,10 +95,7 @@ public class MeshStream {
         write(Arrays.copyOf(mesh.getPose(),16*mesh.getNf()));
         write(mesh.getContent());write(Arrays.copyOf(mesh.getFeatures(),8*mesh.getNf()));
         write(Arrays.copyOf(mesh.getLids(),8*mesh.getNf()));
-        if(live){
-          write(mesh.getOutline());
-          out.write(guide.getClearance());
-        }
+        if(field!=null)out.write(field);
       }
       out.flush();
     }
