@@ -1,0 +1,50 @@
+name: 将已签名的映柔安装包附加到 Release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+  repository_dispatch:
+    types: [attach-suyan-apk]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    if: github.repository == 'xhzren/SuYan'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag || github.event.client_payload.tag }}
+      GH_REPO: xhzren/SuYan
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: 校验发布说明中的固定版本地址、安装包及签名
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
+          jq -e '.draft == false and .prerelease == false' release.json > /dev/null
+          apk="SuYan-${TAG#v}.apk"
+          if jq -e --arg name "$apk" '.assets[] | select(.name == $name and .state == "uploaded")' release.json > /dev/null; then
+            echo '已有 APK，保留现有附件。'
+            exit 0
+          fi
+          base=$(jq -r .body release.json | grep -Eo 'https://raw\.githubusercontent\.com/xhzren/SuYan/[a-f0-9]{40}' | sort -u)
+          [[ "$base" =~ ^https://raw\.githubusercontent\.com/xhzren/SuYan/[a-f0-9]{40}$ ]]
+          for file in "$apk" "$apk.sha256"; do
+            curl --proto '=https' -fsS --retry 4 --retry-all-errors --max-time 180 "$base/$file" -o "$file"
+          done
+          [[ "$(sha256sum "$apk")" == "$(cat "$apk.sha256")" ]]
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/apksigner" verify --print-certs "$apk" > certificate.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 497b7716ec0ee11ddbd02e8a3f20d1866464b1c55d34b29995b8520734375e02' certificate.txt
+          "$bt/aapt" dump badging "$apk" > info.txt
+          head -1 info.txt | grep -F "package: name='cn.lumina.player' " | grep -F "versionName='${TAG#v}'"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          gh release upload "$TAG" "$apk" "$apk.sha256"
