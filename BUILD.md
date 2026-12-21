@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.8.5
+# 构建和安装映柔 0.8.6
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.5`，版本号为 `19`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.6`，版本号为 `20`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
 
 ## 1. 准备环境
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.5 使用 19，后续发布请使用大于 19 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.6 使用 20，后续发布请使用大于 20 的版本号。
 
-| 配置项 | 0.4.0 至 0.8.5 的发布配置 |
+| 配置项 | 0.4.0 至 0.8.6 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -161,6 +161,13 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
 
+## 0.8.6 构建核对
+
+- 运行 `./gradlew --offline --max-workers=2 testDebugUnitTest assembleRelease`，94 项单元测试通过。离线构建需要预先缓存依赖。包名、SDK、权限和签名证书不变。
+- 发布版 `cn.lumina.player` 的 `versionName` 为 `0.8.6`，`versionCode` 为 `20`。已核对 ZIP 完整性、16 KB 对齐、v2 和 v3 签名，以及与 0.8.5 一致的证书指纹。未做真机覆盖安装。
+- 本次签名 APK 的 SHA-256 为 `bc0ebfaef1f75729b1e9a200c2ffe8e5326b25ca975383509defd78e545197c4`。
+- 桌面回放的裁切协议新增旋转、边界填充和侧脸展开参数。更新工程后请重新运行 `./gradlew compileDebugKotlin`，配套使用同一次提交中的 `tools/MeshStream.java` 和 `tools/replay.py`。详见[开发指南](DEVELOPMENT.md)。
+
 ## 0.8.5 构建核对
 
 - 运行 `./gradlew --offline --max-workers=2 testDebugUnitTest assembleRelease`，83 项单元测试全部通过。离线模式需要事先缓存依赖。SDK、包名和权限保持不变。
@@ -169,7 +176,7 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 
 ## 0.8.1 覆盖安装包
 
-> 以下为历史版本的构建记录。当前工程已设置版本号 19，请跳过此处的临时版本号脚本。
+> 以下为历史版本的构建记录。当前工程已设置版本号 20，请跳过此处的临时版本号脚本。
 
 应用源码、测试、工具和构建配置已恢复到 [0.8.1 的提交](https://github.com/xhzren/SuYan/commit/ff9ba7614958d71d0a3868eec642283e23b75711)。直接构建的版本号为 14，Android 会阻止它覆盖安装在 0.8.2 至 0.8.4 上。需要覆盖安装时，在第 4.2 节使用以下命令。临时 Gradle 脚本仅为这次构建设置版本号 18，桌面名称、版本名、包名和签名密钥保持原样。
 

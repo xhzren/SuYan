@@ -81,7 +81,10 @@ class FaceSearchTest {
         }
         assertTrue(tiles.size in 10..16)
         assertTrue(tiles.any{it.top==0} && tiles.any{it.top==288})
-        assertTrue(tiles.all{it.left in 0..96})
+        assertTrue(tiles.filterNot{it.mirror}.all{it.left in 0..96})
+        val padded=tiles.filter{it.mirror}
+        assertTrue(padded.isNotEmpty())
+        assertTrue(padded.all{it.left>=-it.side/3 && it.left+it.side<=288+it.side/3})
     }
     @Test fun gradualReturnAfterLongLossButNotOnSeek(){
         val mesh=FaceMesh()

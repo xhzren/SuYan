@@ -17,7 +17,10 @@ public class MeshStream {
   static List<float[]> detect(DataInputStream input,Tile tile) {
     try {
       out.writeInt(tile==null?-1:tile.getSide());
-      if(tile!=null){out.writeInt(tile.getLeft());out.writeInt(tile.getTop());}
+      if(tile!=null){
+        out.writeInt(tile.getLeft());out.writeInt(tile.getTop());
+        out.writeInt(tile.getTurn());out.writeBoolean(tile.getMirror());out.writeBoolean(tile.getProfile());
+      }
       out.flush();
       int n=input.readInt();
       ArrayList<float[]> faces=new ArrayList<>();

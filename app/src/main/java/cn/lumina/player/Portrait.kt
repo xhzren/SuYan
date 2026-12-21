@@ -206,7 +206,12 @@ class FaceMesh(requireFace:Boolean=false) {
             val cy=(y(33)+y(263))*.5f*h
             pose[base]=cx;pose[base+1]=cy
             pose[base+2]=ex;pose[base+3]=ey
-            pose[base+4]=width
+            // A profile compresses the distance between the cheek landmarks.
+            // Keep the shader's working area over the visible cheek, without
+            // expanding the skin mesh or inventing the hidden half of a face.
+            val asymmetry=abs(d(234,4)-d(454,4))/width
+            val profile=((asymmetry-.46f)/.30f).coerceIn(0f,1f)
+            pose[base+4]=width+profile*max(0f,.63f*height-width)
             pose[base+5]=max(.40f*height,(y(152)*h-cy)*ex-(x(152)*w-cx)*ey)
             pose[base+6]=p.slim*f*front;pose[base+7]=p.nose*f*front
             pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
@@ -220,8 +225,15 @@ class FaceMesh(requireFace:Boolean=false) {
             for((side,loop) in eyeLoops.withIndex()){
                 ring(cut,loop,1.04f,1.65f,2)
                 val i=nf*8+side*4
-                eyes[i]=(x(loop[0])+x(loop[8]))*.5f*w
-                eyes[i+1]=(y(loop[4])+y(loop[12]))*.5f*h
+                // Use corner midpoint along the eye line and lid midpoint
+                // perpendicular to it, even when the head is horizontal.
+                val cornerX=(x(loop[0])+x(loop[8]))*.5f*w
+                val cornerY=(y(loop[0])+y(loop[8]))*.5f*h
+                val lidX=(x(loop[4])+x(loop[12]))*.5f*w
+                val lidY=(y(loop[4])+y(loop[12]))*.5f*h
+                val offset=(lidY-cornerY)*ex-(lidX-cornerX)*ey
+                eyes[i]=cornerX-offset*ey
+                eyes[i+1]=cornerY+offset*ex
                 val iris=468+side*5
                 features[feat+side*2]=if(a.size>=956)x(iris)*w else eyes[i]
                 features[feat+side*2+1]=if(a.size>=956)y(iris)*h else eyes[i+1]

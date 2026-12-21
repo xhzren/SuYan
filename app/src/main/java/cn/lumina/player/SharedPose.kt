@@ -55,6 +55,17 @@ internal class SharedPose {
                 }
             }
         }
+        if(missing && time-face.seen>80){
+            // A pan can leave a small matching patch of hair/background
+            // after the eyes have exited. A stationary half face can stay.
+            fun margin(a:FloatArray):Float{
+                val x=(a[66]+a[526])*.5f;val y=(a[67]+a[527])*.5f
+                return min(min(x,1f-x)*src.w,min(y,1f-y)*src.h)
+            }
+            val p=match.points
+            val width=hypot((p[468]-p[908])*src.w,(p[469]-p[909])*src.h)
+            if(margin(p)<.14f*width && margin(p)<margin(face.p)-.09f*width)return null
+        }
         if(match.error>=25f || support<.42f || (missing && support<.56f))return null
         val confidence=min(((25f-match.error)/7f).coerceIn(0f,1f),
             ((support-.40f)/.24f).coerceIn(0f,1f))

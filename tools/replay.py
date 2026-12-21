@@ -287,7 +287,19 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 while (side := get(">i")) != 0:
                     if side > 0:
                         left, top = get(">i"), get(">i")
-                        patch = sample[top : top + side, left : left + side]
+                        turn, mirror, profile = get(">i"), get(">?"), get(">?")
+                        right, bottom = left + side, top + side
+                        patch = sample[max(0,top):bottom, max(0,left):right]
+                        if left < 0 or top < 0 or right > x or bottom > y:
+                            patch = cv2.copyMakeBorder(
+                                patch, max(0,-top), max(0,bottom-y),
+                                max(0,-left), max(0,right-x),
+                                cv2.BORDER_REFLECT if mirror else cv2.BORDER_REPLICATE,
+                            )
+                        if profile:
+                            patch = np.repeat(patch[:, side//4:3*side//4], 2, axis=1)
+                        if turn:
+                            patch = np.rot90(patch, turn)
                     else:
                         patch = sample
                     img = mp.Image(

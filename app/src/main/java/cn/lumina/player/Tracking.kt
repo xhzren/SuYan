@@ -37,12 +37,48 @@ internal class Tracking(private val requireFace:Boolean=false) {
     private fun gain(a:FloatArray,w:Int,h:Int):Float {
         fun d(i:Int,j:Int)=hypot((a[2*i]-a[2*j])*w,(a[2*i+1]-a[2*j+1])*h)
         fun symmetry(i:Int,j:Int)=abs(d(i,4)-d(j,4))/max(1f,d(i,j))
-        val weight=if(cropped(a)).68f else 0f
-        return (1f-(symmetry(234,454)*(1-weight)+symmetry(33,263)*weight)*1.8f).coerceIn(0f,1f)
+        val cheeks=symmetry(234,454)
+        val eyes=symmetry(33,263)
+        val edge=cropped(a)
+        val tilt=abs(a[527]-a[67])*h/max(1f,d(33,263))
+        // Foreshortening and offscreen cheeks both exaggerate asymmetry.
+        // Moderate yaw can keep the visible cheek and eye makeup. Fade
+        // strong geometric changes only as the second eye turns out of view.
+        val side=((tilt-.42f)/.36f).coerceIn(0f,1f)
+        val amount=if(edge)1f else side
+        val skew=cheeks*.64f+eyes*.36f
+        val curve=(1f-.68f*skew-1.32f*max(0f,skew-.46f)).coerceIn(0f,1f)
+        val target=if(edge)min(curve,.86f) else curve
+        val normal=if(cheeks<=.16f)1f-cheeks*1.8f else
+            (.712f-.54f*(skew-.16f).coerceAtLeast(0f)-.93f*max(0f,skew-.5f)).coerceIn(0f,1f)
+        return normal+(target-normal)*amount
     }
 
-    private fun cropped(a:FloatArray)=a[468]<rect[0] || a[908]>rect[2] ||
-        a[21]<rect[1] || a[305]>rect[3]
+    private fun cropped(a:FloatArray)=contour.any{
+        a[2*it] !in rect[0]..rect[2] || a[2*it+1] !in rect[1]..rect[3]
+    }
+
+    // Reflection can invent a much wider far cheek. Restrict its contribution
+    // using the visible forehead-to-chin axis. Keep the visible side anchored.
+    private fun edgeContour(input:FloatArray,w:Int,h:Int):FloatArray{
+        if(!cropped(input))return input
+        val dx=(input[908]-input[468])*w;val dy=(input[909]-input[469])*h
+        val width=hypot(dx,dy)
+        val height=span(input,w,h)
+        val excess=width-.82f*height
+        if(excess<=0f || height<14)return input
+        fun visible(i:Int)=input[2*i] in rect[0]..rect[2] && input[2*i+1] in rect[1]..rect[3]
+        if(visible(234)==visible(454))return input
+        val x=dx/width;val y=dy/width
+        val sign=if(visible(234))1 else -1
+        val a=input.copyOf()
+        for(i in contour){
+            val u=(a[2*i]-a[8])*w*x+(a[2*i+1]-a[9])*h*y
+            val shift=sign*min(excess,width*.30f)*(sign*u/width+.5f).coerceIn(0f,1f)
+            a[2*i]-=x*shift/w;a[2*i+1]-=y*shift/h
+        }
+        return a
+    }
 
     // When a cheek is off screen, detector estimates for that cheek have
     // little support. Transport the old contour using the internal eye span.
@@ -84,9 +120,10 @@ internal class Tracking(private val requireFace:Boolean=false) {
         // a single full-strength warp when a face is briefly reacquired.
         val returning=!reset && old.faces.isEmpty() && previous.isEmpty()
         val next=ArrayList<Track>(2)
-        for(a in s.faces){
+        for(input in s.faces){
             if(next.size==2)break
-            if(a.size<936 || a.size%2!=0 || a.any{!it.isFinite() || it !in -3f..4f})continue
+            if(input.size<936 || input.size%2!=0 || input.any{!it.isFinite() || it !in -3f..4f})continue
+            val a=edgeContour(input,w,h)
             val size=span(a,w,h)
             val width=hypot((a[468]-a[908])*w,(a[469]-a[909])*h)
             val eyes=hypot((a[66]-a[526])*w,(a[67]-a[527])*h)
@@ -122,7 +159,15 @@ internal class Tracking(private val requireFace:Boolean=false) {
                 val local=max(weight,((difference-.005f)*32f).coerceIn(0f,1f))
                 points[i]=b[i]+dx*local;points[i+1]=b[i+1]+dy*local
             }
-            if(fit!=null && fit.error<14f && (cropped(a) || cropped(t.p)))constrain(points,t.p,w,h)
+            if(fit!=null && fit.error<14f && (cropped(a) || cropped(t.p))){
+                // A missing eye is a poor scale reference. Prefer the motion
+                // of the actual pixels over a guessed second eye.
+                fun eyeVisible(i:Int)=a[2*i] in rect[0]..rect[2] && a[2*i+1] in rect[1]..rect[3]
+                if(eyeVisible(33) && eyeVisible(263))constrain(points,t.p,w,h)
+                else if(fit.error<9f)for(i in contour)for(j in i*2..i*2+1){
+                    points[j]=b[j]+(points[j]-b[j])*.26f
+                }
+            }
             val angleK=if(fit!=null && fit.error>19f)1f else
                 (dt/(dt+146f)+max(0f,abs(front-t.angleGain)-.065f)*2f).coerceAtMost(1f)
             val previousTime=old?.time?:s.time
@@ -132,7 +177,10 @@ internal class Tracking(private val requireFace:Boolean=false) {
         }
         for(t in previous){
             if(next.size==2)break
-            if(next.none{dist(it.p,t.p,w,h)<.40f*max(span(t.p,w,h),span(it.p,w,h))})next.add(t)
+            if(next.none{
+                val limit=if(cropped(t.p) || cropped(it.p)).65f else .40f
+                dist(it.p,t.p,w,h)<limit*max(span(t.p,w,h),span(it.p,w,h))
+            })next.add(t)
         }
         tracks=next
         current=s

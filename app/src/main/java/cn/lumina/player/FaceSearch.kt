@@ -5,10 +5,42 @@ import kotlin.math.*
 
 // Coordinates here refer to the small analysis image. Playback, the skin mask,
 // guides and landmark positions always refer to the original, uncropped frame.
-data class Tile(val left:Int, val top:Int, val side:Int) {
+data class Tile(val left:Int, val top:Int, val side:Int, val turn:Int=0, val mirror:Boolean=false, val profile:Boolean=false) {
+    // turn=1 straightens a clockwise-tilted head. Only the detector sees
+    // these pixels. Reflection at a crop edge is a last-resort search hint.
+    private fun padded(source:ByteBuffer,stride:Int,buffer:ByteBuffer):ByteBuffer {
+        val height=source.limit()/(stride*4)
+        fun edge(i:Int,n:Int):Int {
+            if(!mirror)return i.coerceIn(0,n-1)
+            val k=((i%(2*n))+2*n)%(2*n)
+            return if(k<n)k else 2*n-1-k
+        }
+        val input=source.duplicate().order(buffer.order())
+        // Expand only the central half for a narrow profile. The model can
+        // then locate the visible eye, cheek and lips at its normal scale.
+        val columns=IntArray(side){4*edge(left+if(profile)side/4+it/2 else it,stride)}
+        for(y in 0 until side){
+            val row=edge(top+y,height)*stride*4
+            var out=when(turn){
+                1 -> (side-1)*side+y
+                -1 -> side-1-y
+                else -> y*side
+            }
+            val step=when(turn){1 -> -side; -1 -> side; else -> 1}
+            for(x in 0 until side){
+                buffer.putInt(out*4,input.getInt(row+columns[x]))
+                out+=step
+            }
+        }
+        buffer.limit(side*side*4)
+        return buffer.slice().order(buffer.order())
+    }
+
     fun extract(source:ByteBuffer, stride:Int, buffer:ByteBuffer):ByteBuffer {
         val row=source.duplicate()
         buffer.clear()
+        if(profile || turn!=0 || left<0 || top<0 || left+side>stride || top+side>source.limit()/(stride*4))
+            return padded(source,stride,buffer)
         for(y in top until top+side){
             val offset=(y*stride+left)*4
             row.limit(offset+side*4)
@@ -22,8 +54,11 @@ data class Tile(val left:Int, val top:Int, val side:Int) {
     fun project(points:FloatArray,w:Int,h:Int):FloatArray {
         val result=FloatArray(points.size)
         for(i in points.indices step 2){
-            result[i]=(left+points[i]*side)/w
-            result[i+1]=(top+points[i+1]*side)/h
+            val u=points[i];val v=points[i+1]
+            val x=if(profile).25f+.5f*u else when(turn){1 -> 1f-v; -1 -> v; else -> u}
+            val y=when(turn){1 -> u; -1 -> 1f-u; else -> v}
+            result[i]=(left+x*side)/w
+            result[i+1]=(top+y*side)/h
         }
         return result
     }
@@ -33,20 +68,40 @@ data class Tile(val left:Int, val top:Int, val side:Int) {
 // Use an independent, stateless local detector: neither a tighter retry nor a
 // shift of the tile should reuse landmarks in the wrong coordinate system.
 class FaceSearch {
+    private val pose=PoseSearch()
     private var epoch=-1
     private var width=0
     private var height=0
     private var checked=-1000L
     private var probed=-1000L
     private var seen=-1000L
+    // Positive entries select a region, negative ones a pose probe.
+    // Return to the centre at least every third attempt after a cut.
+    private val sweep=intArrayOf(0,-1,1, 0,-2,2, 0,-3,3, 0,-4,4, 0,6,7, 0,8,9)
     private var index=0
     private var locked:Tile?=null
     private var prior:FloatArray?=null
 
     fun locate(w:Int,h:Int,id:Int,pts:Long,scan:(Tile?)->List<FloatArray>):List<FloatArray> {
+        val fresh=epoch!=id || width!=w || height!=h
+        val found=locateNormal(w,h,id,pts,scan)
+        if(found.isEmpty() && min(w,h)>=64){
+            val retry=pose.retry(w,h,pts,scan)
+            if(retry.isNotEmpty()){locked=null;prior=null;return retry}
+            if(fresh && w>h){
+                val first=pose.probe(w,h,pts,1,scan)
+                if(first.isEmpty())index=2
+                return first
+            }
+        }
+        pose.remember(pts,found)
+        return found
+    }
+
+    private fun locateNormal(w:Int,h:Int,id:Int,pts:Long,scan:(Tile?)->List<FloatArray>):List<FloatArray>{
         val reset=epoch!=id || w!=width || h!=height || pts<max(probed,checked)
         if(reset){
-            checked=-1000L;probed=-1000L;index=0
+            checked=-1000L;probed=-1000L;index=0;pose.reset()
             epoch=id;width=w;height=h
         }
         if(reset || pts-seen>270){locked=null;prior=null}
@@ -70,10 +125,14 @@ class FaceSearch {
         val old=prior
         // Periodically look for a second subject, cuts and a zoom back to a
         // close-up. On ordinary locked frames use just one local inference.
-        val full=if(locked==null || pts-checked>=450){
+        val full=if((locked==null && !pose.active(pts)) || pts-checked>=450){
             checked=pts
             scan(null).filter(::valid)
         }else emptyList()
+        pose.search(w,h,pts,full,scan)?.let{
+            locked=null;prior=null;index=0
+            return it
+        }
         if(full.size>1 || full.any{!small(it)}){
             locked=null;prior=null;index=0
             return full
@@ -89,13 +148,33 @@ class FaceSearch {
             else -> {
                 // Starting with the centre, sweep the long and short axes
                 // and corners. Avoid two inferences on every no-face frame.
-                val i=index++ % 10
+                val i=sweep[index]
+                index=(index+1)%sweep.size
+                if(i<0){
+                    val hit=pose.probe(w,h,pts,-i,scan)
+                    if(hit.isNotEmpty())index=0
+                    return hit
+                }
                 val x=when(i){1,6,8->.19f;2,7,9->.81f;else->.5f}
                 val y=when(i){3,6,7->.19f;4,8,9->.81f;else->.5f}
                 if(w>=h)region(x,y) else region(y,x)
             }
         }
         var local=inspect(tile)
+        if(old==null && candidate==null){
+            // Tiny, isolated detections on a texture (e.g. windows on a
+            // building) must agree with a second crop before starting a mask.
+            local=local.mapNotNull { a->
+                val width=span(a)
+                if(width>=19f || span(a,10,152)>=23f)a else {
+                    val tight=(width*3.6f).roundToInt().coerceIn(48,side)
+                    inspect(region(a[8],a[9],tight)).firstOrNull{
+                        hypot((it[8]-a[8])*w,(it[9]-a[9])*h)<.34f*width &&
+                            span(it)/width in .72f..1.40f
+                    }
+                }
+            }
+        }
         if(local.isEmpty() && old!=null && candidate==null && checked!=pts){
             // Only accept a tight retry close to the last confirmed nose,
             // and reject implausible changes of size during an occlusion.
@@ -117,6 +196,12 @@ class FaceSearch {
         val p=answer.firstOrNull()
         if(p!=null){
             index=0
+            if(pose.direction(p,w,h)!=0){
+                pose.search(w,h,pts,answer,scan)?.let{
+                    locked=null;prior=null
+                    return it
+                }
+            }
             if(small(p)){
                 prior=p;seen=pts
                 locked=if(covers(tile,p))tile else region(p[8],p[9])
