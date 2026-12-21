@@ -2,7 +2,7 @@
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.9.0`，版本号为 `22`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.9.0`，版本号为 `22`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -56,6 +56,33 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ## 4. 构建和签名正式版
 
+### 一次完成签名、打包和发布
+
+本地使用 Python 3.10 及以上、JDK 17、Android Build Tools 35.0.0、GnuPG、GNU sha256sum、Git、curl 和 GitHub CLI。GitHub 侧需要仓库写入权限以及可运行的 Actions。先在仓库外准备原恢复码文件。已有原密钥库时可改设第 4.3 节的两个文件路径变量。所有变量只填写路径。
+
+```sh
+export LUMINA_RECOVERY_FILE="$HOME/SuYan-recovery.txt"
+python3 -m unittest tools.test_release
+python3 tools/release.py
+```
+
+默认只在本机运行。脚本核对 `SHA256SUMS`、运行单元测试、生成 Release APK、检查原证书、执行对齐和签名，并验证 APK 包名、版本、ZIP、16 KB 对齐及 v2/v3 签名。产物为 `app/build/outputs/apk/release/SuYan-版本号.apk` 和同名 `.apk.sha256`。临时解密目录在签名后清理。已缓存 Gradle 依赖时可加 `--offline`。
+
+发布应用新版本时先递增版本名及版本号，完成测试、更新文档、提交并推送 `main`。确认工作区干净后执行以下命令。发布说明文件为准备公开的 Markdown，可放在仓库外，省略 `--notes` 时使用最新提交标题。
+
+```sh
+python3 tools/release.py --publish --notes "$HOME/release-notes.md"
+```
+
+- [发布脚本](tools/release.py)核对本地与远端主分支、APK 内的 Git 提交号和已发布的版本号。标签使用 `v版本号`，遇到已有标签即停止。不要用这个命令重新发布已存在的版本。
+- 签名只在构建机上完成。脚本在独立的 `apk` 分支写入正式 APK 和校验文件。以固定提交地址下载并比对两个文件，再为原始源码提交创建 GitHub Release。普通 Git 单文件上限为 100 MiB。只需源码时可用 `git clone --single-branch --branch main https://github.com/xhzren/SuYan.git`。
+- [附件工作流](.github/workflows/attach-apk.yml)在发布事件触发后，从发布说明的固定地址下载文件并校验签名、包名、版本号、SHA-256 和 ZIP 对齐。工作流只使用 GitHub 自带的短期令牌，不需要恢复码或私钥。脚本等待并核对两个正式附件的大小和摘要。单独推送源码不会触发签名或发布。
+- 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
+
+```sh
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.9.0'
+```
+
 ### 4.1 发布配置
 
 要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.9.0 使用 22，后续发布请使用大于 22 的版本号。
@@ -70,7 +97,7 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 换环境恢复签名
 
-仓库中的[签名备份](signing/lumina-signing.tar.asc)包含原密钥库 `personal.p12` 和签名口令文件 `key.pass`，整个归档由 GnuPG 加密。**恢复码文件 `SuYan-recovery.txt` 由密钥持有人单独保管**。拿到恢复码的人可以使用这份公开备份签发应用更新，请把它保存在密码管理器或受控的离线存储中。
+仓库中的[公开证书](signing/lumina-release.crt)用于核对原签名。[签名备份](signing/lumina-signing.tar.asc)包含原密钥库 `personal.p12` 和签名口令文件 `key.pass`，整个归档由 GnuPG 加密。**恢复码文件 `SuYan-recovery.txt` 由密钥持有人单独保管**。拿到恢复码的人可以使用这份公开备份签发应用更新，请把它保存在密码管理器或受控的离线存储中。
 
 在可信设备上安装 GnuPG 2.4 或更新版本。用安全方式把恢复码文件放到仓库外，例如 `$HOME/SuYan-recovery.txt`。下例在项目根目录用 Bash 运行，适用于 Linux 和 macOS。已有 `$HOME/.lumina-signing` 目录时，命令会停止以避免覆盖。
 
@@ -166,7 +193,7 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 - 新增 Maven Central 依赖 `com.microsoft.onnxruntime:onnxruntime-android:1.20.0`。首次构建请联网，已有完整缓存后可执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleDebug assembleRelease`。未新增系统权限，SDK 与 ABI 不变。
 - `sha256sum -c SHA256SUMS` 检查新增的 `sface.onnx` 和 `selfie.tflite`。APK 内的人脸检测、识别和分割模型均与仓库原文件相同。109 项单测与五组图形检查通过，详见[开发指南](DEVELOPMENT.md)。
 - 原证书签名的 APK 已核对包名 `cn.lumina.player`、版本名 `0.9.0`、版本号 `22`，通过 ZIP 完整性、16 KB ZIP 对齐和 v2、v3 签名验证。未在实体手机上覆盖安装。角色库数据与 Android Keystore 绑定，升级时请保持相同签名并直接覆盖，卸载会清除角色。
-- 本次签名 APK 的 SHA-256 为 `244c3083868a9b483f22af50e84e9d927cb124b46f84084b91b8c91b89c68304`。
+- [0.9.0 正式 APK](https://github.com/xhzren/SuYan/releases/download/v0.9.0/SuYan-0.9.0.apk) 的 SHA-256 为 `244c3083868a9b483f22af50e84e9d927cb124b46f84084b91b8c91b89c68304`。
 
 ## 0.8.7 构建核对
 

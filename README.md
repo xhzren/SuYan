@@ -2,6 +2,8 @@
 
 **映柔 · Lumina 0.9.0**　Android 视频美颜播放器
 
+**[下载最新正式版](https://github.com/xhzren/SuYan/releases/latest)**　展开 Assets，下载 `SuYan-版本号.apk`。同签名版本可直接覆盖安装。需要核验文件时可同时下载 `.apk.sha256`，证书指纹见[构建和签名](BUILD.md#41-发布配置)。
+
 新增[角色库](#角色库)。导入一人多张照片，在播放器和悬浮美颜中只处理选中的角色。默认保持全部人脸模式。版本号 22 可覆盖同签名旧版。
 
 [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)

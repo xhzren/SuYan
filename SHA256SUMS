@@ -6,3 +6,5 @@
 1efbf7854a6df574bebe3b6f64da5fe60eccd673a16ec8c830087247915a7a3e  app/src/main/assets/motion/slots.json
 2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a  app/src/main/assets/sface.onnx
 c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0  app/src/main/assets/selfie.tflite
+2ef2baad1723e3ff24d5baaa7ac545570996bb151f99850889bbd17c8226db9b  signing/lumina-release.crt
+217ef3c775577637425223f7b60589d2418a93ebd8b3cee647d3130c0396d55f  signing/lumina-signing.tar.asc

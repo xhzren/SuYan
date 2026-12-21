@@ -31,10 +31,6 @@ jobs:
           gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
           jq -e '.draft == false and .prerelease == false' release.json > /dev/null
           apk="SuYan-${TAG#v}.apk"
-          if jq -e --arg name "$apk" '.assets[] | select(.name == $name and .state == "uploaded")' release.json > /dev/null; then
-            echo '已有 APK，保留现有附件。'
-            exit 0
-          fi
           base=$(jq -r .body release.json | grep -Eo 'https://raw\.githubusercontent\.com/xhzren/SuYan/[a-f0-9]{40}' | sort -u)
           [[ "$base" =~ ^https://raw\.githubusercontent\.com/xhzren/SuYan/[a-f0-9]{40}$ ]]
           for file in "$apk" "$apk.sha256"; do
@@ -47,4 +43,13 @@ jobs:
           "$bt/aapt" dump badging "$apk" > info.txt
           head -1 info.txt | grep -F "package: name='cn.lumina.player' " | grep -F "versionName='${TAG#v}'"
           "$bt/zipalign" -c -P 16 4 "$apk"
-          gh release upload "$TAG" "$apk" "$apk.sha256"
+          for file in "$apk" "$apk.sha256"; do
+            if jq -e --arg name "$file" '.assets[] | select(.name == $name)' release.json > /dev/null; then
+              digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              jq -e --arg name "$file" --arg digest "$digest" \
+                '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest)' release.json > /dev/null
+              echo "已存在且内容一致，保留 $file"
+            else
+              gh release upload "$TAG" "$file"
+            fi
+          done
