@@ -52,7 +52,6 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     private val ctx=context.applicationContext
     private val queue=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean()
-    internal val analyzing get()=busy.get()
     @Volatile var ready=false
     @Volatile internal var results:Results?=null
     private var engine: FaceLandmarker?=null
@@ -163,9 +162,8 @@ class FaceMesh(requireFace:Boolean=false) {
     private val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
     private val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
     @JvmOverloads
-    fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide,
-               displayTime:Long=pts):Boolean {
-        val points=tracking.resolve(s,pts,w,h,target,displayTime)
+    fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide):Boolean {
+        val points=tracking.resolve(s,pts,w,h,target)
         content=tracking.rect
         fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
         for(t in points) {

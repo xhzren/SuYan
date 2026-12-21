@@ -34,16 +34,9 @@ internal class FrameTimeline {
     // completion must not drain the one-frame queue while samples are flowing.
     fun captureIdle(elapsed:Long):Boolean = latest>=0 && elapsed-wall>=IDLE_MS
 
-    // Before latching the *next* shared image, allow the analysis already
-    // in flight to finish. The limit is relative to the producer latch, not
-    // the last wakeup, so a stalled worker cannot keep extending the wait.
-    fun remainingAnalysisMs(elapsed:Long):Long =
-        if(latest<0)0L else (ANALYSIS_MS-(elapsed-wall)).coerceIn(0L,ANALYSIS_MS)
-
     companion object {
         const val SAMPLE_MS=33L
         const val IDLE_MS=160L
-        const val ANALYSIS_MS=85L
     }
 }
 

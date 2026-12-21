@@ -1,6 +1,8 @@
 # SuYan
 
-**映柔 · Lumina 0.8.4**　Android 视频美颜播放器
+**映柔 · Lumina 0.8.1**　Android 视频美颜播放器
+
+本次恢复 0.8.1，高清稳定模式已移除字幕保护。已安装 0.8.2 至 0.8.4 的用户，请使用原签名的版本号 18 安装包，无需卸载。参见[覆盖安装包构建步骤](BUILD.md#081-覆盖安装包)。
 
 [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
 
@@ -29,11 +31,7 @@
 3. **要滑动换视频或操作播放控件，先轻点画面或悬浮球返回原应用，操作完再点球恢复预览。** 不透明画面会接收触摸，首次点击不会传给原应用。深色悬浮球表示暂停或正在等待共享应用。
 4. 拖动悬浮球可以挪开它。长按可换风格、查看采样尺寸和采样帧率，或选「结束共享」。手动暂停时断开取帧，仍保留共享授权。切换到敏感内容前请结束共享。
 
-**字幕保护默认关闭。** 开关两种状态下都使用同一套人脸跟踪。移动和侧脸时，眼部位置跟随当前画面，脸型和美颜强度平滑过渡。低头或被遮挡后重新识别到人脸时，美颜逐渐恢复。如果字幕或按钮贴近人脸时也跟着变形，可长按悬浮球，点「字幕保护 · 关」开启，点「字幕保护 · 开」关闭。结束本次共享后恢复关闭。
-
-开启后，识别出的字幕、图标和进度条区域保留同帧原画，周围逐渐减弱美颜。此功能只分析画面特征，不读取文字内容。它会额外处理一张小图，可能降低流畅度。小字、半透明元素可能漏检，眉眼、发丝也可能被误判。若局部美颜不稳定，请关闭此选项，必要时使用原应用的清屏功能。
-
-预览和内置播放器一样缓存一帧，整幅画面一起更新。采样间隔至少约 33 毫秒。检测尚未完成时会短暂保留上一幅完整画面，减少移动时交替使用新旧定位造成的跳变。等待期限为上次采样后 85 毫秒，较慢的手机上采样帧率可能降低。帧率只统计新采样，静止时可以降至零。声音仍来自原应用，可能比画面略早。分屏、小窗、受保护的内容和禁用悬浮窗的应用不适用。
+预览和内置播放器一样缓存一帧，整幅画面一起更新。采样间隔至少约 33 毫秒，优先保持稳定。帧率只统计新采样，静止时可以降至零。声音仍来自原应用，可能比画面略早。分屏、小窗、受保护的内容和禁用悬浮窗的应用不适用。
 
 「高清稳定模式 · Root 线程调度」使用相同的共享和画面处理流程。仅在主动选择并确认后，通过 su 尝试提高映柔自身渲染线程的优先级。失败时沿用普通调度。免 Root 入口无需此授权。
 
@@ -113,12 +111,11 @@
 | InPlaceOverlay.kt、LivePolicy.kt、RenderPriority.kt | 高清稳定模式、悬浮球、尺寸校验、帧率统计和可选线程调度 |
 | OverlayWindow.kt、OverlayBounds.kt、AppPicker.kt | 悬浮预览、区域选择、窗口布局、裁剪与妆容调节 |
 | BeautyPanel.kt、PreviewTile.kt | 美颜面板、风格卡片、妆容图标与强度滑杆 |
-| ScreenGuard.kt、SCREEN_SAMPLE.frag | 高清稳定模式的笔画和图标检测、局部避让和保护范围恢复 |
 | Film.kt、Graphics.kt | 解码表面、纹理、缩小取样、脸部蒙版、引导滤波、合成与显示 |
 | Look.kt、Makeup.kt | 风格、单项范围、妆容选择与记忆、总强度和扩展参数的传递顺序 |
 | VideoWindow.kt、VideoGestures.kt | 画面裁剪、手势焦点、分屏命中与缩放还原 |
 | Portrait.kt、FaceSearch.kt | 异步 478 点检测、局部搜索、坐标还原、黑边识别、五官保护与形变参数 |
-| Tracking.kt、SharedMotion.kt、FrameTimeline.kt、Registration.kt | 轨迹筛选、高清预览轮廓平滑、帧时序和画面配准 |
+| Tracking.kt、FrameTimeline.kt、Registration.kt | 轨迹筛选与渐变、帧时序和画面配准 |
 | Motion.kt | 个人许可的运动估计和中间帧 |
 | app/src/main/assets/glsl | GLSL ES 3.00 着色器 |
 | tools/flow_graph.py | 构建并验证无学习参数的推理图模板。已有模板随包分发，安卓编译无需执行 |
@@ -128,7 +125,7 @@
 
 ## 桌面回放测试
 
-可选的测试环境为 Linux、Mesa EGL、JDK 17 和 Python 3.12。在工程根目录执行以下命令。需要可读的 Gradle 依赖缓存，输出目录须为新目录。建议用短小的 SDR 样片，通常长边不超过 1920 像素。高清共享回放支持长边至 3200 像素，较长视频可加 `--track-only` 避免写入大量 PNG。
+可选的测试环境为 Linux、Mesa EGL、JDK 17 和 Python 3.12。在工程根目录执行以下命令。需要可读的 Gradle 依赖缓存，输出目录须为新目录。建议用短小的恒定帧率 SDR 样片，长边不超过 1920 像素。
 
 ```sh
 ./gradlew compileDebugKotlin
@@ -137,21 +134,16 @@ python tools/verify_shaders.py
 python tools/check_display.py
 python tools/check_capture.py
 python tools/check_layer.py
-python tools/check_guard.py
 python tools/check_youth.py
 python tools/replay.py sample.mp4 frames --preset 经典
 python tools/replay.py sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 python tools/replay.py sample.mp4 layer --preset 冻龄 --check-layer
-python tools/replay.py sample.mp4 shared --preset 冻龄 --shared --sample-ms 65
-python tools/replay.py sample.mp4 protected --preset 冻龄 --shared --captions --sample-ms 65
 python tools/replay.py sample.mp4 mix --preset 童真 --eye ice --strength 73 --lip orange --lip-strength 63 --blush frost --blush-strength 35 --contour glow --contour-strength 40
 ```
 
-第三条回放命令统计高清稳定模式下有有效人脸和使用原画的帧数。第四条回放默认的高清稳定模式，第五条开启字幕保护。可对比两次回放的画面和 `tracking.csv`，确认保护只影响局部画面。第六条在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
+第三条回放命令统计高清稳定模式下有有效人脸和使用原画的帧数。第四条回放命令在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
 
-Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、脸宽和跟踪强度。最后四列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数、实际瘦脸系数和带强度的正脸权重。日志含面部位置，应按个人数据保存。第二条回放命令每隔至少 66 毫秒才执行一次检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
-
-共享回放优先使用录屏的实际时间戳。`--sample-ms` 控制检测间隔，`--lag-ms` 模拟检测结果在待显示帧之后才到达的额外延迟（0 至 500 毫秒）。日志中的 `detection_ms` 记录最近送检的帧时间。具体测试方法见[高清稳定模式回归记录](DEVELOPMENT.md#084-移动与侧脸稳定性)。
+Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、脸宽和跟踪强度。最后三列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数和实际瘦脸系数。日志含面部位置，应按个人数据保存。第二条回放命令每隔至少 66 毫秒才执行一次检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
 
 此前的小脸测试详见 [0.3.1 回放记录](SMALL_FACES.md)。[0.3.0 记录](STABILITY.md)中的稀疏回放采用旧方法，先对所有帧执行模型，再筛选送入跟踪器的结果。
 

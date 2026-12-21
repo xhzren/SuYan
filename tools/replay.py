@@ -144,30 +144,16 @@ def draw(dest, name, **args):
 
 
 def allocate(width, height):
-    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte, analysis, clearance
+    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte
     w, h = width, height
     r = min(1, 480 / max(w, h))
     x, y = max(4, int(w * r + 0.5)), max(4, int(h * r + 0.5))
     raw, out = Frame(w, h), Frame(w, h)
     tmp, aux, mean, ab = (Frame(x, y, True) for _ in range(4))
     matte = Frame(x, y)
-    analysis = Frame(x, y)
-    clearance = Frame(max(1, x//3), max(1, y//3))
 
 
-def screen_sample(im):
-    raw.upload(im)
-    draw(analysis, "SCREEN_SAMPLE", Src=raw, Step=(1/x, 1/y))
-    data = glReadPixels(0, 0, x, y, GL_RGBA, GL_UNSIGNED_BYTE)
-    return np.frombuffer(data, np.uint8).reshape(y, x, 4)
-
-
-def read_clearance(stream):
-    data = stream.read(clearance.w * clearance.h)
-    return np.frombuffer(data, np.uint8).reshape(clearance.h, clearance.w)
-
-
-def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style, field=None):
+def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -182,8 +168,6 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     radius = max(2.8, min(22, height * 0.015))
     draw(tmp, "NEIGHBOURS", Src=raw, Radius=(radius / w, radius / h))
     mask(matte, parts)
-    if field is not None:
-        clearance.upload(cv2.cvtColor(field, cv2.COLOR_GRAY2BGR))
     draw(
         out,
         "FINAL_FRAG",
@@ -191,8 +175,6 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Mean=mean,
         AB=ab,
         Mask=matte,
-        Guarded=int(field is not None),
-        Clearance=clearance,
         Fine=tmp,
         Content=tuple(bounds),
         SrcSize=(w, h),
@@ -217,7 +199,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     return out.read()
 
 
-def mesh_command():
+def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None, check_layer=False):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -228,18 +210,9 @@ def mesh_command():
         )
     )
     cp = os.pathsep.join([str(root / "app/build/tmp/kotlin-classes/debug"), str(lib)])
-    return ["java", "-cp", cp, str(root / "tools/MeshStream.java")]
-
-
-def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None, check_layer=False, captions=False, lag_ms=0):
-    args = mesh_command() + [preset]
+    args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
     if check_layer:
         args.insert(1, "-Dlumina.checkLayer=true")
-        args.insert(1, f"-Dlumina.lagMs={lag_ms}")
-    if captions:
-        if not check_layer:
-            raise ValueError("Caption protection requires shared playback")
-        args.insert(1, "-Dlumina.captions=true")
     selections = dict(cosmetics or {})
     if eye is not None:
         selections["eye"] = (eye, strength)
@@ -249,14 +222,11 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     if not cap.isOpened():
         raise ValueError("Cannot open input")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
-    size = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    limit = 3200 if check_layer else 1920
-    if max(size) > limit:
-        raise ValueError(f"Use an SDR input with long edge <={limit}px")
-    allocate(*size)
-    # A large shared input uses four bilinear taps like DECODE on Android.
-    # SCREEN_SAMPLE has the same RGB taps and keeps graphics in alpha.
-    prefilter = check_layer and w > 2*x and h > 2*y
+    allocate(
+        int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    )
+    if max(w, h) > 1920:
+        raise ValueError("Use an SDR input with long edge <=1920px")
     dest.mkdir(parents=True, exist_ok=False)
     opts = vision.FaceLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(
@@ -275,7 +245,6 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     )
     count = 0
     last = -sample_ms
-    previous_ms = -1
     with (
         (dest / "tracking.csv").open("w", encoding="utf-8") as log,
         vision.FaceLandmarker.create_from_options(opts) as detector,
@@ -294,7 +263,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         def arr():
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
-        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,front\n")
+        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
         while True:
@@ -302,19 +271,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             if not ok:
                 break
             t = round(1000 * count / fps)
-            if check_layer:
-                recorded = cap.get(cv2.CAP_PROP_POS_MSEC)
-                if np.isfinite(recorded) and round(recorded) > previous_ms:
-                    t = round(recorded)
-                previous_ms = t = max(t, previous_ms+1)
-            graphics = screen_sample(im) if prefilter or captions else None
-            if prefilter:
-                rgba = graphics.copy()
-                rgba[:, :, 3] = 255
-                sample = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
-            else:
-                sample = cv2.resize(im, (x, y))
-                rgba = cv2.cvtColor(sample, cv2.COLOR_BGR2RGBA)
+            sample = cv2.resize(im, (x, y))
             update = t - last >= sample_ms
             j.stdin.write(struct.pack(">6i", w, h, t, x, y, 0 if update else -1))
             count_faces, passes = -1, 0
@@ -343,20 +300,17 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                         )
                     j.stdin.flush()
                 count_faces = get(">i")
-            j.stdin.write(rgba.tobytes())
-            if captions:
-                j.stdin.write(graphics.tobytes())
+            j.stdin.write(cv2.cvtColor(sample, cv2.COLOR_BGR2RGBA).tobytes())
             j.stdin.flush()
             if get(">?"):
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
-                field = read_clearance(j.stdout) if captions else None
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles, field=field)
-                log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{pose[14]}\n")
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles)
+                log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
-                log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0,0\n")
+                log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
             if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1
@@ -376,12 +330,8 @@ if __name__ == "__main__":
         "--preset", default="高级", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
-    ap.add_argument("--lag-ms", type=int, default=0, help="extra result delay past the shared display frame (ms)")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
-    modes = ap.add_mutually_exclusive_group()
-    modes.add_argument("--check-layer", action="store_true", help="report shared playback counts without PNGs")
-    modes.add_argument("--shared", action="store_true", help="render stable shared playback")
-    ap.add_argument("--captions", action="store_true", help="enable optional protection with --shared")
+    ap.add_argument("--check-layer", action="store_true", help="report full-frame beauty and original counts without PNGs")
     ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
     ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
     options = {
@@ -393,10 +343,6 @@ if __name__ == "__main__":
         ap.add_argument("--" + slot, choices=choices)
         ap.add_argument("--" + slot + "-strength", type=int, metavar="0..100")
     args = ap.parse_args()
-    if args.captions and not args.shared:
-        ap.error("--captions requires --shared")
-    if not 0 <= args.lag_ms <= 500 or (args.lag_ms and not (args.shared or args.check_layer)):
-        ap.error("--lag-ms requires shared playback and a value from 0 to 500")
     cosmetics = {}
     for slot in options:
         style = getattr(args, slot)
@@ -410,4 +356,4 @@ if __name__ == "__main__":
     if args.sample_ms < 0:
         ap.error("--sample-ms must be nonnegative")
     run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer or args.shared, args.captions, args.lag_ms)
+        args.eye, args.strength, cosmetics, args.check_layer)

@@ -9,8 +9,7 @@ uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
-uniform bool uExtended, uGuarded;
-uniform sampler2D uClearance;
+uniform bool uExtended;
 uniform vec4 uAdjust[6], uFeatures[4];
 uniform int uFaceCount, uEyeStyle, uLipStyle, uBlushStyle, uContourStyle;
 const int CORAL=1, GRAPEFRUIT=2, ROSE=3, ORANGE=4, VINTAGE=5;
@@ -269,20 +268,6 @@ void main(){
         delta=rot*local;
     }
     if(zone<=0.)return;
-    float blend=1.;
-    if(uGuarded){
-        // No contour multiplier. A clear pixel must use the same inverse
-        // transform as normal playback, even on the edge of a moving face.
-        float field=texture(uClearance,vUv).r;
-        if(field<1.){
-            float room=field*(255./8.)-1.15;
-            if(room<=0.)return;
-            vec2 grid=vec2(textureSize(uClearance,0));
-            float travel=length(delta*uOutTexel*grid);
-            delta*=smoothstep(0.,max(2.25,2.5*travel),room);
-            blend=smoothstep(0.,1.15,room);
-        }
-    }
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
     // A saturating displacement has bounded slope at the crop edge.
@@ -365,6 +350,5 @@ void main(){
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
     }
-    if(blend<1.)col=mix(src,clamp(col,0.,1.),blend);
     o=vec4(clamp(col,0.,1.),1.);
 }

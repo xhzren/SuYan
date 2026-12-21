@@ -27,7 +27,6 @@ internal class InPlaceOverlay(
     private val ball=ctx.symbol("beauty","轻触切换预览与原应用，长按设置",ink,24)
     private val d=ctx.dp(46)
     private var enabled=true
-    private var captions=false
     private var visible=true
     private var closed=false
     private var connected=false
@@ -208,11 +207,6 @@ internal class InPlaceOverlay(
         resolution=line.put(ctx.label("",13,accent,true),F,30)
         sampling=line.put(ctx.label("",12,dim),F,24)
         refresh()
-        option(if(captions)"字幕保护 · 开" else "字幕保护 · 关"){
-            captions=!captions
-            film.protectCaptions(captions)
-            toast(if(captions)"本次已开启字幕保护，可能影响流畅度" else "已关闭字幕保护")
-        }
         option("结束共享",stop)
         for((key,look) in Look.looks){
             option(if(key==style)"✓  $key" else key){

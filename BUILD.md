@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.8.4
+# 构建和安装映柔 0.8.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.4`，版本号为 `17`。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.1`。原工程的版本号为 `14`，本次[覆盖安装包](#081-覆盖安装包)使用 `18`。
 
 ## 1. 准备环境
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.4 的版本号是 17，后续发布使用更高的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。本次 0.8.1 覆盖安装包已使用 18，后续发布请使用大于 18 的版本号。
 
-| 配置项 | 0.4.0 至 0.8.4 的发布配置 |
+| 配置项 | 0.4.0 至 0.8.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -161,29 +161,27 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
 
-## 0.8.4 构建核对
+## 0.8.1 覆盖安装包
 
-包名 `cn.lumina.player`，版本名 0.8.4，版本号 17。SDK、模型、ABI 及权限未变。免 Root 与可选 Root 线程调度使用相同的处理逻辑。
+应用源码、测试、工具和构建配置已恢复到 [0.8.1 的提交](https://github.com/xhzren/SuYan/commit/ff9ba7614958d71d0a3868eec642283e23b75711)。直接构建的版本号为 14，Android 会阻止它覆盖安装在 0.8.2 至 0.8.4 上。需要覆盖安装时，在第 4.2 节使用以下命令。临时 Gradle 脚本仅为这次构建设置版本号 18，桌面名称、版本名、包名和签名密钥保持原样。
 
-1. 执行 `sha256sum -c SHA256SUMS` 和 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleDebug assembleRelease`，95 项测试全部通过。首次下载依赖请省略 `--offline`。
-2. 按[桌面回放测试](README.md#桌面回放测试)检查着色器和画面。可用 `python tools/replay.py sample.mp4 lag --shared --captions --preset 高级 --sample-ms 95 --lag-ms 31 --track-only` 复查稀疏检测和迟到结果。输出目录须为新目录。[回放结果与限制](DEVELOPMENT.md#084-移动与侧脸稳定性)。
-3. 按第 4 节使用原密钥签名。已核实证书与 0.8.3 相同，支持覆盖安装。v2、v3 签名、16 KB ZIP 对齐、压缩包完整性和包内 13 个着色器内容校验通过。本次签名 APK 的 SHA-256 为 `cc4b5da355f32690be19e22aa3e30aa4b5d11af2ab2beb8f89610b989d6d697f`。
+```bash
+work=$(mktemp -d)
+cat > "$work/install.gradle" <<'EOF'
+gradle.beforeProject { p ->
+    if (p.path == ':app') {
+        p.pluginManager.withPlugin('com.android.application') {
+            p.androidComponents.finalizeDsl { dsl ->
+                dsl.defaultConfig.versionCode = 18
+            }
+        }
+    }
+}
+EOF
+./gradlew --init-script "$work/install.gradle" assembleRelease
+```
 
-## 0.8.3 构建核对
-
-包名 `cn.lumina.player`，版本名 0.8.3，版本号 16。沿用 0.8.2 的 SDK、模型和权限。高清稳定模式默认关闭字幕保护，无需迁移设置。
-
-1. 执行 `sha256sum -c SHA256SUMS` 和 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleDebug assembleRelease`。使用本机已缓存的依赖，87 项测试通过，调试包和发布包均构建成功。首次下载依赖请省略 `--offline`。
-2. 完成[桌面回放测试](README.md#桌面回放测试)中的着色器和采集、显示、妆容、字幕检查。用 `--shared` 回放默认路径，另加 `--captions` 测试可选保护。对比方法见[开发指南](DEVELOPMENT.md#083-恢复高清稳定模式的人脸稳定性)。
-3. 按第 4 节签名，核实发布证书与 0.8.1、0.8.2 均相同，支持覆盖安装。v2、v3、16 KB ZIP 对齐、压缩包完整性以及 APK 内 13 个着色器文件的内容校验均通过。本次签名 APK 的 SHA-256 为 `8e91e3105d405cddced719d9e1a41a06201310613d95535369011924bd25f5e9`。
-
-## 0.8.2 构建核对
-
-包名 `cn.lumina.player`，版本名 0.8.2，版本号 15。沿用 0.8.1 的 SDK、模型和清单权限。两个高清稳定模式入口默认启用字幕与图标保护，无需额外模型文件。
-
-1. 执行 `sha256sum -c SHA256SUMS` 和 `./gradlew testDebugUnitTest assembleDebug assembleRelease`。本次使用离线缓存，86 项单元测试全部通过。
-2. 在[桌面回放环境](README.md#桌面回放测试)中执行 `python tools/check_guard.py`。该脚本依赖上一步生成的 Kotlin 调试类，覆盖移动文字、按钮、进度条、未遮挡脸颊和保护解除。用 `python tools/replay.py sample.mp4 result --preset 冻龄 --shared --sample-ms 65` 复查实拍片段，输出目录须为新目录。
-3. 按第 4 节签名。已核实发布证书与 0.8.1 一致，v2、v3、16 KB ZIP 对齐及压缩包完整性校验通过，包内 13 个着色器文件与工程一致。可覆盖同签名旧版。详细结果与限制见[开发指南](DEVELOPMENT.md#082-字幕与图标保护)。
+随后直接按第 4.3 节签名，期间不要再运行默认的 `assembleRelease`。使用 `aapt dump badging` 核实包名为 `cn.lumina.player`、版本名为 `0.8.1`、版本号为 `18`。证书指纹应与第 4.1 节一致。
 
 ## 0.8.1 构建核对
 
