@@ -1,0 +1,252 @@
+package cn.lumina.player
+
+import android.app.*
+import android.content.*
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.*
+import android.text.InputFilter
+import android.view.*
+import android.widget.*
+import java.util.concurrent.Executors
+import kotlin.math.min
+
+@Suppress("DEPRECATION")
+class RoleActivity:Activity(){
+    private lateinit var root:FrameLayout
+    private val worker=Executors.newSingleThreadExecutor()
+    private var waitingForStore:List<Uri>?=null
+    private val changed:()->Unit={
+        val pending=waitingForStore
+        if(pending!=null){
+            waitingForStore=null
+            busy=false
+            render()
+            if(RoleStore.book!=null)importPhotos(pending)
+        }else if(!busy)render()
+    }
+    private var busy=false
+    private var pendingId:String?=null
+    private var pendingName=""
+    private val ready get()=!isDestroyed && !isFinishing
+
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        pendingId=state?.getString("id")
+        pendingName=state?.getString("name").orEmpty()
+        root=FrameLayout(this).apply{setBackgroundColor(ink)}
+        setContentView(root)
+        root.setOnApplyWindowInsetsListener{view,insets->
+            if(Build.VERSION.SDK_INT>=30){
+                val a=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(a.left,a.top,a.right,a.bottom)
+            }
+            insets
+        }
+        if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false)
+        root.requestApplyInsets()
+        RoleStore.watch(this,changed)
+        render()
+    }
+    override fun onSaveInstanceState(out:Bundle){
+        super.onSaveInstanceState(out)
+        out.putString("id",pendingId);out.putString("name",pendingName)
+    }
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){
+        super.onConfigurationChanged(newConfig)
+        if(!busy)render()
+    }
+    override fun onDestroy(){
+        RoleStore.unwatch(changed);worker.shutdownNow();super.onDestroy()
+    }
+    private fun alert(title:String,message:String){
+        if(ready)AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton("知道了",null).show()
+    }
+    private fun note(s:String)=label(s,13,dim).apply{
+        setSingleLine(false);gravity=Gravity.START;setLineSpacing(dp(5).toFloat(),1f)
+    }
+    private fun render(){
+        if(!ready)return
+        root.removeAllViews()
+        val book=RoleStore.book
+        val selected=book?.current
+        val page=row(true)
+        root.addView(page,FrameLayout.LayoutParams(dp(min(540,resources.configuration.screenWidthDp)),F,Gravity.CENTER))
+        val bar=page.put(row(),F,62)
+        bar.gap(6)
+        bar.put(symbol("back","返回").tap{finish()},48,48)
+        bar.put(label("角色库",21,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,48,1f)
+        if(book!=null)bar.put(label("＋  新建",14,accent,true).tap(plum,18){editName(null)},90,38)
+        bar.gap(18)
+        val list=row(true).apply{setPadding(dp(18),dp(6),dp(18),dp(24))}
+        page.put(ScrollView(this).apply{addView(list)},F,0,1f)
+        if(book==null){
+            list.put(note(if(RoleStore.failed)"读取失败，已暂停角色美颜并保留原画。" else "正在打开角色库…"),F)
+            if(RoleStore.failed){
+                list.gap(18)
+                list.put(label("重新读取",15,accent,true).tap(plum){RoleStore.load();render()},F,48)
+                list.gap(12)
+                list.put(label("清空损坏的角色库",14,dim).tap{
+                    AlertDialog.Builder(this).setTitle("清空本机角色库？")
+                        .setMessage("所有角色将永久删除，并恢复为全部人脸。")
+                        .setPositiveButton("清空"){_,_->save(null,Catalog())}.setNegativeButton("取消",null).show()
+                },F,48)
+            }
+            return
+        }
+        val card=list.put(row(true),F)
+        card.background=shape(plum,22,0x30c3a7ff)
+        card.setPadding(dp(18),dp(16),dp(18),dp(18))
+        val line=card.put(row(),F,32)
+        line.put(symbol("beauty","美颜范围",accent,19),22,26)
+        line.gap(7)
+        line.put(label("美颜范围",13,accent,true));line.gap()
+        if(selected!=null)line.put(label("恢复全部",13,pop,true).tap{save(book,book.copy(selected=null))},76,32)
+        card.put(label(selected?.let{"仅  "+it.name}?:"全部人脸",23,paper,true)
+            .apply{gravity=Gravity.CENTER_VERTICAL},F,42)
+        card.gap(4)
+        card.put(note(if(selected!=null)"播放器和悬浮美颜只处理选中的角色。未匹配时显示原画。"
+            else "选中一个角色后，播放器和悬浮美颜将只处理该角色。"),F)
+        list.gap(22)
+        val title=list.put(row(),F,36)
+        title.put(label("我的角色",16,paper,true));title.gap(8);title.put(label(book.roles.size.toString(),13,dim))
+        title.gap();title.put(label("仅本机保存",12,dim))
+        list.gap(8)
+        if(book.roles.isEmpty()){
+            val empty=list.put(row(true),F)
+            empty.background=shape(tile,20)
+            empty.setPadding(dp(20),dp(23),dp(20),dp(20))
+            empty.put(symbol("role","创建角色",accent,42),60,58)
+            empty.put(label("从一张正脸照开始",18,paper,true),F,40)
+            empty.put(note("选择清晰的单人照，可再加入左右侧脸。建议 3–5 张自然表情的照片，避免遮挡。"),F)
+            empty.gap(20)
+            empty.put(label("创建第一个角色",15,ink,true).tap(accent,24){editName(null)},F,48)
+        }
+        for(role in book.roles){
+            val on=role===selected
+            val item=list.put(row(),F,84)
+            item.background=shape(if(on)plum else tile,18,if(on)accent else 0)
+            item.gap(12)
+            val select=item.put(row(),0,72,1f)
+            select.put(ImageView(this).apply{
+                setImageBitmap(BitmapFactory.decodeByteArray(role.cover,0,role.cover.size))
+                background=shape(ink,26);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP
+            },52,52)
+            select.gap(12)
+            val text=select.put(row(true),0,60,1f)
+            text.put(label(role.name,16,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},F,30)
+            text.put(label("${role.photos.size} 张参考照",12,dim).apply{gravity=Gravity.CENTER_VERTICAL},F,22)
+            select.put(label(if(on)"✓ 已选" else "选用",13,if(on)accent else paper,true),60,40)
+            select.tap{if(!on)save(book,book.copy(selected=role.id))}
+            item.put(label("•••",16,dim,true).apply{contentDescription="管理"+role.name}.tap{manage(role)},44,48)
+            list.gap(10)
+        }
+        list.gap(16)
+        list.put(note("请只使用本人或已获授权的照片。人脸特征、三维轮廓和小头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+    }
+    private fun manage(role:Role){
+        AlertDialog.Builder(this).setTitle(role.name)
+            .setItems(arrayOf("补充参考照","重命名","删除角色")){_,choice->
+                when(choice){
+                    0->pick(role,role.name)
+                    1->editName(role)
+                    else->{
+                        val book=RoleStore.book?:return@setItems
+                        val hint=if(book.current===role)"\n删除后会恢复为全部人脸。" else ""
+                        AlertDialog.Builder(this).setTitle("删除「${role.name}」？")
+                            .setMessage("将移除此角色的头像、特征和脸型数据。此操作无法撤销。"+hint)
+                            .setPositiveButton("删除"){_,_->save(book,book.remove(role))}
+                            .setNegativeButton("取消",null).show()
+                    }
+                }
+            }.show()
+    }
+    private fun editName(role:Role?){
+        val book=RoleStore.book?:return
+        if(role==null && book.roles.size>=100){alert("角色库已满","最多保存 100 个角色。");return}
+        val input=EditText(this).apply{
+            setSingleLine();filters=arrayOf(InputFilter.LengthFilter(32))
+            hint="角色名称";setText(role?.name?:"角色 ${book.roles.size+1}");selectAll()
+        }
+        val box=FrameLayout(this).apply{setPadding(dp(20),dp(8),dp(20),0);addView(input)}
+        val dialog=AlertDialog.Builder(this).setTitle(if(role==null)"创建角色" else "重命名")
+            .setView(box).setNegativeButton("取消",null)
+            .setPositiveButton(if(role==null)"选择照片" else "保存",null)
+        if(role==null)dialog.setMessage("可多选 1–${MAX_PHOTOS} 张单人照。首张作为头像和匹配参考。建档成功后自动选用。")
+        val shown=dialog.show()
+        shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val name=input.text.toString().trim()
+            if(name.isEmpty() || book.roles.any{it!==role && it.name==name}){
+                input.error="请输入不重复的角色名称";return@setOnClickListener
+            }
+            shown.dismiss()
+            if(role==null)pick(null,name)
+            else save(book,book.save(Role(role.id,name,role.cover,role.photos),false))
+        }
+    }
+    private fun pick(role:Role?,name:String){
+        if(role?.photos?.size==MAX_PHOTOS){alert("参考照已满","每个角色最多保存 12 张参考照。");return}
+        pendingName=name;pendingId=role?.id
+        try{
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
+                type="image/*";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },101)
+        }catch(_:ActivityNotFoundException){alert("无法选择照片","请启用系统文件选择器。")}
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=101 || resultCode!=RESULT_OK || data==null || pendingName.isBlank())return
+        val uris=linkedSetOf<Uri>()
+        data.clipData?.let{clip->repeat(clip.itemCount){clip.getItemAt(it).uri?.let(uris::add)}}
+        data.data?.let(uris::add)
+        importPhotos(uris.toList())
+    }
+    private fun importPhotos(uris:List<Uri>){
+        val book=RoleStore.book
+        if(book==null){
+            if(!RoleStore.failed){waitingForStore=uris;loading("正在打开角色库…")}
+            return
+        }
+        val old=book.roles.firstOrNull{it.id==pendingId}
+        if(pendingId!=null && old==null)return
+        val room=MAX_PHOTOS-(old?.photos?.size?:0)
+        if(uris.size !in 1..room)return alert("请选择 1 至 ${room} 张照片","每个角色最多添加 12 张。")
+        val name=pendingName
+        val status=loading("正在加载本机模型…")
+        worker.execute {
+            try{
+                val (role,errors)=RoleImport.enroll(applicationContext,uris,old,name){i->
+                    runOnUiThread{status.text="正在分析照片  $i / ${uris.size}"}
+                }
+                runOnUiThread{if(ready)save(book,book.save(role,old==null),errors)}
+            }catch(e:Throwable){
+                runOnUiThread{
+                    if(ready){
+                        busy=false;render()
+                        alert("未保存照片",(e as? PhotoProblem)?.message?:"模型加载失败，请确认设备可用内存后重试。")
+                    }
+                }
+            }
+        }
+    }
+    private fun loading(message:String):TextView {
+        busy=true;root.removeAllViews()
+        val panel=row(true)
+        root.addView(panel,FrameLayout.LayoutParams(F,F))
+        panel.put(ProgressBar(this),36,36);panel.gap(18)
+        return panel.put(label(message,15,paper,true))
+    }
+    private fun save(base:Catalog?,next:Catalog,errors:List<String> = emptyList()){
+        loading("正在本机保存…")
+        RoleStore.update(base,next){ok->
+            if(ready){
+                busy=false;render()
+                if(!ok)alert("未保存","请确认设备存储空间充足，然后重试。")
+                else if(errors.isNotEmpty())alert("已保存有效照片，以下照片未添加",errors.joinToString("\n"))
+            }
+        }
+    }
+}

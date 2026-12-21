@@ -142,11 +142,16 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private lateinit var flowInput:Frame
     private lateinit var out:Array<Frame>
     private val fbos=ArrayList<Frame>()
+    private var roleTexture=0
+    private var uploaded:SkinMatte?=null
+    private var roleBook:Catalog?=null
+    private val roleChanged:()->Unit={if(!closed)requestRender()}
     private var field=0
     private var mix=0
 
     private fun info(msg:String){post{if(!closed)notice(msg)}}
     init{
+        RoleStore.watch(context,roleChanged)
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8,8,8,8,0,0)
         preserveEGLContextOnPause=true
@@ -178,6 +183,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         closed=true
         cancelCaptureCallbacks()
         legacy?.close()
+        RoleStore.unwatch(roleChanged)
         finder.close()
         queueEvent {
             st?.setOnFrameAvailableListener(null)
@@ -205,7 +211,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             decode=pass("DECODE");present=pass("PRESENT");copy=pass("COPY_FRAG")
             shrink=pass("DOWN_FRAG");box=pass("BOX_FRAG");coeff=pass("AB_FRAG");pores=pass("NEIGHBOURS")
             mask=pass("MASK_FRAG");beauty=pass("FINAL_FRAG");mid=pass("MID")
-            field=texture();mix=texture()
+            field=texture();mix=texture();roleTexture=texture();uploaded=null
+            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,256,256,0,GL_RED,GL_UNSIGNED_BYTE,null)
             createInput()
             glClearColor(0f,0f,0f,1f)
             Log.i("Lumina","Video shaders ready")
@@ -268,7 +275,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         matte=frame(x,y);flowInput=frame(48,48)
         lastAnalyze=-1;pairValid=false
     }
-    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame){
+    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,time:Long){
         val p=c.effective
         if(!valid || !c.on || c.amount==0){
             copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
@@ -293,6 +300,13 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             begin(o)
             sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
+            sampler("uRoleSkin",5,roleTexture)
+            if(skin!=null && skin!==uploaded){
+                glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,skin.bytes.duplicate())
+            }
+            uploaded=skin
+            val visibility=if(skin==null)0f else ((480f-(time-skin.time))/200f).coerceIn(0f,1f)
+            v("uRole",face.roleScale,visibility)
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
             f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
@@ -389,6 +403,14 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             lastEpoch=id;hasImage=false;resetTracking()
             if(live!=null)outputValid=false
         }
+        val book=RoleStore.book
+        if(roleBook!==book){
+            roleBook=book
+            // Keep the paused decoded frame. Invalidate all cached analysis,
+            // interpolation and output before repainting the new selection.
+            generation++;lastAnalyze=-1;count=0;guide=null;olderGuide=null
+            outputValid=false;pairValid=false;shownData=null;uploaded=null;model?.reset()
+        }
         val reader=legacy
         val incoming=pending.getAndSet(false)
         val pixelsIn=if(incoming)reader?.take() else null
@@ -451,7 +473,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val snapshot=guide?:Guide.from(pixels,small.w,small.h)
                 guide=snapshot
                 if(buffer!=null){
-                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot)
+                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot,book)
                     lastAnalyze=serial
                 }
             }
@@ -477,8 +499,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         // Reuse the matched pair on pan, zoom, comparison and long press.
         // A newly available detection for the paused frame still repaints it.
+        val skin=finder.roles.matte?.takeIf{it.token===data?.match?.token && target-it.time in 0L..480L}
         val last=shownControls
-        if(!moving && outputValid && data===shownData && last!=null &&
+        if(!moving && outputValid && skin===uploaded && data===shownData && last!=null &&
            last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
@@ -493,7 +516,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx
-        paint(out[shownIdx],c,valid,input)
+        paint(out[shownIdx],c,valid,input,skin,target)
         shownRaw=input.tex;shownControls=c;shownData=data
         outputValid=true
         displayed=target

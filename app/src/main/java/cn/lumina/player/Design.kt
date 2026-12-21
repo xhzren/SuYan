@@ -57,6 +57,10 @@ class Symbol(ctx:Context,name:String,color:Int,private val n:Int):View(ctx) {
         fun lines(vararg pt:Int){val a=Path();a.moveTo(pt[0].toFloat(),pt[1].toFloat());for(i in 2 until pt.size step 2)a.lineTo(pt[i].toFloat(),pt[i+1].toFloat());c.drawPath(a,p)}
         fun seg(a:Int,b:Int,d:Int,e:Int)=lines(a,b,d,e)
         when(glyph){
+            "role"->{
+                c.drawCircle(12f,7.5f,4f,p)
+                c.drawPath(Path().apply{moveTo(3f,21f);cubicTo(3f,11f,21f,11f,21f,21f);close()},p)
+            }
             "back"->lines(15,5,8,12,15,19)
             "next"->lines(9,6,15,12,9,18)
             "exit"->{seg(6,6,18,18);seg(6,18,18,6)}

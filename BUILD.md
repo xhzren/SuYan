@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.8.7
+# 构建和安装映柔 0.9.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.7`，版本号为 `21`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.9.0`，版本号为 `22`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
 
 ## 1. 准备环境
 
@@ -33,7 +33,7 @@ java -version
 
 Windows PowerShell 将下文的 `./gradlew` 替换为 `.\gradlew.bat`。Android Studio 用户可直接打开含 `settings.gradle` 的目录，等待 Gradle 同步完成后选择 app 运行。
 
-首次运行 Wrapper 会从 Gradle 下载发行包，依赖从 Google Maven 和 Maven Central 解析。Gradle 发行包校验值已写入 [Wrapper 配置](gradle/wrapper/gradle-wrapper.properties)。人脸模型、补帧权重和计算图已随仓库提供，无需另行下载模型、申请 SDK 密钥或安装 Python。可在 Linux 上执行 `sha256sum -c SHA256SUMS`，在 macOS 上执行 `shasum -a 256 -c SHA256SUMS`，核对 Wrapper JAR 和模型文件。
+首次运行 Wrapper 会从 Gradle 下载发行包，依赖从 Google Maven 和 Maven Central 解析。Gradle 发行包校验值已写入 [Wrapper 配置](gradle/wrapper/gradle-wrapper.properties)。人脸检测、角色识别、自拍分割模型、补帧权重和计算图已随仓库提供，无需另行下载模型、申请 SDK 密钥或安装 Python。可在 Linux 上执行 `sha256sum -c SHA256SUMS`，在 macOS 上执行 `shasum -a 256 -c SHA256SUMS`，核对 Wrapper JAR 和模型文件。
 
 ## 3. 测试和调试安装
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.7 使用 21，后续发布请使用大于 21 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.9.0 使用 22，后续发布请使用大于 22 的版本号。
 
-| 配置项 | 0.4.0 至 0.8.7 的发布配置 |
+| 配置项 | 0.4.0 至 0.9.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -160,6 +160,13 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.9.0 构建核对
+
+- 新增 Maven Central 依赖 `com.microsoft.onnxruntime:onnxruntime-android:1.20.0`。首次构建请联网，已有完整缓存后可执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleDebug assembleRelease`。未新增系统权限，SDK 与 ABI 不变。
+- `sha256sum -c SHA256SUMS` 检查新增的 `sface.onnx` 和 `selfie.tflite`。APK 内的人脸检测、识别和分割模型均与仓库原文件相同。109 项单测与五组图形检查通过，详见[开发指南](DEVELOPMENT.md)。
+- 原证书签名的 APK 已核对包名 `cn.lumina.player`、版本名 `0.9.0`、版本号 `22`，通过 ZIP 完整性、16 KB ZIP 对齐和 v2、v3 签名验证。未在实体手机上覆盖安装。角色库数据与 Android Keystore 绑定，升级时请保持相同签名并直接覆盖，卸载会清除角色。
+- 本次签名 APK 的 SHA-256 为 `244c3083868a9b483f22af50e84e9d927cb124b46f84084b91b8c91b89c68304`。
 
 ## 0.8.7 构建核对
 

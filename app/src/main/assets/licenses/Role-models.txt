@@ -1,0 +1,16 @@
+OpenCV Zoo • SFace
+MobileFaceNet trained with SFace loss, contributed by Yaoyao Zhong.
+ONNX conversion by Chengrui Wang. Unmodified face_recognition_sface_2021dec_int8.onnx.
+https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
+https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE
+Apache License, Version 2.0 (see Apache-2.0.txt).
+
+Google MediaPipe • Selfie Multiclass
+Unmodified 256x256 float32 model, version 1.
+https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter
+https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite
+See also Apache-2.0.txt.
+
+Microsoft ONNX Runtime Android 1.20.0
+https://github.com/microsoft/onnxruntime/tree/v1.20.0
+See ONNX-Runtime.txt and ONNX-ThirdParty.txt.

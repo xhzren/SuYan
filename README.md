@@ -1,8 +1,8 @@
 # SuYan
 
-**映柔 · Lumina 0.8.7**　Android 视频美颜播放器
+**映柔 · Lumina 0.9.0**　Android 视频美颜播放器
 
-减少侧脸、低头和头发遮眼时的闪烁。短暂漏检时，若仍能跟住脸颊，就保留磨皮和提亮，并逐步减弱容易错位的眼唇和脸型调整。内置播放器、兼容框选和两种高清稳定模式自动启用。版本号 21 的安装包可覆盖同签名旧版。详见[开发记录与离线结果](DEVELOPMENT.md)。
+新增[角色库](#角色库)。导入一人多张照片，在播放器和悬浮美颜中只处理选中的角色。默认保持全部人脸模式。版本号 22 可覆盖同签名旧版。
 
 [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
 
@@ -19,6 +19,17 @@
 5. 点「美颜 → 风格」选择[高级、童真、经典](STYLES.md)、[原生](NATIVE.md)、[冻龄](FROZEN.md)、[幼态](YOUTH.md)或精致。左右滑动浏览卡片，用上方滑杆调节总强度。底栏可直接点选眼妆、口红、腮红和立体。左右滑动底栏可进入肤质、脸型、眼鼻和唇颊。右上角的状态按钮可快速停用整套美颜。
 6. 双指张开可放大至 6 倍，单指在分割线以外平移。捏合缩小或点左侧中部的半透明「还原」返回原始大小。
 7. 播放控制栏支持进度拖动、倍速、单片循环和横竖屏切换。上次打开且获得持续读取权限的本地文件会保留一条继续播放记录，点记录旁的 × 可删除。网络地址不会加入播放记录。
+
+## 角色库
+
+1. 从首页右上角「角色库」或播放页顶部人像图标进入。点「新建」，填写名称，选择同一个人的 1 至 12 张单人照。系统文件选择器通常支持长按多选。建议首张选清晰正脸，再补充左右轻侧脸，共 3 至 5 张。自然光、自然表情、面部轮廓完整的照片更合适。
+2. 首张有效照片提供头像和比对基准。合照、未识别、重复或与基准不匹配的照片会跳过并提示原因。建档成功后自动选用。已有角色右侧的「•••」可补充照片、重命名或删除。
+3. 点角色行即可选用。一次只选一个，重启后保留选择。返回播放器或开始单应用共享，继续使用原有风格和美颜强度。右上角「等待角色」表示尚无可用匹配。美颜总开关关闭时仍显示原画。
+4. 回到角色库点「恢复全部」即可恢复普通美颜，已建角色保留。删除当前角色前会提示恢复为全部人脸。最多保存 100 个角色。
+
+照片用来匹配人物和估计相对三维轮廓。播放时仍使用视频本身的像素、表情和光照。角色模式最多从两张候选脸中选择一张。极侧脸、远景、重度遮挡、光线变化、长相相近或人物重叠可能漏选、错选或产生短暂波动。人脸分割只提供辅助遮挡判断，无法保证对所有头发、手部都准确。请勿用于身份认证。
+
+只导入本人或已获授权的照片。角色名称、参考特征、三维轮廓、头像及当前选择加密保存在应用私有目录，不复制原始照片，不上传角色数据。删除角色不会删除相册照片。清除应用数据或卸载会移除整个角色库，重新安装不能找回。
 
 ## 看其他应用的视频
 
@@ -91,7 +102,7 @@
 - 当前同时处理最多两张脸。快速运动、遮挡、远距离人物和严重压缩会影响跟踪。内置播放器与普通小窗的美颜处理长边上限为 1920 像素。普通小窗和框选在 Android 14 起采集长边上限为 3200 像素，约 461 万像素以内。较早系统采集长边上限为 1440 像素。
 - 高清稳定模式按系统提供的应用宽高采集和合成。实际清晰度取决于屏幕设置、系统共享与视频源。GPU 无法分配完整画面时会提示并停止共享。
 - 没有可用的人脸轨迹时显示原画。内置播放器检测到 HDR 或美颜渲染初始化异常时，尝试系统原画兼容播放。已对同一素材做离线画面对照，录屏尺寸与压缩不同，尚无同设备实时对测结果。
-- 应用不申请摄像头、麦克风或整个媒体库权限。通过系统文件选择器读取授权的视频。播放网络媒体会访问相应服务器，HTTP 明文链接会有传输风险。人脸坐标仅在内存使用，不上传视频帧。第三方组件可包含标准运行指标收集功能。
+- 应用不申请摄像头、麦克风或整个媒体库权限。通过系统文件选择器读取授权的视频或参考照片。播放网络媒体会访问相应服务器，HTTP 明文链接会有传输风险。播放帧与实时轨迹仅在内存中处理。用户主动建档时的保存范围见[角色库](#角色库)。第三方组件可包含标准运行指标收集功能。
 - 本版本为个人试用构建。真机帧率、续航、不同厂商解码器、直播与不同网络环境均需进一步测试。
 
 ## 工程说明
@@ -108,6 +119,8 @@
 | --- | --- |
 | MainActivity.kt、Design.kt | 播放控制、本地选择器、网络输入和界面基础组件 |
 | LegacyCapture.kt | Android 8 和 9 的独立取帧、行对齐和重复画面过滤 |
+| RoleActivity.kt、RoleImport.kt、RoleStore.kt | 角色库、多图建档与加密保存 |
+| RoleIdentity.kt、RoleShape.kt、RoleProcessor.kt | 角色匹配、三维轮廓投影与异步分割 |
 | OverlayLaunch.kt、OverlayService.kt | 悬浮权限、屏幕共享授权、前台服务和停止入口 |
 | InPlaceOverlay.kt、LivePolicy.kt、RenderPriority.kt | 高清稳定模式、悬浮球、尺寸校验、帧率统计和可选线程调度 |
 | OverlayWindow.kt、OverlayBounds.kt、AppPicker.kt | 悬浮预览、区域选择、窗口布局、裁剪与妆容调节 |
@@ -155,5 +168,6 @@ Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kot
 应用内从右上角信息按钮进入「开源许可」。源码及模型附带的许可文本位于 app/src/main/assets/licenses。
 
 - [AndroidX Media3](https://github.com/androidx/media)、[MediaPipe](https://github.com/google-ai-edge/mediapipe)、[Face Landmarker 模型](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker)、[LiteRT](https://github.com/google-ai-edge/LiteRT) 采用 Apache-2.0。模型按原文件打包。
+- [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) 使用 Apache-2.0。[ONNX Runtime](https://github.com/microsoft/onnxruntime/tree/v1.20.0) 使用 MIT。另含 Google MediaPipe [Selfie Multiclass](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter) 模型。原文件和来源见[模型说明](app/src/main/assets/licenses/Role-models.txt)。
 - [柔光](https://github.com/daoguang1012/rouguang-video-beauty/tree/d9bd8a547ae19dc920a916d407ddea3bfa065114) 的 MIT 许可美颜代码已适配 Android，调整了坐标、唇色通道、局部锐化和蒙版。五官局部变形参考 [Face Beautifier](https://github.com/ctbot000/face-beautifier/tree/ca5ad40b58e2d0133de6b22282b29000d3667046) 的 MIT 许可实现。
 - [Framegen 1.4.0](https://www.npmjs.com/package/framegen/v/1.4.0) 的代码使用 MIT 许可，[模型另有使用条件](https://github.com/MONZikWasTaken/Framegen/blob/main/WEIGHTS_LICENSE.md)。包含未经修改的 rt_v7s.bin、rt_v7s.json 和许可说明。

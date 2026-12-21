@@ -4,3 +4,5 @@
 76428e1769f742a2aaad79996f2eb57cc29388a6dc21c242386ca9110c0bb397  app/src/main/assets/motion/rt_v7s.bin
 6fa80133638949109d11fec3efb0421fbbc556f9bcff2fe2239b410154d8e7e3  app/src/main/assets/motion/rt_v7s.json
 1efbf7854a6df574bebe3b6f64da5fe60eccd673a16ec8c830087247915a7a3e  app/src/main/assets/motion/slots.json
+2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a  app/src/main/assets/sface.onnx
+c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0  app/src/main/assets/selfie.tflite

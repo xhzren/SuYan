@@ -22,9 +22,9 @@ def rgba(width, height):
     return np.frombuffer(data, np.uint8).reshape(height, width, 4)
 
 
-def render(face=True):
+def render(face=True, **kwargs):
     gl.paint(src, look, 180, parts, eyes if face else np.empty(0, np.float32),
-             pose, [0., 0., 1., 1.], features, lids, 2, 1, 1, 1)
+             pose, [0., 0., 1., 1.], features, lids, 2, 1, 1, 1, **kwargs)
     return rgba(w, h)
 
 
@@ -39,6 +39,18 @@ assert (absent[:, :, 3] == 255).all()
 np.testing.assert_array_equal(absent[:, :, :3], original)
 np.testing.assert_array_equal(render(), treated)
 print("Opaque portrait, original background, empty face and static redraw passed")
+
+# Hide half the aligned crop with a synthetic occluder. The final shader
+# must constrain both the warp and colour passes and reset on role exit.
+role = gl.Frame(256, 256)
+mask = np.zeros((256, 256, 3), np.uint8)
+mask[:, :128] = 255
+role.upload(mask)
+selected = render(role_skin=role, role_scale=256.)
+np.testing.assert_array_equal(selected[:, 162:, :3], original[:, 162:])
+assert np.count_nonzero(selected[:, :158, :3] != original[:, :158]) > 500
+np.testing.assert_array_equal(render(), treated)
+print("Role matte, occluder and exit to unrestricted playback passed")
 
 # In Film.paint the no-face fast path copies the selected frame. The latest
 # capture and the previous display target deliberately contain different IDs.

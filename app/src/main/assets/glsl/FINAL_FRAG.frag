@@ -7,6 +7,8 @@ in vec2 vUv;
 out vec4 o;
 uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
+uniform sampler2D uRoleSkin;
+uniform vec2 uRole; // aligned crop width in pixels, temporal reliability
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
 uniform bool uExtended;
@@ -268,6 +270,19 @@ void main(){
         delta=rot*local;
     }
     if(zone<=0.)return;
+    float visible=1.;
+    if(uRole.x>0.){
+        // Restrict even shape edits and highlights to the selected portrait.
+        visible=smoothstep(.01,.84,texture(uMask,vUv).g);
+        if(uRole.y>0.){
+            vec2 a=uPose[0].zw;
+            vec2 at=(p-uPose[0].xy)*mat2(a,vec2(-a.y,a.x))/uRole.x+vec2(.5,.40625);
+            float skinConfidence=texture(uRoleSkin,at).r;
+            visible*=mix(1.,smoothstep(.05,.58,skinConfidence),uRole.y);
+        }
+        if(visible<=0.)return;
+        delta*=visible;
+    }
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
     // A saturating displacement has bounded slope at the crop edge.
@@ -350,5 +365,5 @@ void main(){
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
     }
-    o=vec4(clamp(col,0.,1.),1.);
+    o=vec4(mix(src,clamp(col,0.,1.),visible),1.);
 }

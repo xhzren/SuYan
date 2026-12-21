@@ -1,0 +1,137 @@
+package cn.lumina.player
+
+import ai.onnxruntime.*
+import java.nio.*
+import kotlin.math.*
+
+// Inverse similarity from the canonical 112x112 SFace image to the source.
+// Both the Android gallery path and the GLES readback supply top-down RGBA.
+internal data class FaceCrop(val x:Float,val y:Float,val a:Float,val b:Float){
+    companion object {
+        private val template=floatArrayOf(38.2946f,51.6963f,73.5318f,51.5014f,56.0252f,71.7366f,41.5493f,92.3655f,70.7299f,92.2041f)
+        fun align(p:FloatArray,w:Int,h:Int):FaceCrop? {
+            val src=FloatArray(10)
+            for((i,j) in intArrayOf(33,263,1,61,291).withIndex()){
+                val inner=when(j){33->133;263->362;else->j}
+                src[2*i]=(p[2*j]+p[2*inner])*.5f*w
+                src[2*i+1]=(p[2*j+1]+p[2*inner+1])*.5f*h
+            }
+            if(src.any{!it.isFinite()} || hypot(src[0]-src[2],src[1]-src[3])<8f)return null
+            fun avg(q:FloatArray,i:Int)=(q[i]+q[i+2]+q[i+4]+q[i+6]+q[i+8])*.2f
+            val u=avg(template,0);val v=avg(template,1)
+            val cx=avg(src,0);val cy=avg(src,1)
+            var dot=0f;var cross=0f;var den=0f
+            for(i in 0..8 step 2){
+                val dx=template[i]-u;val dy=template[i+1]-v
+                val x=src[i]-cx;val y=src[i+1]-cy
+                dot+=dx*x+dy*y;cross+=dx*y-dy*x;den+=dx*dx+dy*dy
+            }
+            val a=dot/den;val b=cross/den
+            return FaceCrop(cx-u*a+v*b,cy-u*b-v*a,a,b)
+        }
+        // Coordinates also used by the final shader to reproject the matte.
+        fun portrait(p:FloatArray,w:Int,h:Int):FaceCrop {
+            val a=(p[526]-p[66])*w*3.2f/256f;val b=(p[527]-p[67])*h*3.2f/256f
+            return FaceCrop((p[526]+p[66])*.5f*w-128*a+104*b,(p[527]+p[67])*.5f*h-128*b-104*a,a,b)
+        }
+    }
+
+    fun sample(rgba:ByteBuffer,w:Int,h:Int,dest:FloatBuffer,segment:Boolean=false){
+        val n=if(segment)256 else 112
+        dest.clear()
+        for(j in 0 until n)for(i in 0 until n){
+            val u=(x+a*i-b*j).coerceIn(0f,w-1f)
+            val v=(y+b*i+a*j).coerceIn(0f,h-1f)
+            val ix=min(w-2,u.toInt());val iy=min(h-2,v.toInt())
+            val dx=u-ix;val dy=v-iy
+            val start=4*(iy*w+ix)
+            for(k in 0..2){
+                val t=start+k;val s=t+4*w
+                val top=(rgba.get(t).toInt() and 255)*(1-dx)+(rgba.get(t+4).toInt() and 255)*dx
+                val bot=(rgba.get(s).toInt() and 255)*(1-dx)+(rgba.get(s+4).toInt() and 255)*dx
+                val value=top*(1-dy)+bot*dy
+                if(segment)dest.put(value/127.5f-1f) else dest.put(k*n*n+j*n+i,value)
+            }
+        }
+        dest.rewind()
+    }
+}
+
+internal class IdentityModel(model:ByteArray):AutoCloseable{
+    private val env=OrtEnvironment.getEnvironment()
+    private val session=OrtSession.SessionOptions().use {
+        it.setIntraOpNumThreads(2);it.setInterOpNumThreads(1)
+        it.addConfigEntry("session.intra_op.allow_spinning","0")
+        it.addConfigEntry("session.inter_op.allow_spinning","0")
+        it.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
+        env.createSession(model,it)
+    }
+    private val input=direct(3*112*112*4).asFloatBuffer()
+    fun vector(p:FloatArray,pixels:ByteBuffer,w:Int,h:Int):FloatArray? {
+        val crop=FaceCrop.align(p,w,h)?:return null
+        crop.sample(pixels,w,h,input)
+        OnnxTensor.createTensor(env,input,longArrayOf(1,3,112,112)).use { tensor->
+            session.run(mapOf("data" to tensor)).use { out->
+                val vector=((out[0].value as Array<*>)[0] as FloatArray)
+                val length=sqrt(cosine(vector,vector))
+                if(!length.isFinite() || length<.0001f || vector.size!=VECTOR_SIZE)return null
+                return FloatArray(vector.size){vector[it]/length}
+            }
+        }
+    }
+    override fun close()=session.close()
+}
+
+// Never recycle a confirmed identity just because a different face moved
+// into the same rectangle. Recheck cuts, competing faces and weak matches.
+internal class RoleGate {
+    private var anchor:FloatArray?=null
+    private var image:Guide?=null
+    private var verified=-1L
+    private class Negative(val p:FloatArray,val guide:Guide,val time:Long,val id:Int)
+    private var rejected:Negative?=null
+    private var epoch=-1
+    var token=Any()
+        private set
+    fun clear(){anchor=null;image=null;verified=-1;rejected=null;token=Any()}
+
+    fun select(faces:List<FloatArray>,guide:Guide,time:Long,id:Int,score:(FloatArray)->Float):FloatArray?{
+        // Repeated clear non-matches on a still shot need no new embedding.
+        // Cache only a negative decision and never extend it on a cache hit.
+        val no=rejected
+        if(no!=null && no.id==id && time-no.time in 0..145 && faces.size==1 &&
+            Registration.support(no.p,faces.single(),no.guide,guide)>.90f)return null
+        rejected=null
+        if(epoch!=id || time<verified || time-verified>380)clear()
+        epoch=id
+        val old=anchor
+        fun related(p:FloatArray):Boolean {
+            if(old==null)return false
+            val span=hypot((old[468]-old[908])*guide.w,(old[469]-old[909])*guide.h)
+            return hypot((p[8]-old[8])*guide.w,(p[9]-old[9])*guide.h)<.36f*span &&
+                Registration.support(old,p,image!!,guide)>.78f
+        }
+        if(faces.isEmpty()){
+            // A short gap is allowed only while two images actually agree.
+            if(old!=null && time-verified<=180){
+                val m=Registration.fit(old,image!!,guide,shared=true)
+                if(m!=null && m.error<10f && related(m.points))return m.points
+            }
+            clear();return null
+        }
+        if(faces.size==1 && time-verified<215 && related(faces[0]))return faces[0]
+        val ranked=faces.map{it to score(it)}.sortedByDescending{it.second}
+        val (p,similarity)=ranked.first()
+        val continuing=related(p)
+        val threshold=if(continuing).36f else .46f
+        if(!similarity.isFinite() || similarity<threshold ||
+            (ranked.size>1 && similarity-ranked[1].second<.065f)){
+            clear()
+            if(faces.size==1 && similarity<.26f)rejected=Negative(p,guide,time,id)
+            return null
+        }
+        if(!continuing)token=Any()
+        anchor=p;image=guide;verified=time
+        return p
+    }
+}

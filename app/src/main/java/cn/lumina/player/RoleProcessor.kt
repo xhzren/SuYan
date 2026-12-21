@@ -1,0 +1,113 @@
+package cn.lumina.player
+
+import android.content.res.AssetManager
+import android.os.Process
+import org.tensorflow.lite.Interpreter
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.*
+
+// A non-null match marks restricted playback. No token means explicitly
+// rejected: the mesh must drop its old track even on a same-position cut.
+class RoleMatch internal constructor(internal val token:Any?)
+internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer)
+
+// One pending inference at most. The detector never waits for segmentation.
+// Crop in the coordinate system of the two outer eye corners. Reproject it
+// with the displayed mesh so the matte moves with the head between samples.
+private class SkinWorker(private val assets:AssetManager,private val notify:(String)->Unit,
+                         private val repaint:()->Unit):AutoCloseable {
+    private val queue=Executors.newSingleThreadExecutor()
+    private val busy=AtomicBoolean()
+    private var model:Interpreter?=null
+    private var buffer:ByteBuffer?=null
+    private var copy:ByteBuffer?=null
+    private val rgb=direct(256*256*3*4).asFloatBuffer()
+    private val result=direct(256*256*6*4).asFloatBuffer()
+    @Volatile var latest:SkinMatte?=null
+        private set
+    @Volatile private var disabled=false
+
+    fun submit(token:Any,time:Long,p:FloatArray,pixels:ByteBuffer,w:Int,h:Int){
+        if(disabled)return
+        val prior=latest?.takeIf{it.token===token && time-it.time in 0..420}
+        if(prior!=null && time-prior.time<105)return
+        if(!busy.compareAndSet(false,true))return
+        // Only this copy uses the detector's borrowed buffer.
+        val frame=copy?.takeIf{it.capacity()==pixels.limit()}?:direct(pixels.limit()).also{copy=it}
+        frame.clear();frame.put(pixels.duplicate().apply{rewind()});frame.flip()
+        queue.execute {
+            try{
+                if(model==null){
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    val bytes=assets.open("selfie.tflite").use{it.readBytes()}
+                    buffer=direct(bytes.size).apply{put(bytes);rewind()}
+                    model=Interpreter(buffer!!,Interpreter.Options().setNumThreads(1))
+                }
+                FaceCrop.portrait(p,w,h).sample(frame,w,h,rgb,true)
+                result.clear();model!!.run(rgb,result);result.rewind()
+                val mask=direct(256*256)
+                for(i in 0 until 256*256){
+                    // Six logits. Evaluate only the softmax probability of face skin.
+                    val face=result.get(i*6+3)
+                    var sum=1f
+                    for(c in 0..5)if(c!=3)sum+=exp((result.get(i*6+c)-face).coerceIn(-16f,16f))
+                    val value=(255f/sum).roundToInt()
+                    val old=prior?.bytes?.get(i)?.toInt()?.and(255)?:value
+                    mask.put(((value*3+old)/4).toByte())
+                }
+                mask.rewind()
+                latest=SkinMatte(token,time,mask)
+                repaint()
+            }catch(_:Throwable){
+                disabled=true
+                notify("人脸分割不可用，继续使用角色识别和脸型约束")
+            }finally{busy.set(false)}
+        }
+    }
+
+    override fun close(){
+        queue.execute{model?.close();model=null;buffer=null;latest=null}
+        queue.shutdown()
+    }
+}
+
+internal class RoleProcessor(private val assets:AssetManager,private val notify:(String)->Unit,
+                             private val repaint:()->Unit):AutoCloseable {
+    private var role:Role?=null
+    private var identity:IdentityModel?=null
+    @Volatile private var skin:SkinWorker?=null
+    private val gate=RoleGate()
+    private var failed=false
+    val matte get()=skin?.latest
+
+    fun filter(sample:Sample,book:Catalog?,pixels:ByteBuffer,w:Int,h:Int):Sample {
+        val selected=book?.current
+        if(role!==selected){
+            close()
+            role=selected;failed=false
+        }
+        if(book!=null && selected==null)return sample
+        fun rejected()=sample.copy(faces=emptyList(),match=RoleMatch(null))
+        if(selected==null || failed)return rejected()
+        return try{
+            val p=gate.select(sample.faces,sample.guide!!,sample.time,sample.epoch){face->
+                val model=identity?:IdentityModel(assets.open("sface.onnx").use{it.readBytes()}).also{identity=it}
+                model.vector(face,pixels,w,h)?.let(selected::score)?:-1f
+            }?:return rejected()
+            val projected=selected.shape.project(p,w,h)
+            val worker=skin?:SkinWorker(assets,notify,repaint).also{skin=it}
+            worker.submit(gate.token,sample.time,projected,pixels,w,h)
+            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token))
+        }catch(_:Throwable){
+            failed=true;gate.clear()
+            notify("角色识别不可用，已保留原画")
+            rejected()
+        }
+    }
+    override fun close(){
+        gate.clear();skin?.close();skin=null
+        identity?.close();identity=null
+    }
+}

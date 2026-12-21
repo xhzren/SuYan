@@ -107,14 +107,30 @@ class MainActivity: Activity() {
     private fun add(v:View,w:Int=F,h:Int=F,align:Int=Gravity.CENTER,margin:Int=0){
         root.addView(v,FrameLayout.LayoutParams(dp(w),dp(h),align).apply{setMargins(dp(margin),0,dp(margin),0)})
     }
+    private fun roles()=startActivity(Intent(this,RoleActivity::class.java))
+    private val roleChanged:()->Unit={if(player==null)home() else controls()}
+    override fun onStart(){
+        super.onStart()
+        RoleStore.watch(this,roleChanged)
+        if(player==null)home() else sync?.invoke()
+    }
+    override fun onStop(){
+        RoleStore.unwatch(roleChanged)
+        super.onStop()
+    }
     private fun home(){
         root.removeAllViews();root.setBackgroundColor(ink)
         val stack=row(true)
         val header=row()
         header.put(ImageView(this).apply{setImageResource(R.drawable.mark)},32,32)
         header.gap(10);header.put(label("映柔",21,paper,true))
-        header.gap(10);header.put(label("LUMINA",10,dim,true).apply{letterSpacing=.18f})
+        if(resources.configuration.screenWidthDp>=350 && resources.configuration.fontScale<=1.15f){
+            header.gap(10);header.put(label("LUMINA",10,dim,true).apply{letterSpacing=.18f})
+        }
         header.gap()
+        val entry=header.put(row().tap(plum,19){roles()},88,38)
+        entry.put(symbol("role","角色库",accent,17),22,32);entry.gap(4)
+        entry.put(label("角色库",13,accent,true))
         header.put(symbol("info","关于与许可",dim,22).tap{about()},42,44)
         stack.put(header,F,64)
         val area=row(portraitMode)
@@ -122,7 +138,9 @@ class MainActivity: Activity() {
         area.put(art,if(portraitMode) F else 0,if(portraitMode)0 else F,1f)
         val buttons=row(true)
         buttons.put(label("打开视频",26,paper,true),F,42)
-        buttons.put(label("播放时自动美颜，原片保持不变",14,dim),F,30)
+        val scope=RoleStore.book?.current?.let{"仅美颜 · "+it.name}
+        buttons.put(label(scope?:if(RoleStore.failed)"角色库异常 · 保留原画" else "播放时自动美颜，原片保持不变",
+            14,if(scope!=null)accent else dim).tap{roles()},F,30)
         buttons.gap(if(portraitMode)28 else 13)
         buttons.put(action("打开本地视频","folder",true){choose()},F,55)
         buttons.gap(12)
@@ -186,7 +204,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.8.6  ·  个人自用版
+        val note="""映柔  0.9.0  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -195,6 +213,8 @@ class MainActivity: Activity() {
 悬浮美颜通过系统屏幕共享处理其他应用的画面。高清稳定模式仅适用于单应用共享。轻点悬浮球切换预览与原应用，长按换风格或停止。框选预览的 × 返回悬浮条。切换到敏感内容前，请从悬浮条、通知或首页结束共享。
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
+
+角色库使用 SFace、ONNX Runtime 和 MediaPipe 自拍分割模型。仅保存加密的人脸特征、轮廓和头像，可在角色库中删除。
 
 AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器与定位算法改编自柔光和 Face Beautifier。"""
         AlertDialog.Builder(this).setTitle("关于映柔").setMessage(note)
@@ -414,6 +434,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
         status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on));remember();schedule()}}
         top.gap(4)
+        val roleKey=top.put(symbol("role","选择美颜角色").tap{roles()},40,44)
         val compare=top.put(symbol("split","左右分屏对比").tap{
             if(film==null){toast("兼容播放模式");return@tap}
             adjust(settings.copy(on=true,split=!settings.split));remember();schedule()
@@ -533,11 +554,16 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 else -> "补帧"
             }
             compare.tint=if(settings.split && settings.on)accent else paper
+            val role=RoleStore.book?.current
+            roleKey.tint=if(role!=null)accent else paper
+            roleKey.contentDescription=role?.let{"仅美颜 "+it.name}?:"选择美颜角色"
             status.text=when {
                 film==null -> "兼容播放"
                 !settings.on || settings.original || settings.amount==0 -> "原画"
+                RoleStore.failed -> "角色库异常"
                 film!!.count>0 -> "✦  "+preset
                 film!!.count<0 -> "加载中"
+                role!=null -> "等待角色"
                 else -> "美颜已开"
             }
             status.setTextColor(if(settings.on && !settings.original)accent else paper)

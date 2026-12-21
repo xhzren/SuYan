@@ -192,6 +192,9 @@ internal class Tracking(private val requireFace:Boolean=false) {
             next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity,
                 anchor=anchor,detail=min(1f,t.detail+dt/220f)))
         }
+        // A selected role produces at most one mesh. Do not composite the
+        // previous location as a second face after a sudden movement.
+        if(s.match!=null)previous.clear()
         for(t in previous){
             if(next.size==2)break
             if(next.none{

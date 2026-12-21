@@ -1,0 +1,142 @@
+package cn.lumina.player
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.*
+
+class RoleTest {
+    private fun face(cx:Float=.5f)=FloatArray(956){if(it%2==0)cx else .45f}.apply {
+        this[468]=cx-.14f;this[908]=cx+.14f
+        this[21]=.23f;this[305]=.68f
+        this[66]=cx-.10f;this[526]=cx+.10f
+    }
+    private fun image(reverse:Boolean=false):Guide {
+        val pixels=direct(300*240*4)
+        for(i in 0 until 300*240){
+            val n=(37*i+23*(i/300))%256
+            pixels.put(i*4+1,(if(reverse)255-n else n).toByte())
+        }
+        return Guide.from(pixels,300,240)
+    }
+    @Test fun onlyOneRoleAndNoAmbiguousWinner(){
+        val gate=RoleGate();val g=image()
+        val a=face(.25f);val b=face(.76f)
+        assertSame(b,gate.select(listOf(a,b),g,0,1){if(it===a).21f else .74f})
+        assertSame(b,gate.select(listOf(b,a),g,33,1){if(it===a).23f else .73f})
+        assertNull(gate.select(listOf(a,b),g,66,1){if(it===a).71f else .74f})
+        assertNull(gate.select(listOf(b),g,99,1){.41f})
+    }
+    @Test fun recheckAfterCutSeekOrTimeout(){
+        val gate=RoleGate();val g=image();val a=face()
+        fun checkFrame(time:Long,id:Int=1,guide:Guide=g,score:Float=.7f)=
+            gate.select(listOf(a),guide,time,id){score}
+        assertSame(a,checkFrame(0))
+        assertSame(a,gate.select(listOf(a),g,40,1){fail("stable track reran model");-1f})
+        assertNull(checkFrame(70,guide=image(true),score=.1f))
+        assertSame(a,checkFrame(90))
+        assertNull(checkFrame(120,id=2,score=.4f))
+        assertSame(a,checkFrame(150))
+        assertNull(checkFrame(700,score=.4f))
+    }
+    @Test fun clearNegativeCacheIsShortAndBoundToOneEpoch(){
+        val gate=RoleGate();val g=image();val a=face()
+        assertNull(gate.select(listOf(a),g,0,1){.1f})
+        assertNull(gate.select(listOf(a),g,120,1){error("stable non-match reran model")})
+        assertNull(gate.select(listOf(a),g,155,1){.1f})
+        assertSame(a,gate.select(listOf(a),g,189,2){.72f})
+    }
+    @Test fun missingFaceNeedsOpticalEvidence(){
+        val gate=RoleGate();val g=image()
+        gate.select(listOf(face()),g,100,1){.75f}
+        assertNotNull(gate.select(emptyList(),image(),145,1){error("no face")})
+        assertNull(gate.select(emptyList(),image(true),170,1){error("no face")})
+        gate.select(listOf(face()),g,200,1){.75f}
+        assertNull(gate.select(emptyList(),image(),381,1){error("expired")})
+    }
+    @Test fun rejectedSampleClearsTheWholeMesh(){
+        for(live in listOf(false,true)){
+            val mesh=FaceMesh(live)
+            val g=image()
+            fun apply(ms:Long,x:Float?,token:Any?):Boolean {
+                val s=Sample(1,ms,if(x==null)emptyList() else listOf(face(x)),guide=g,match=RoleMatch(token))
+                return mesh.update(s,ms,800,600,Look())
+            }
+            val token=Any()
+            assertTrue(apply(0,.25f,token))
+            assertTrue(mesh.roleScale>0)
+            assertTrue(apply(33,.75f,token))
+            assertEquals(1,mesh.nf)
+            assertFalse(apply(66,null,null))
+            assertEquals(0,mesh.nf)
+            assertTrue(apply(99,.25f,Any()))
+            assertTrue(mesh.update(Sample(2,0,listOf(face(.25f),face(.75f))),0,800,600,Look()))
+            assertEquals(2,mesh.nf)
+            assertEquals(0f,mesh.roleScale,0f)
+        }
+    }
+    private fun vector(i:Int)=FloatArray(VECTOR_SIZE){if(it==i)1f else 0f}
+    private fun model():FloatArray{
+        val xyz=FloatArray(3*MESH_SIZE)
+        for(i in 0 until MESH_SIZE){
+            xyz[3*i]=30f*cos(i.toFloat());xyz[3*i+1]=31f*sin(i.toFloat());xyz[3*i+2]=(i%17).toFloat()
+        }
+        fun point(i:Int,x:Float,y:Float){xyz[3*i]=x;xyz[3*i+1]=y;xyz[3*i+2]=0f}
+        point(33,-25f,0f);point(263,25f,0f);point(10,0f,-31f);point(152,0f,35f)
+        return xyz
+    }
+    @Test fun shapeRemovesCameraPoseFromReferences(){
+        val xyz=model()
+        val turn=FloatArray(xyz.size)
+        for(i in xyz.indices step 3){
+            turn[i]=100+xyz[i]*.8f+xyz[i+2]*.6f
+            turn[i+1]=50+xyz[i+1]
+            turn[i+2]=-xyz[i]*.6f+xyz[i+2]*.8f
+        }
+        assertArrayEquals(RoleShape.canonical(xyz),RoleShape.canonical(turn),.00001f)
+    }
+    @Test fun projectedContourResistsJitterWithoutChangingExpressions(){
+        val xyz=model()
+        val shape=RoleShape(RoleShape.canonical(xyz))
+        val p=FloatArray(956){.5f}
+        for(i in 0 until MESH_SIZE){
+            p[2*i]=.5f+(.8f*xyz[3*i]+.6f*xyz[3*i+2])/160f
+            p[2*i+1]=.5f+xyz[3*i+1]/120f
+        }
+        val jaw=p[304]
+        p[304]+=.02f
+        val out=shape.project(p,160,120)
+        assertTrue(abs(out[304]-jaw)<.015f)
+        for(i in listOf(13,14,33,263,145,468))assertEquals(p[2*i],out[2*i],0f)
+    }
+    @Test fun roleArchiveRestoresSelectionMultipleViewsAndRemoval(){
+        val a=Role("A","角色甲",byteArrayOf(1,2),listOf(ReferenceFace(vector(0),RoleShape.canonical(model())),
+            ReferenceFace(vector(1),RoleShape.canonical(model()))))
+        val b=Role("B","角色乙",byteArrayOf(3),a.photos.take(1))
+        val saved=Catalog().save(a,true).save(b,false)
+        val copy=RoleCodec.decode(RoleCodec.encode(saved))
+        val target=copy.current!!
+        assertEquals("角色甲",target.name);assertArrayEquals(a.cover,target.cover)
+        assertEquals(2,target.photos.size)
+        assertEquals(1f,target.score(vector(1)),.0001f)
+        assertEquals(0f,target.score(vector(2)),.0001f)
+        val removed=copy.remove(target)
+        assertNull(removed.current);assertEquals("B",removed.roles.single().id)
+    }
+    @Test fun badOrMissingSelectionCannotBecomeAllFaces(){
+        assertThrows(IllegalArgumentException::class.java){Catalog(selected="missing")}
+        val data=RoleCodec.encode(Catalog())
+        assertTrue(runCatching{RoleCodec.decode(data.copyOf(6))}.isFailure)
+        assertTrue(runCatching{RoleCodec.decode(data+1.toByte())}.isFailure)
+    }
+    @Test fun modelSamplingUsesOrderedChannelsAndRange(){
+        val rgba=direct(16)
+        repeat(4){rgba.put(0).put(127).put(-1).put(-1)}
+        val rgb=direct(4*256*256*3).asFloatBuffer()
+        FaceCrop(0f,0f,1f,0f).sample(rgba,2,2,rgb)
+        assertEquals(0f,rgb[0],0f)
+        assertEquals(127f,rgb[112*112],0f)
+        assertEquals(255f,rgb[2*112*112],0f)
+        FaceCrop(0f,0f,1f,0f).sample(rgba,2,2,rgb,true)
+        assertEquals(-1f,rgb[0],0f);assertEquals(1f,rgb[2],0f)
+    }
+}

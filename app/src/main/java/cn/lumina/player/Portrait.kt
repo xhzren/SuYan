@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
 
 data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
-                  val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null)
+                  val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null,val match:RoleMatch?=null)
 
 // Estimate solid bars in the analysis buffer. Require a hard transition on both sides
 // so a dark background on just one side doesn't get mistaken for a video boundary.
@@ -57,6 +57,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     private var engine: FaceLandmarker?=null
     private var input:ByteBuffer?=null
     private val search=FaceSearch()
+    internal val roles=RoleProcessor(ctx.assets,notify,repaint)
     private var local:FaceLandmarker?=null
     private var localDisabled=false
     private var patch:ByteBuffer?=null
@@ -100,7 +101,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 }
             }
     }
-    @Synchronized fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide) {
+    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?) {
         if(queue.isShutdown)return
         queue.execute {
             try {
@@ -122,7 +123,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                         }
                     }
                 val result=Sample(id,pts,faces,contentRect(pixels,w,h),guide)
-                results=Results(result,results?.newest)
+                results=Results(roles.filter(result,book,pixels,w,h),results?.newest)
                 errors=0
             }catch(e:Throwable) {
                 Log.e("Lumina","Face detection",e)
@@ -133,7 +134,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     @Synchronized fun close(){
         if(queue.isShutdown)return
         ready=false
-        queue.execute {local?.close();local=null;engine?.close();engine=null}
+        queue.execute {roles.close();local?.close();local=null;engine?.close();engine=null}
         queue.shutdown()
     }
 }
@@ -157,13 +158,24 @@ class FaceMesh(requireFace:Boolean=false) {
     var nf=0
     var content=floatArrayOf(0f,0f,1f,1f)
     var faceHeight=0f
-    private val tracking=Tracking(requireFace)
+    private val ordinary=Tracking(requireFace)
+    private var locked:Tracking?=null
+    private var token:Any?=null
+    var roleScale=0f
+        private set
     private val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
     private val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
     private val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
     @JvmOverloads
     fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide):Boolean {
-        val points=tracking.resolve(s,pts,w,h,target)
+        val match=s.match
+        if(token!==match?.token){
+            token=match?.token
+            locked=if(token==null)null else Tracking(true)
+        }
+        roleScale=0f
+        val tracking=locked?:ordinary
+        val points=if(match!=null && token==null)emptyList() else tracking.resolve(s,pts,w,h,target)
         content=tracking.rect
         fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
         for(t in points) {
@@ -201,6 +213,7 @@ class FaceMesh(requireFace:Boolean=false) {
             val front=t.angleGain*detail
             val base=nf*16
             val eyeSpan=max(1f,d(33,263))
+            if(match!=null)roleScale=3.2f*eyeSpan
             val ex=(x(263)-x(33))*w/eyeSpan
             val ey=(y(263)-y(33))*h/eyeSpan
             val cx=(x(33)+x(263))*.5f*w

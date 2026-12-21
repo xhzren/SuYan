@@ -153,7 +153,8 @@ def allocate(width, height):
     matte = Frame(x, y)
 
 
-def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style):
+def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
+          role_skin=None, role_scale=0.0):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -176,6 +177,8 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         AB=ab,
         Mask=matte,
         Fine=tmp,
+        RoleSkin=role_skin if role_skin is not None else matte,
+        Role=(role_scale, 1.0 if role_skin is not None else 0.0),
         Content=tuple(bounds),
         SrcSize=(w, h),
         OutTexel=(1 / w, 1 / h),
