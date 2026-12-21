@@ -230,7 +230,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.9.2  ·  个人自用版
+        val note="""映柔  0.9.3  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -240,7 +240,7 @@ class MainActivity: Activity() {
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 
-角色库使用 SFace、ONNX Runtime 和 MediaPipe 自拍分割模型。仅保存加密的人脸特征、轮廓和头像，可在角色库中删除。
+角色库使用 SFace、ONNX Runtime 和 MediaPipe 自拍分割模型。仅保存加密的人脸特征、角度分类、轮廓和头像，可在角色库中删除。
 
 AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器与定位算法改编自柔光和 Face Beautifier。"""
         AlertDialog.Builder(this).setTitle("关于映柔").setMessage(note)

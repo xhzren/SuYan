@@ -120,7 +120,7 @@ class RoleActivity:Activity(){
             empty.setPadding(dp(20),dp(23),dp(20),dp(20))
             empty.put(symbol("role","创建角色",accent,42),60,58)
             empty.put(label("从一张正脸照开始",18,paper,true),F,40)
-            empty.put(note("选择清晰的单人照，可再加入左右侧脸。建议 3–5 张自然表情的照片，避免遮挡。"),F)
+            empty.put(note("先选清晰单人照，再补充侧脸、低头或侧躺照。会自动尝试转正，尽量保留双眼、鼻尖和嘴角。"),F)
             empty.gap(20)
             empty.put(label("创建第一个角色",15,ink,true).tap(accent,24){editName(null)},F,48)
         }
@@ -137,17 +137,23 @@ class RoleActivity:Activity(){
             select.gap(12)
             val text=select.put(row(true),0,60,1f)
             text.put(label(role.name,16,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},F,30)
-            text.put(label("${role.photos.size} 张参考照",12,dim).apply{gravity=Gravity.CENTER_VERTICAL},F,22)
+            val kinds=role.photos.map{it.view}.distinct().filter{it!=ViewKind.UNKNOWN}
+            val views=kinds.joinToString(" · "){it.title}
+            text.put(label("${role.photos.size} 张参考照  $views",12,dim).apply{
+                gravity=Gravity.CENTER_VERTICAL;ellipsize=android.text.TextUtils.TruncateAt.END
+            },F,22)
             select.put(label(if(on)"✓ 已选" else "选用",13,if(on)accent else paper,true),60,40)
             select.tap{if(!on)save(book,book.copy(selected=role.id))}
             item.put(label("•••",16,dim,true).apply{contentDescription="管理"+role.name}.tap{manage(role)},44,48)
             list.gap(10)
         }
         list.gap(16)
-        list.put(note("请只使用本人或已获授权的照片。人脸特征、三维轮廓和小头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(note("请只使用本人或已获授权的照片。人脸特征、角度分类、三维轮廓和小头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
     }
     private fun manage(role:Role){
-        AlertDialog.Builder(this).setTitle(role.name)
+        val counts=role.photos.groupingBy{it.view}.eachCount().entries
+            .joinToString("、"){"${it.key.title} ${it.value}"}
+        AlertDialog.Builder(this).setTitle("${role.name} · $counts")
             .setItems(arrayOf("补充参考照","重命名","删除角色")){_,choice->
                 when(choice){
                     0->pick(role,role.name)
@@ -174,7 +180,7 @@ class RoleActivity:Activity(){
         val dialog=AlertDialog.Builder(this).setTitle(if(role==null)"创建角色" else "重命名")
             .setView(box).setNegativeButton("取消",null)
             .setPositiveButton(if(role==null)"选择照片" else "保存",null)
-        if(role==null)dialog.setMessage("可多选 1–${MAX_PHOTOS} 张单人照。首张作为头像和匹配参考。建档成功后自动选用。")
+        if(role==null)dialog.setMessage("可多选 1–${MAX_PHOTOS} 张单人照。第一张有效照片作为头像和匹配参考，推荐正脸。建档成功后自动选用。")
         val shown=dialog.show()
         shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             val name=input.text.toString().trim()

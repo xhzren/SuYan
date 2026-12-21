@@ -12,11 +12,72 @@ internal fun cosine(a:FloatArray,b:FloatArray):Float {
     return dot
 }
 
-internal data class ReferenceFace(val vector:FloatArray,val xyz:FloatArray)
+// Screen-relative orientation after removing roll. These are appearance
+// buckets for contour fitting, not physical camera angles or match scores.
+internal enum class ViewKind(val code:Int,val title:String) {
+    UNKNOWN(0,"旧参考"),FRONT(1,"正面"),LEFT(2,"朝左"),RIGHT(3,"朝右"),DOWN(4,"低头"),UP(5,"仰头")
+}
+
+internal data class ViewPose(val side:Float,val pitch:Float){
+    companion object {
+        fun from(p:FloatArray,w:Int,h:Int):ViewPose {
+            fun x(i:Int)=p[2*i]*w
+            fun y(i:Int)=p[2*i+1]*h
+            val dx=x(263)-x(33);val dy=y(263)-y(33)
+            val ex=(x(33)+x(263))*.5f;val ey=(y(33)+y(263))*.5f
+            fun depth(i:Int)=dx*(y(i)-ey)-dy*(x(i)-ex)
+            val norm=dx*dx+dy*dy
+            val mouth=(depth(61)+depth(291))*.5f
+            if(norm<1f || mouth<.22f*norm)return ViewPose(0f,0f)
+            val yaw=((x(1)-ex)*dx+(y(1)-ey)*dy)/norm
+            return ViewPose((yaw/.42f).coerceIn(-1f,1f),((depth(1)/mouth-.59f)/.20f).coerceIn(-1f,1f))
+        }
+    }
+    val category get()=when{
+        max(abs(side),abs(pitch))<.55f -> ViewKind.FRONT
+        abs(side)>abs(pitch) -> if(side<0)ViewKind.LEFT else ViewKind.RIGHT
+        else -> if(pitch<0)ViewKind.UP else ViewKind.DOWN
+    }
+    fun weight(kind:ViewKind)=when(kind){
+        ViewKind.LEFT -> max(0f,-side)
+        ViewKind.RIGHT -> max(0f,side)
+        ViewKind.DOWN -> max(0f,pitch)
+        ViewKind.UP -> max(0f,-pitch)
+        ViewKind.FRONT -> 1f-max(abs(side),abs(pitch))
+        ViewKind.UNKNOWN -> 0f
+    }
+}
+
+internal data class ReferenceFace(val vector:FloatArray,val xyz:FloatArray,val view:ViewKind=ViewKind.UNKNOWN)
 
 internal class Role(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>){
-    val shape=RoleShape(FloatArray(3*MESH_SIZE){i->photos.sumOf{it.xyz[i].toDouble()}.toFloat()/photos.size})
+    private fun average(refs:List<ReferenceFace>)=RoleShape(FloatArray(3*MESH_SIZE){i->
+        refs.sumOf{it.xyz[i].toDouble()}.toFloat()/refs.size
+    })
+    private val shape=average(photos)
+    private val views=photos.groupBy{it.view}.filter{(view,refs)->
+        view!=ViewKind.UNKNOWN && refs.size<photos.size
+    }.mapValues{average(it.value)}
     fun score(vector:FloatArray)=photos.maxOf{cosine(it.vector,vector)}
+
+    // Mix bounded corrections continuously instead of switching templates when
+    // the nearest view changes. Recognition still checks every reference.
+    fun project(p:FloatArray,w:Int,h:Int):FloatArray {
+        val base=shape.project(p,w,h)
+        if(views.isEmpty())return base
+        val pose=ViewPose.from(p,w,h)
+        val out=base.copyOf()
+        var total=1f
+        for((kind,template) in views){
+            val k=pose.weight(kind)
+            if(k<=0f)continue
+            val q=template.project(p,w,h)
+            if(q===p)continue
+            total+=k
+            for(i in contour)for(j in 2*i..2*i+1)out[j]+=(q[j]-out[j])*(k/total)
+        }
+        return out
+    }
 }
 
 private data class V3(val x:Float,val y:Float,val z:Float){

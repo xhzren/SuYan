@@ -165,4 +165,75 @@ class RoleTest {
         FaceCrop(0f,0f,1f,0f).sample(rgba,2,2,rgb,true)
         assertEquals(-1f,rgb[0],0f);assertEquals(1f,rgb[2],0f)
     }
+    @Test fun oldRoleArchiveRetainsSelectionAndNewViewsRoundTrip(){
+        val photo=ReferenceFace(vector(0),RoleShape.canonical(model()),ViewKind.DOWN)
+        val role=Role("one","甲",byteArrayOf(42),listOf(photo))
+        val encoded=RoleCodec.encode(Catalog(listOf(role),role.id))
+        val legacy=encoded.copyOf(encoded.size-1).apply{this[3]=1}
+        val old=RoleCodec.decode(legacy).current!!
+        assertEquals(role.id,old.id)
+        assertEquals(ViewKind.UNKNOWN,old.photos.single().view)
+        assertEquals(1f,old.score(vector(0)),0f)
+        val updated=Role("one","甲",old.cover,old.photos+photo.copy(vector=vector(1)))
+        val restored=RoleCodec.decode(RoleCodec.encode(Catalog(listOf(updated),updated.id))).current!!
+        assertEquals(listOf(ViewKind.UNKNOWN,ViewKind.DOWN),restored.photos.map{it.view})
+        assertEquals(1f,restored.score(vector(1)),0f)
+        encoded[encoded.lastIndex]=99
+        assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(encoded)}
+    }
+    @Test fun fastPathNeverMovesIdentityDeadlineOrSurvivesBackwardTime(){
+        val gate=RoleGate();val g=image();val a=face()
+        fun frame(t:Long,score:Float)=gate.select(listOf(a),g,t,1){score}
+        assertNotNull(frame(0,.7f))
+        assertNotNull(frame(100,.1f))
+        assertNotNull(frame(210,.1f))
+        assertNull(frame(215,.1f))
+        assertNotNull(frame(450,.8f))
+        assertNotNull(frame(520,.1f))
+        assertNull(frame(510,.1f))
+    }
+    @Test fun viewBlendPreservesLiveFeaturesAndInput(){
+        val xyz=model()
+        val ref=ReferenceFace(vector(0),RoleShape.canonical(xyz),ViewKind.FRONT)
+        val left=ref.xyz.copyOf().also{it[3*379]+=.06f}
+        val role=Role("a","A",byteArrayOf(1),listOf(ref,ReferenceFace(vector(1),left,ViewKind.LEFT)))
+        val input=FloatArray(956){.5f}
+        for(i in 0 until MESH_SIZE){
+            input[2*i]=.5f+xyz[3*i]/160
+            input[2*i+1]=.5f+xyz[3*i+1]/120
+        }
+        val original=input.copyOf()
+        val out=role.project(input,160,120)
+        assertArrayEquals(original,input,0f)
+        for(i in listOf(13,14,33,61,133,263,468)){
+            assertEquals(input[i*2],out[i*2],0f)
+            assertEquals(input[i*2+1],out[i*2+1],0f)
+        }
+    }
+    @Test fun opticalRetryRequiresIndependentScoreAndDoesNotRenewDeadline(){
+        fun trial(score:Float):Pair<FloatArray?,Int>{
+            val gate=RoleGate();val g=image();val a=face()
+            assertSame(a,gate.select(listOf(a),g,0,1){.76f})
+            assertSame(a,gate.select(listOf(a),g,100,1){error("stable")})
+            var calls=0
+            val answer=gate.select(listOf(a),g,230,1){if(++calls==1).31f else score}
+            assertNull(gate.select(emptyList(),g,316,1){error("expired")})
+            return answer to calls
+        }
+        assertNotNull(trial(.7f).first)
+        val low=trial(.45f)
+        assertNull(low.first)
+        assertEquals(2,low.second)
+    }
+    @Test fun clearRejectionOrMultipleFacesNeverGetsOpticalRescore(){
+        for(multiple in listOf(false,true)){
+            val gate=RoleGate();val g=image();val a=face()
+            gate.select(listOf(a),g,0,1){.8f}
+            gate.select(listOf(a),g,100,1){error("stable")}
+            val faces=if(multiple)listOf(a,face(.76f)) else listOf(a)
+            var calls=0
+            assertNull(gate.select(faces,g,230,1){calls++;if(multiple).32f else .21f})
+            assertEquals(faces.size,calls)
+        }
+    }
 }

@@ -105,7 +105,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
     private fun predict(t:Track,to:Guide?):Estimate? {
         val from=t.guide ?: return null
         if(to==null || from===to)return null
-        return Registration.fit(t.p,from,to,shared=requireFace)
+        return Registration.fit(t.p,from,to,shared=requireFace,translationOnly=t.strength<.6f)
     }
     private fun envelope(t:Track,now:Long):Float {
         val fade=if(requireFace)190 else 165
@@ -123,7 +123,12 @@ internal class Tracking(private val requireFace:Boolean=false) {
         // a single full-strength warp when a face is briefly reacquired.
         val returning=!reset && old.faces.isEmpty() && previous.isEmpty()
         val next=ArrayList<Track>(2)
-        for(input in s.faces){
+        // A chin or fringe may be reported as a second face in one frame.
+        // Prefer the established track when two overlapping meshes compete.
+        val single=previous.singleOrNull()
+        val candidates=if(single!=null && s.faces.size==2 && s.faces.all{it.size>=936})
+            s.faces.sortedBy{dist(single.p,it,w,h)} else s.faces
+        for(input in candidates){
             if(next.size==2)break
             if(input.size<936 || input.size%2!=0 || input.any{!it.isFinite() || it !in -3f..4f})continue
             val a=edgeContour(input,w,h)
@@ -131,8 +136,24 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val width=hypot((a[468]-a[908])*w,(a[469]-a[909])*h)
             val eyes=hypot((a[66]-a[526])*w,(a[67]-a[527])*h)
             if(size<14 || width<14 || width/size !in .18f..1.8f || eyes/width !in .12f..1.35f)continue
-            if(next.any{dist(it.p,a,w,h)<.28f*min(size,span(it.p,w,h))})continue
+            if(next.any{
+                val other=span(it.p,w,h)
+                val limit=if(single!=null && s.match==null).44f*max(size,other) else .28f*min(size,other)
+                dist(it.p,a,w,h)<limit
+            })continue
             val t=previous.minByOrNull{dist(it.p,a,w,h)}
+            if(t!=null && single===t && s.faces.size==1 && s.match==null &&
+                t.strength>=.8f && old?.faces?.isEmpty()==true && s.time-t.seen<=240 && s.guide!=null && t.guide!=null){
+                // One isolated hit can jump to the hair during a deep nod.
+                // Keep the bounded gap only if the previous face is still
+                // supported by this image. A cut has no such support.
+                val d=dist(a,t.p,w,h)/max(size,span(t.p,w,h))
+                if(d>=.32f && d<=.85f){
+                    val m=predict(t,s.guide)
+                    if(m!=null && m.error<15f && dist(a,m.points,w,h)>.30f*size &&
+                        Registration.support(t.p,m.points,t.guide,s.guide)>.72f)continue
+                }
+            }
             val front=gain(a,w,h)
             if(t==null || t.p.size!=a.size || dist(a,t.p,w,h)>.32f*size){
                 next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f))

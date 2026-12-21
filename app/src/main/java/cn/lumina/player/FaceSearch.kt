@@ -24,9 +24,10 @@ data class Tile(val left:Int, val top:Int, val side:Int, val turn:Int=0, val mir
             var out=when(turn){
                 1 -> (side-1)*side+y
                 -1 -> side-1-y
+                2 -> (side-y)*side-1
                 else -> y*side
             }
-            val step=when(turn){1 -> -side; -1 -> side; else -> 1}
+            val step=when(turn){1 -> -side; -1 -> side; 2 -> -1; else -> 1}
             for(x in 0 until side){
                 buffer.putInt(out*4,input.getInt(row+columns[x]))
                 out+=step
@@ -55,8 +56,8 @@ data class Tile(val left:Int, val top:Int, val side:Int, val turn:Int=0, val mir
         val result=FloatArray(points.size)
         for(i in points.indices step 2){
             val u=points[i];val v=points[i+1]
-            val x=if(profile).25f+.5f*u else when(turn){1 -> 1f-v; -1 -> v; else -> u}
-            val y=when(turn){1 -> u; -1 -> 1f-u; else -> v}
+            val x=if(profile).25f+.5f*u else when(turn){1 -> 1f-v; -1 -> v; 2 -> 1f-u; else -> u}
+            val y=when(turn){1 -> u; -1 -> 1f-u; 2 -> 1f-v; else -> v}
             result[i]=(left+x*side)/w
             result[i+1]=(top+y*side)/h
         }
@@ -78,6 +79,9 @@ class FaceSearch {
     // Positive entries select a region, negative ones a pose probe.
     // Return to the centre at least every third attempt after a cut.
     private val sweep=intArrayOf(0,-1,1, 0,-2,2, 0,-3,3, 0,-4,4, 0,6,7, 0,8,9)
+    // On wide frames a local tile spans almost the entire short axis.
+    // Prefer revisiting both sides to nearly identical top/bottom crops.
+    private val wideSweep=intArrayOf(0,-1,1, 0,-2,2, 0,-3,1, 0,-5,2, 0,-6,1, 0,-4,2)
     private var index=0
     private var locked:Tile?=null
     private var prior:FloatArray?=null
@@ -148,8 +152,9 @@ class FaceSearch {
             else -> {
                 // Starting with the centre, sweep the long and short axes
                 // and corners. Avoid two inferences on every no-face frame.
-                val i=sweep[index]
-                index=(index+1)%sweep.size
+                val order=if(w>2f*h)wideSweep else sweep
+                val i=order[index]
+                index=(index+1)%order.size
                 if(i<0){
                     val hit=pose.probe(w,h,pts,-i,scan)
                     if(hit.isNotEmpty())index=0

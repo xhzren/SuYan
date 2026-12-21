@@ -135,4 +135,30 @@ class SharedPoseTest {
         assertEquals(.9f,sorted.first().angleGain,0f)
         assertEquals(88f,widthOf(sorted.last().p),.01f)
     }
+    @Test fun consecutiveDetectionsCarryMotionButGapsHaveAnAbsoluteDeadline(){
+        val gate=RoleGate()
+        for(i in 0..4){
+            val p=face(cx=110f+18*i)
+            val result=gate.select(listOf(p),image(dx=i*18),i*40L,1){
+                assertEquals(0,i)
+                .8f
+            }
+            assertSame(p,result)
+        }
+        assertNotNull(gate.select(emptyList(),image(dx=72),175,1){error("missing")})
+        assertNotNull(gate.select(emptyList(),image(dx=72),290,1){error("missing")})
+        assertNull(gate.select(emptyList(),image(dx=72),316,1){error("must expire")})
+    }
+    @Test fun overlappingTransientDoesNotReplaceTrackAndSeparatedPeopleRemain(){
+        val mesh=FaceMesh(true)
+        val g=image()
+        val person=face(cx=90f)
+        fun draw(ms:Long,vararg people:FloatArray):Int{
+            assertTrue(mesh.update(Sample(1,ms,people.toList(),guide=g),ms,w,h,look,g))
+            return mesh.nf
+        }
+        assertEquals(1,draw(0,person))
+        assertEquals(1,draw(33,face(cx=98f,cy=240f,width=70f,height=95f),person))
+        assertEquals(2,draw(66,person,face(cx=220f)))
+    }
 }

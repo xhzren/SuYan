@@ -115,7 +115,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
                 if(debug && value!=null && value.isFinite())best=max(value,best?:value)
                 value?:-1f
             }?:return rejected()
-            val projected=selected.shape.project(p,w,h)
+            val projected=selected.project(p,w,h)
             val worker=skin?:SkinWorker(assets,notify,repaint).also{skin=it}
             worker.submit(gate.token,sample.time,projected,pixels,w,h)
             // A bridged gap is a tracked position, not a fresh detection.

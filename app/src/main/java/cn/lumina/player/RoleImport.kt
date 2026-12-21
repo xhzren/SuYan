@@ -12,8 +12,6 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlin.math.*
 
-internal class PhotoProblem(message:String):Exception(message)
-
 internal object RoleImport {
     private fun read(ctx:Context,uri:Uri):Bitmap {
         val resolver=ctx.contentResolver
@@ -22,7 +20,9 @@ internal object RoleImport {
             val source=ImageDecoder.createSource(resolver,uri)
             return ImageDecoder.decodeBitmap(source){decoder,info,_->
                 decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.setTargetSampleSize(ceil(max(info.size.width,info.size.height)/1280.0).toInt().coerceAtLeast(1))
+                val scale=min(1.0,1280.0/max(info.size.width,info.size.height))
+                if(scale<1)decoder.setTargetSize(max(1,(info.size.width*scale).roundToInt()),
+                    max(1,(info.size.height*scale).roundToInt()))
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             }
         }
@@ -68,18 +68,23 @@ internal object RoleImport {
                         val w=bmp.width;val h=bmp.height
                         // BitmapImageBuilder owns the bitmap until image.close().
                         BitmapImageBuilder(bmp).build().use { image->
-                            val found=detector.detect(image).faceLandmarks()
-                            if(found.isEmpty())throw PhotoProblem("未找到人脸")
-                            if(found.size!=1)throw PhotoProblem("请使用单人照")
-                            val face=found.single()
-                            val p=FloatArray(2*face.size);val xyz=FloatArray(3*MESH_SIZE)
-                            face.forEachIndexed{i,q->
-                                p[2*i]=q.x();p[2*i+1]=q.y()
-                                if(i<MESH_SIZE){xyz[3*i]=q.x()*w;xyz[3*i+1]=q.y()*h;xyz[3*i+2]=q.z()*w}
+                            fun detect(input:com.google.mediapipe.framework.image.MPImage)=
+                                detector.detect(input).faceLandmarks().map{points->
+                                    FloatArray(3*min(MESH_SIZE,points.size)).also{a->
+                                        for(i in 0 until a.size/3){
+                                            val q=points[i]
+                                            a[3*i]=q.x();a[3*i+1]=q.y();a[3*i+2]=q.z()
+                                        }
+                                    }
+                                }
+                            val face=PhotoSearch.find(w,h){view->
+                                if(view==PhotoView(0,0,w,h))detect(image) else {
+                                    val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
+                                    val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
+                                    BitmapImageBuilder(patch).build().use{detect(it)}
+                                }
                             }
-                            if(hypot((p[66]-p[526])*w,(p[67]-p[527])*h)<32f ||
-                                contour.any{p[2*it] !in 0f..1f || p[2*it+1] !in 0f..1f})
-                                throw PhotoProblem("脸太小或不完整")
+                            val p=face.p
                             // Native ARGB_8888 stores R, G, B, A bytes on all supported
                             // little-endian Android ABIs. Strip any padded row stride.
                             val pixels=direct(bmp.byteCount)
@@ -97,11 +102,12 @@ internal object RoleImport {
                                 if(cosine(photos.first().vector,vector)<.38f)throw PhotoProblem("与首张照片不匹配")
                                 if(photos.any{cosine(it.vector,vector)>.9999f})throw PhotoProblem("重复照片")
                             }
-                            val ref=ReferenceFace(vector,RoleShape.canonical(xyz))
+                            val ref=ReferenceFace(vector,RoleShape.canonical(face.xyz),ViewPose.from(p,w,h).category)
                             if(thumb==null)thumb=cover(bmp,p)
                             photos.add(ref)
                         }
-                    }catch(e:Exception){
+                    }catch(e:InterruptedException){throw e}
+                    catch(e:Exception){
                         failures.add("第 ${index+1} 张 · "+((e as? PhotoProblem)?.message?:"无法读取或识别"))
                     }
                 }

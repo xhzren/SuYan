@@ -88,50 +88,80 @@ internal class RoleGate {
     private var anchor:FloatArray?=null
     private var image:Guide?=null
     private var verified=-1L
+    private var observed=-1L
+    private var detected=-1L
+    private var established=false
     private class Negative(val p:FloatArray,val guide:Guide,val time:Long,val id:Int)
     private var rejected:Negative?=null
     private var epoch=-1
     var token=Any()
         private set
-    fun clear(){anchor=null;image=null;verified=-1;rejected=null;token=Any()}
+    fun clear(){anchor=null;image=null;verified=-1;detected=-1;established=false;rejected=null;token=Any()}
 
     fun select(faces:List<FloatArray>,guide:Guide,time:Long,id:Int,score:(FloatArray)->Float):FloatArray?{
+        if(epoch!=id || time<observed)clear()
+        epoch=id
+        observed=time
         // Repeated clear non-matches on a still shot need no new embedding.
         // Cache only a negative decision and never extend it on a cache hit.
         val no=rejected
         if(no!=null && no.id==id && time-no.time in 0..145 && faces.size==1 &&
             Registration.support(no.p,faces.single(),no.guide,guide)>.90f)return null
         rejected=null
-        if(epoch!=id || time<verified || time-verified>380)clear()
-        epoch=id
+        if(anchor!=null && time-verified>380)clear()
         val old=anchor
-        fun related(p:FloatArray):Boolean {
+        fun related(p:FloatArray,minimum:Float=.78f):Boolean {
             if(old==null)return false
             val span=hypot((old[468]-old[908])*guide.w,(old[469]-old[909])*guide.h)
             return hypot((p[8]-old[8])*guide.w,(p[9]-old[9])*guide.h)<.36f*span &&
-                Registration.support(old,p,image!!,guide)>.78f
+                Registration.support(old,p,image!!,guide)>minimum
+        }
+        fun registered():FloatArray? {
+            // Keep a hard deadline on both detection and verification. A
+            // prediction never renews either one. With only a single hit,
+            // keep the original short limit.
+            if(old==null || time-detected>(if(established)300 else 180) || time-verified>315)return null
+            val minimum=if(time-verified>180).86f else .78f
+            fun fit(translation:Boolean):FloatArray? {
+                val m=Registration.fit(old,image!!,guide,shared=true,translationOnly=translation)?:return null
+                return m.points.takeIf{m.error<10f && related(it,minimum)}
+            }
+            return fit(false)?:fit(true)
         }
         if(faces.isEmpty()){
-            // A short gap is allowed only while two images actually agree.
-            if(old!=null && time-verified<=180){
-                val m=Registration.fit(old,image!!,guide,shared=true)
-                if(m!=null && m.error<10f && related(m.points))return m.points
-            }
+            registered()?.let{return it}
             clear();return null
         }
-        if(faces.size==1 && time-verified<215 && related(faces[0]))return faces[0]
+        if(faces.size==1 && time-verified<215 && related(faces[0])){
+            // A nod can move far from the last SFace check in six frames.
+            // Follow real observations, never a prediction. The identity
+            // deadline stays fixed at the last explicit verification.
+            anchor=faces[0];image=guide;detected=time;established=true
+            return faces[0]
+        }
         val ranked=faces.map{it to score(it)}.sortedByDescending{it.second}
         val (p,similarity)=ranked.first()
         val continuing=related(p)
         val threshold=if(continuing).36f else .46f
+        // An unstable eye or jaw can misalign SFace during a roll. Allow
+        // one independently scored optical crop on borderline single hits.
+        if(faces.size==1 && established && similarity>=.26f && similarity<threshold){
+            val q=registered()
+            if(q!=null){
+                val span=hypot((q[468]-q[908])*guide.w,(q[469]-q[909])*guide.h)
+                if(hypot((p[8]-q[8])*guide.w,(p[9]-q[9])*guide.h)<.25f*span &&
+                    score(q) in .46f..1.001f)return q
+            }
+        }
         if(!similarity.isFinite() || similarity<threshold ||
             (ranked.size>1 && similarity-ranked[1].second<.065f)){
             clear()
             if(faces.size==1 && similarity<.26f)rejected=Negative(p,guide,time,id)
             return null
         }
+        established=continuing
         if(!continuing)token=Any()
-        anchor=p;image=guide;verified=time
+        anchor=p;image=guide;verified=time;detected=time
         return p
     }
 }

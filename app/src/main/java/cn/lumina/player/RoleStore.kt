@@ -30,7 +30,7 @@ internal object RoleCodec {
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
-            d.writeInt(1);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
+            d.writeInt(2);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
             for(role in book.roles){
                 d.writeUTF(role.id);d.writeUTF(role.name)
                 d.writeInt(role.cover.size);d.write(role.cover)
@@ -38,13 +38,15 @@ internal object RoleCodec {
                 for(ref in role.photos){
                     ref.vector.forEach{d.writeFloat(it)}
                     ref.xyz.forEach{d.writeFloat(it)}
+                    d.writeByte(ref.view.code)
                 }
             }
         }
         return bytes.toByteArray()
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
-        require(d.readInt()==1)
+        val version=d.readInt()
+        require(version in 1..2)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -55,7 +57,11 @@ internal object RoleCodec {
                 val vector=FloatArray(VECTOR_SIZE){d.readFloat()}
                 val shape=FloatArray(MESH_SIZE*3){d.readFloat()}
                 require(abs(cosine(vector,vector)-1f)<.01f && shape.all{it.isFinite() && abs(it)<4f})
-                ReferenceFace(vector,shape)
+                val view=if(version==1)ViewKind.UNKNOWN else {
+                    val code=d.readUnsignedByte()
+                    requireNotNull(ViewKind.entries.find{it.code==code})
+                }
+                ReferenceFace(vector,shape,view)
             }
             Role(id,name,cover,photos)
         }

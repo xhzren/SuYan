@@ -13,8 +13,8 @@ class PoseSearchTest {
         assertEquals(tile.side*tile.side*4,result.remaining())
         return IntArray(tile.side*tile.side){result.int}
     }
-    @Test fun bothRotationsReturnToOriginalPixels(){
-        for(turn in listOf(-1,1)){
+    @Test fun allQuarterTurnsReturnToOriginalPixels(){
+        for(turn in listOf(-1,1,2)){
             val tile=Tile(1,1,4,turn)
             val patch=raw(tile,7,5)
             for(i in patch.indices){
@@ -140,5 +140,32 @@ class PoseSearchTest {
         assertTrue(step(0).isEmpty())
         visible=true
         assertTrue((1..3).any{step(it).size==1})
+    }
+    @Test fun lossDuringRollUsesRecentOffCentreCropAndTimesOut(){
+        val q=PoseSearch()
+        val tracked=face(x=.25f,roll=-1.5f,width=.15f)
+        q.remember(0,listOf(tracked))
+        var window:Tile?=null
+        q.retry(480,240,40){window=it;emptyList()}
+        assertEquals(-1,window!!.turn)
+        assertEquals(120,window!!.left+window!!.side/2)
+        q.retry(480,240,80){error("retry should be rate limited")}
+        q.retry(480,240,240){error("expired")}
+        q.reset()
+        q.retry(480,240,0){error("seek")}
+    }
+    @Test fun expiredLockCanOnlySuggestWhereToLookAndNeverReturnsStalePoints(){
+        val q=PoseSearch()
+        val p=face(roll=3.14f)
+        q.remember(0,listOf(p))
+        assertFalse(q.active(400))
+        val probes=mutableListOf<Int>()
+        assertTrue(q.probe(400,400,400,3){t->probes.add(t!!.turn);emptyList()}.isEmpty())
+        assertEquals(listOf(2,-1),probes)
+        val hit=q.probe(400,400,600,3){t->if(t!!.turn==2)listOf(face()) else emptyList()}
+        assertEquals(1,hit.size)
+        assertNotSame(p,hit.single())
+        assertFalse(q.active(2200))
+        q.probe(400,400,2200,3){t->assertNotEquals(2,t!!.turn);emptyList()}
     }
 }
