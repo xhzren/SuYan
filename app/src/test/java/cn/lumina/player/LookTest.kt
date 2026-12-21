@@ -12,7 +12,7 @@ class LookTest {
             "瘦颧骨" to 20,"下颌" to 20,"小头" to 40,"额头" to -25,"法令纹" to 30,
             "大眼" to 20,"瞳孔大小" to 0,"眼睑下至" to 10,"黑眼圈" to 35,"瘦鼻" to 15,
             "鼻翼" to 10,"鼻梁" to 10,"微笑" to 5,"嘴形" to 0,"嘴巴位置" to 10,
-            "嘴巴宽度" to -5,"丰上唇" to 10,"白牙" to 20,"豆沙粉" to 50,"眼妆" to 0,"立体" to 0)
+            "嘴巴宽度" to -5,"丰上唇" to 10,"白牙" to 20,"豆沙粉" to 0,"眼妆" to 0,"立体" to 0)
         val actual=Controls(native).effective.values()
         assertEquals(recorded.keys.size,Knob.entries.count{it.label in recorded})
         Knob.entries.forEach{
@@ -32,21 +32,28 @@ class LookTest {
         val values=Controls(frozen).effective.values()
         val actual=Knob.entries.associate{frozen.label(it) to (values[it.ordinal]*100).roundToInt()}
         assertEquals(recorded+mapOf("红润" to 0,"唇色" to 0,"清晰" to 0),actual)
-        assertEquals("豆沙粉",native.label(Knob.ROSE))
+    }
+
+    @Test fun nativeAndRefinedStartWithSlimmingAndMakeupOff(){
+        for(look in listOf(native,Look.looks.getValue("精致"))){
+            assertEquals(0f,look.slim,0f)
+            assertEquals(Makeup(),look.makeup)
+            for(slot in MakeupSlot.entries)assertEquals(0f,look.strength(slot.knob),0f)
+        }
     }
 
     private val youth=Look.looks.getValue("幼态")
 
-    @Test fun youthMatchesAllVisibleSlidersAndKeepsHiddenOnesOff(){
+    @Test fun youthDefaultsIncludeFrostBlush(){
         val expected=mapOf("磨皮" to 60,"美白" to 60,"自然瘦脸" to 60,"小脸" to 30,"窄脸" to 0,
             "瘦颧骨" to 10,"下颌" to 10,"小头" to 60,"额头" to 0,"法令纹" to 30,
             "大眼" to 45,"瞳孔大小" to 5,"眼睑下至" to 15,"黑眼圈" to 50,"瘦鼻" to 15,
             "鼻翼" to 10,"鼻梁" to 10,"微笑" to 20,"嘴形" to 0,"嘴巴位置" to 20,
             "嘴巴宽度" to -10,"丰上唇" to 10,"白牙" to 20,"西柚色" to 50,
-            "韩漫眼妆" to 60,"减龄立体" to 40)
+            "冻伤腮红" to 70,"韩漫眼妆" to 60,"减龄立体" to 40)
         val values=Controls(youth).effective.values()
         val actual=Knob.entries.associate{youth.label(it) to (values[it.ordinal]*100).roundToInt()}
-        assertEquals(expected+mapOf("腮红" to 0,"红润" to 0,"唇色" to 0,"清晰" to 0),actual)
+        assertEquals(expected+mapOf("红润" to 0,"唇色" to 0,"清晰" to 0),actual)
     }
 
     @Test fun youthCustomMakeupSurvivesRestartAndScalesWithoutChangingPalette(){

@@ -24,9 +24,9 @@ enum class Knob(val label:String, val min:Int=0, val max:Int=100) {
 
 // The base palette controls skin and geometry. A recipe also supplies its starting makeup.
 enum class Finish(val palette:Float=0f,val makeup:Makeup=Makeup()) {
-    STANDARD, NATIVE(makeup=Makeup(lip=LipStyle.ROSE)),
+    STANDARD, NATIVE,
     FROZEN(1f,Makeup(EyeStyle.CLASSIC,LipStyle.GRAPEFRUIT,BlushStyle.DAILY,ContourStyle.YOUTH)),
-    YOUTH(2f,Makeup(EyeStyle.MANHWA,LipStyle.GRAPEFRUIT,contour=ContourStyle.YOUTH)),
+    YOUTH(2f,Makeup(EyeStyle.MANHWA,LipStyle.GRAPEFRUIT,BlushStyle.FROST,ContourStyle.YOUTH)),
     INNOCENT(3f,Makeup(lip=LipStyle.CORAL,contour=ContourStyle.NATURAL)),
     CLASSIC(4f,Makeup(EyeStyle.MANHWA,LipStyle.CORAL,BlushStyle.DAILY,ContourStyle.NATURAL)),
     ADVANCED(5f,Makeup(EyeStyle.MOCHA,LipStyle.VINTAGE,BlushStyle.CHIC,ContourStyle.VFACE));
@@ -122,7 +122,7 @@ data class Look(
             set(Knob.EYES,20);set(Knob.LID,10);set(Knob.CIRCLES,35)
             set(Knob.NOSE,15);set(Knob.WING,10);set(Knob.BRIDGE,10)
             set(Knob.SMILE,5);set(Knob.POSITION,10);set(Knob.WIDTH,-5)
-            set(Knob.UPPER,10);set(Knob.TEETH,20);set(Knob.ROSE,50)
+            set(Knob.UPPER,10);set(Knob.TEETH,20)
             return from(v,Finish.NATIVE)
         }
         private fun frozenStyle():Look {
@@ -148,13 +148,13 @@ data class Look(
             set(Knob.NOSE,15);set(Knob.WING,10);set(Knob.BRIDGE,10)
             set(Knob.SMILE,20);set(Knob.POSITION,20);set(Knob.WIDTH,-10)
             set(Knob.UPPER,10);set(Knob.TEETH,20);set(Knob.ROSE,50)
-            set(Knob.SHADOW,60);set(Knob.CONTOUR,40)
+            set(Knob.ROUGE,70);set(Knob.SHADOW,60);set(Knob.CONTOUR,40)
             return from(v,Finish.YOUTH)
         }
         val looks=linkedMapOf(defaultName to Look(), "童真" to innocentStyle(), "经典" to classicStyle(),
             "原生" to nativeStyle(),
             "冻龄" to frozenStyle(), "幼态" to youthStyle(),
-            "精致" to Look(.64f,.32f,.27f,.48f,.34f,.32f,.21f,.30f))
+            "精致" to Look(.64f,.32f,.27f,0f,.34f,.32f,.21f,.30f))
         fun from(v:FloatArray,finish:Finish=Finish.STANDARD,makeup:Makeup?=null):Look {
             val a=Knob.entries.map{it.clamp(v.getOrElse(it.ordinal){0f})}.toMutableList()
             val selected=makeup ?: finish.makeup.restore(a,emptyMap<String,Any>())
