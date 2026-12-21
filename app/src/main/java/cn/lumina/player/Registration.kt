@@ -51,7 +51,32 @@ data class Estimate(val points:FloatArray,val error:Float,val travel:Float)
 // last accepted detection, never from an already extrapolated frame. Moving
 // everything together prevents an old nose and a new jaw on a rapid zoom.
 object Registration {
-    fun fit(p:FloatArray,src:Guide,dst:Guide):Estimate? {
+    // Compare the same inner-face patch on both images after motion
+    // compensation. Absolute brightness error alone also matches blank
+    // backgrounds. Require texture, spatial overlap and correlation.
+    internal fun support(p:FloatArray,q:FloatArray,src:Guide,dst:Guide):Float {
+        val w=src.w;val h=src.h
+        if(w!=dst.w || h!=dst.h)return 0f
+        val ux=(p[908]-p[468])*w;val uy=(p[909]-p[469])*h
+        val vx=(q[908]-q[468])*w;val vy=(q[909]-q[469])*h
+        var n=0
+        var sa=0f;var sb=0f;var aa=0f;var bb=0f;var ab=0f
+        for(j in -5..4)for(i in -4..4){
+            val x=i*.082f;val y=j*.085f
+            val ax=p[8]*w-.5f+x*ux-y*uy;val ay=p[9]*h-.5f+x*uy+y*ux
+            val bx=q[8]*w-.5f+x*vx-y*vy;val by=q[9]*h-.5f+x*vy+y*vx
+            if(min(ax,bx)<0 || min(ay,by)<0 || max(ax,bx)>=w-1 || max(ay,by)>=h-1)continue
+            val a=src.sample(ax,ay);val b=dst.sample(bx,by)
+            if(a<8f || b<6f)continue
+            n++;sa+=a;sb+=b;aa+=a*a;bb+=b*b;ab+=a*b
+        }
+        if(n<28)return 0f
+        val va=aa-sa*sa/n;val vb=bb-sb*sb/n
+        if(min(va,vb)<n*9f || min(va,vb)<.09f*max(va,vb))return 0f
+        return ((ab-sa*sb/n)/sqrt(va*vb)).coerceIn(0f,1f)
+    }
+
+    fun fit(p:FloatArray,src:Guide,dst:Guide,shared:Boolean=false):Estimate? {
         val w=src.w;val h=src.h
         if(w!=dst.w || h!=dst.h || w<10 || h<10)return null
         val cx=p[8]*w-.5f;val cy=p[9]*h-.5f
@@ -68,7 +93,12 @@ object Registration {
         }
         if(n<32)return null
         var dx=0f;var dy=0f;var scale=1f;var turn=0f
+        // On a tiny face a one-pixel change can masquerade as a large
+        // zoom. Prefer translation/roll unless scale noticeably improves
+        // the pixel fit. The cost is only for selecting a transform.
+        val zoomCost=if(shared)14f*((24f-size)/14f).coerceIn(0f,1f) else 0f
         var best=Float.MAX_VALUE
+        var mismatch=best
         fun probe(tx:Float,ty:Float,z:Float,r:Float,fine:Boolean){
             if(z !in .45f..2.1f || abs(r)>.24f)return
             val offsetX=cx+tx;val offsetY=cy+ty
@@ -96,7 +126,8 @@ object Registration {
                 k+=stride
             }
             e=e/count + .32f*(abs(tx)+abs(ty))/size + abs(z-1)*.6f + abs(r)
-            if(e<best){dx=tx;dy=ty;scale=z;turn=r;best=e}
+            val cost=if(zoomCost==0f)e else e+zoomCost*abs(hypot(z,r)-1f)
+            if(cost<best){dx=tx;dy=ty;scale=z;turn=r;best=cost;mismatch=e}
         }
         probe(0f,0f,1f,0f,true)
         if(best<1.6f)return Estimate(p,best,0f)
@@ -109,8 +140,14 @@ object Registration {
                 probe(i*step,j*step,1f+k*.105f,0f,false)
             }
         }
+        if(shared && best>8f){
+            // A short detection gap can move the nose beyond the normal
+            // search area. Check wider translation at constant scale.
+            val step=max(1f,.076f*size)
+            for(i in -5..5)for(j in -5..5)probe(i*step,j*step,1f,0f,false)
+        }
         val sx=dx;val sy=dy;val sz=scale
-        best=initial;dx=0f;dy=0f;scale=1f
+        best=initial;mismatch=initial;dx=0f;dy=0f;scale=1f
         probe(sx,sy,sz,0f,true)
         var step=if(initial>7f)max(.65f,size*.029f) else max(.35f,min(1.4f,size*.015f))
         repeat(5){
@@ -130,6 +167,6 @@ object Registration {
             a[i]=(cx+.5f+dx+scale*px-turn*py)/w
             a[i+1]=(cy+.5f+dy+turn*px+scale*py)/h
         }
-        return Estimate(a,best,travel)
+        return Estimate(a,mismatch,travel)
     }
 }

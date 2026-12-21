@@ -1,0 +1,124 @@
+package cn.lumina.player
+
+import kotlin.math.*
+
+// Display-only state. Registration always uses the latest confirmed image
+// and unmodified landmarks, never this frame's stabilized contour.
+internal class SharedPose {
+    private var epoch=-1
+    private var timestamp=-1L
+    private var priorTime=-1L
+    private var prior=emptyList<Track>()
+    private var displayed=emptyList<Track>()
+
+    // A single intermediate reference can span a fast turn that no longer
+    // resembles the last detector frame. Never promote a relayed estimate:
+    // two hops maximum, and neither changes the last confirmed timestamp.
+    private data class Reference(val seen:Long,val time:Long,val p:FloatArray,val guide:Guide)
+    private val references=mutableMapOf<Any,Reference>()
+    private val staged=mutableMapOf<Any,Reference>()
+
+    fun begin(id:Int,time:Long){
+        if(id!=epoch || time<timestamp || time-timestamp>165){
+            references.clear()
+            prior=emptyList()
+            priorTime=-1
+        }else if(time!=timestamp){
+            references.putAll(staged)
+            prior=displayed
+            priorTime=timestamp
+        }
+        staged.clear()
+        epoch=id;timestamp=time
+    }
+
+    fun project(face:Track,time:Long,target:Guide?,motion:Estimate?,missing:Boolean,strength:Float):Track? {
+        val src=face.guide?:return null
+        if(target==null)return null
+        var match=motion?:if(src===target)Estimate(face.p,0f,0f) else return null
+        var support=Registration.support(face.p,match.points,src,target)
+        // Save only the direct correspondence for the NEXT time step.
+        // Reading from the previous step makes same-frame redraws idempotent.
+        if(support>=.70f && match.error<22f && time>face.seen){
+            staged[face.identity]=Reference(face.seen,time,match.points,target)
+        }
+        if(support<.70f || match.error>16f){
+            val mid=references[face.identity]
+            if(mid!=null && mid.seen==face.seen && time-mid.time in 1L..115L){
+                val retry=Registration.fit(mid.p,mid.guide,target,shared=true)
+                if(retry!=null && retry.error<16f){
+                    val score=Registration.support(mid.p,retry.points,mid.guide,target)
+                    if(score>=.72f && score>support){
+                        support=score
+                        match=retry
+                    }
+                }
+            }
+        }
+        if(match.error>=25f || support<.42f || (missing && support<.56f))return null
+        val confidence=min(((25f-match.error)/7f).coerceIn(0f,1f),
+            ((support-.40f)/.24f).coerceIn(0f,1f))
+        return face.copy(p=match.points,strength=strength*confidence,
+            reliableScale=support>.91f && match.error<7f)
+    }
+
+    fun frame(faces:List<Track>,w:Int,h:Int):List<Track> {
+        references.keys.removeAll{key->faces.none{it.identity===key}}
+        staged.keys.removeAll{key->faces.none{it.identity===key}}
+        val time=timestamp
+        val dt=(time-priorTime).coerceIn(1,100).toFloat()
+        displayed=faces.map { face ->
+            val old=prior.firstOrNull{it.identity===face.identity}
+            if(old==null)face else stabilize(old,face,w,h,dt,face.seen==time)
+        }
+        return displayed
+    }
+
+    private fun stabilize(old:Track,now:Track,w:Int,h:Int,dt:Float,detected:Boolean):Track {
+        val p=now.p
+        fun distance(a:FloatArray,i:Int,j:Int)=hypot((a[2*i]-a[2*j])*w,(a[2*i+1]-a[2*j+1])*h)
+        val eyes=distance(p,33,263)
+        val width=distance(p,234,454)
+        val height=distance(p,10,152)
+        if(minOf(eyes,width,height)<5f)return now
+        val rx=width/max(1f,distance(old.p,234,454))
+        val ry=height/max(1f,distance(old.p,10,152))
+        val re=eyes/max(1f,distance(old.p,33,263))
+        val ex=(p[526]-p[66])*w/eyes
+        val ey=(p[527]-p[67])*h/eyes
+        val cx=(p[526]+p[66])*.5f
+        val cy=(p[527]+p[67])*.5f
+
+        // Lens zoom changes eye spacing, cheek span and vertical extent
+        // together. A nod foreshortens the vertical axis, yaw the horizontal.
+        val lo=minOf(rx,ry,re);val hi=maxOf(rx,ry,re)
+        val common=(rx+ry+re)/3f
+        val agreement=(1f-(hi-lo)/.11f).coerceIn(0f,1f)
+        val guideWidth=now.guide?.let{width*it.w/w}?:width
+        val resolution=((guideWidth-12f)/13f).coerceIn(0f,1f)
+        val threshold=.11f-.07f*resolution
+        val zoom=if(detected || now.reliableScale)
+            agreement*((abs(common-1f)-threshold)/.075f).coerceIn(0f,1f) else 0f
+        fun correction(r:Float):Float {
+            val step=((r-1f)*dt/(dt+78f)).coerceIn(-.00105f*dt,.00105f*dt)
+            // Bound the mask displacement even on a sudden real zoom.
+            val limit=.18f-.09f*resolution
+            return ((1f+step+(r-1f-step)*zoom)/r).coerceIn(1f-limit,1f+limit)
+        }
+        val sx=correction(rx);val sy=correction(ry)
+        val a=p.copyOf()
+        // Work along the current eye line, so roll and translation are
+        // immediate. Never smooth the lips, pupils or eyelids into the jaw.
+        for(i in contour){
+            val j=2*i
+            val x=(p[j]-cx)*w;val y=(p[j+1]-cy)*h
+            val u=(x*ex+y*ey)*(sx-1f)
+            val v=(y*ex-x*ey)*(sy-1f)
+            a[j]+=(u*ex-v*ey)/w
+            a[j+1]+=(u*ey+v*ex)/h
+        }
+        val change=(now.angleGain-old.angleGain)*dt/(dt+62f)
+        val gain=old.angleGain+change.coerceIn(-.0035f*dt,.0025f*dt)
+        return now.copy(p=a,angleGain=gain)
+    }
+}

@@ -50,13 +50,20 @@ public class MeshStream {
     FaceMesh mesh=new FaceMesh(live);
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
+    // Fault injection happens after FaceSearch so both runs receive the
+    // same model input and crop history. Always register to the current image.
+    boolean delayed=Boolean.getBoolean("lumina.delayOneFrame");
     Sample s=null;
+    int lastPts=-1;
+    float lastWidth=0,lastSlim=0,maxWidthJump=0,maxSlimJump=0;
     while (true) {
       int w=input.readInt();
       if (w==0)break;
       int h=input.readInt(),pts=input.readInt(),sw=input.readInt(),sh=input.readInt(),n=input.readInt();
+      Sample previous=s;
       if(n>=0){
         List<float[]> faces=search.locate(sw,sh,1,pts,tile->detect(input,tile));
+        if(n==1)faces=Collections.emptyList();
         out.writeInt(0);out.writeInt(faces.size());out.flush();
         ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
         Guide guide=Guide.Companion.from(image,sw,sh);
@@ -64,9 +71,15 @@ public class MeshStream {
       }
       Guide guide=n>=0?s.getGuide():Guide.Companion.from(
           ByteBuffer.wrap(input.readNBytes(sw*sh*4)),sw,sh);
-      boolean valid=s!=null && mesh.update(s,pts,w,h,look,guide);
+      Sample available=delayed && previous!=null ? previous : s;
+      boolean valid=available!=null && mesh.update(available,pts,w,h,look,guide);
       if(live){
         if(valid)treated++;else original++;
+        float width=valid?mesh.getPose()[4]:0;
+        float slim=valid?mesh.getPose()[6]:0;
+        if(width>0 && lastWidth>0)maxWidthJump=Math.max(maxWidthJump,Math.abs(width/lastWidth-1));
+        if(lastPts>=0)maxSlimJump=Math.max(maxSlimJump,Math.abs(slim-lastSlim));
+        lastWidth=width;lastSlim=slim;lastPts=pts;
       }
       out.writeBoolean(valid);
       if(valid){
@@ -79,6 +92,8 @@ public class MeshStream {
       }
       out.flush();
     }
-    if(live)System.err.printf("Full frame: treated=%d original=%d%n",treated,original);
+    if(live)System.err.printf(Locale.ROOT,
+        "Full frame: treated=%d original=%d max width change=%.2f%% max slim change=%.4f%n",
+        treated,original,100*maxWidthJump,maxSlimJump);
   }
 }

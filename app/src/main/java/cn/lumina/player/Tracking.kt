@@ -6,7 +6,8 @@ private fun span(p:FloatArray,w:Int,h:Int)=hypot((p[20]-p[304])*w,(p[21]-p[305])
 private fun dist(a:FloatArray,b:FloatArray,w:Int,h:Int)=hypot((a[8]-b[8])*w,(a[9]-b[9])*h)
 
 internal data class Track(
-    val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float
+    val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float,
+    val identity:Any=Any(), val reliableScale:Boolean=true
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -14,7 +15,8 @@ internal data class Track(
 internal val contour=intArrayOf(10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109)
 
 internal class Tracking(private val requireFace:Boolean=false) {
-    private val lifetime=285
+    private val lifetime=if(requireFace)345 else 285
+    private val shared=if(requireFace)SharedPose() else null
     private var tracks=emptyList<Track>()
     private var current:Sample?=null
     private var pendingRect:FloatArray?=null
@@ -64,10 +66,11 @@ internal class Tracking(private val requireFace:Boolean=false) {
     private fun predict(t:Track,to:Guide?):Estimate? {
         val from=t.guide ?: return null
         if(to==null || from===to)return null
-        return Registration.fit(t.p,from,to)
+        return Registration.fit(t.p,from,to,shared=requireFace)
     }
     private fun envelope(t:Track,now:Long):Float {
-        val x=((now-t.seen-120)/165f).coerceIn(0f,1f)
+        val fade=if(requireFace)190 else 165
+        val x=((now-t.seen-(lifetime-fade))/fade.toFloat()).coerceIn(0f,1f)
         return t.strength*(1-x*x*(3-2*x))
     }
     private fun advance(s:Sample,w:Int,h:Int){
@@ -75,13 +78,6 @@ internal class Tracking(private val requireFace:Boolean=false) {
         if(old!=null && s.epoch==old.epoch && s.time<old.time)return
         val reset=old==null || old.epoch!=s.epoch || s.time-old.time>300
         lockBorders(s.content,reset)
-        // An explicit empty detection on a shared app may be a page change.
-        // Drop its old mesh. Inference gaps still use normal frame registration.
-        if(requireFace && s.faces.isEmpty()){
-            tracks=emptyList()
-            current=s
-            return
-        }
         val previous=if(reset)mutableListOf() else tracks.filter{it.seen<=s.time && s.time-it.seen<lifetime}.toMutableList()
         // A new epoch may start at full strength. After a genuine stretch of
         // empty frames, ramp up over several confirmations instead of flashing
@@ -104,6 +100,10 @@ internal class Tracking(private val requireFace:Boolean=false) {
             }
             previous.remove(t)
             val fit=predict(t,s.guide)
+            if(requireFace && fit!=null && fit.error>=25f){
+                next.add(Track(a,s.time,s.guide,front,1f))
+                continue
+            }
             val b=fit?.points?:t.p
             val residual=max(dist(a,b,w,h),abs(size-span(b,w,h))*.65f)/size
             // A detection can jump even on identical pixels. Reject it only
@@ -128,7 +128,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val previousTime=old?.time?:s.time
             val confidence=if(t.seen==previousTime && t.strength==1f)1f
                 else min(1f,envelope(t,previousTime)+((s.time-previousTime)/130f).coerceIn(.12f,.5f))
-            next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence))
+            next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity))
         }
         for(t in previous){
             if(next.size==2)break
@@ -141,16 +141,28 @@ internal class Tracking(private val requireFace:Boolean=false) {
     fun resolve(s:Sample,pts:Long,w:Int,h:Int,target:Guide?):List<Track>{
         if(s.time>pts)return emptyList()
         if(s!==current)advance(s,w,h)
+        shared?.begin(s.epoch,pts)
         val visible=ArrayList<Track>(2)
         for(t in tracks){
             if(pts<t.seen || pts-t.seen>=lifetime)continue
             val motion=predict(t,target)
-            if(requireFace && target!=null && t.guide!==target && motion==null)continue
             val f=envelope(t,pts)
             if(f<=0f)continue
+            if(shared!=null){
+                val missing=t.seen<s.time
+                if(missing || (target!=null && t.guide!==target)){
+                    shared.project(t,pts,target,motion,missing,f)?.let{visible.add(it)}
+                }else visible.add(t)
+                continue
+            }
             if(motion!=null && motion.error>25f)continue
             val confidence=if(motion==null)1f else ((25f-motion.error)/10f).coerceIn(0f,1f)
             visible.add(t.copy(p=motion?.points?:t.p,strength=f*confidence))
+        }
+        if(shared!=null){
+            // Do not revive a rejected track after a confirmed scene change.
+            tracks=tracks.filter { old -> visible.any{it.identity===old.identity} }
+            return shared.frame(visible,w,h)
         }
         return visible
     }

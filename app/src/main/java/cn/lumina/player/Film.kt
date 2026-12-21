@@ -486,6 +486,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         // The screen can redraw without the selected video advancing. Only
         // reuse detection time for a still image, allowing minor codec noise.
         val unchanged=live!=null && data?.guide!=null && targetGuide!=null &&
+            (!inPlace || data.faces.isNotEmpty()) &&
             data.guide.sameStill(targetGuide)
         val valid=c.on && data!=null && face.update(data,if(unchanged)data.time else target,
             w,h,c.effective,if(unchanged)data.guide else targetGuide)

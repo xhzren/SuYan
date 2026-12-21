@@ -1,0 +1,138 @@
+package cn.lumina.player
+
+import kotlin.math.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class SharedPoseTest {
+    private val w=300
+    private val h=420
+    private val look=Look()
+    private fun face(cx:Float=150f,cy:Float=190f,roll:Float=0f,width:Float=112f,
+                     height:Float=140f,eyes:Float=66f):FloatArray {
+        val a=FloatArray(956){if(it%2==0)cx/w else cy/h}
+        fun point(i:Int,x:Float,y:Float){
+            a[i*2]=(cx+x*cos(roll)-y*sin(roll))/w
+            a[i*2+1]=(cy+x*sin(roll)+y*cos(roll))/h
+        }
+        point(33,-eyes/2,-22f);point(263,eyes/2,-22f)
+        point(234,-width/2,0f);point(454,width/2,0f)
+        point(10,0f,-height/2);point(152,0f,height/2)
+        point(13,0f,28f);point(14,0f,35f)
+        return a
+    }
+    private fun image(dx:Int=0,dy:Int=0,kind:Int=0):Guide{
+        val pixels=direct(w*h*4)
+        for(y in 0 until h)for(x in 0 until w){
+            val u=x-dx;val v=y-dy
+            val value=when(kind){
+                0->128+40*sin(.121*u)+23*cos(.089*v)+30*sin(.13*(u+v))
+                1->128.0
+                2->128+43*cos(.24*v)+34*sin(.29*(v-u))
+                else->0.0
+            }
+            pixels.put((y*w+x)*4+1,value.toInt().toByte())
+        }
+        return Guide.from(pixels,w,h)
+    }
+    private fun widthOf(a:FloatArray)=hypot((a[468]-a[908])*w,(a[469]-a[909])*h)
+
+    private fun SharedPose.at(id:Int,time:Long,faces:List<Track>,w:Int,h:Int):List<Track>{
+        begin(id,time)
+        return frame(faces,w,h)
+    }
+
+    @Test fun briefMissFollowsCurrentPixelsAndExpires(){
+        val mesh=FaceMesh(true)
+        val ref=image()
+        assertTrue(mesh.update(Sample(1,0,listOf(face()),guide=ref),0,w,h,look))
+        val origin=mesh.pose[1]
+        for(i in 1..4){
+            val pts=i*33L
+            val g=image(dy=i*4)
+            assertTrue(mesh.update(Sample(1,pts,emptyList(),guide=g),pts,w,h,look))
+            assertEquals(origin+i*4,mesh.pose[1],2f)
+            assertEquals(1f,mesh.pose[13],.02f)
+        }
+        val missing=Sample(1,234,emptyList(),guide=image(dy=12))
+        assertTrue(mesh.update(missing,234,w,h,look))
+        assertTrue(mesh.pose[13] in .2f.. .8f)
+        assertFalse(mesh.update(missing,345,w,h,look))
+        assertEquals(0,mesh.nf)
+    }
+    @Test fun confirmedCutCannotReappearFromPreviousGuide(){
+        for(kind in 1..3){
+            val mesh=FaceMesh(true)
+            val ref=image()
+            assertTrue(mesh.update(Sample(1,0,listOf(face()),guide=ref),0,w,h,look))
+            val missing=Sample(1,33,emptyList(),guide=image(kind=kind))
+            assertFalse(mesh.update(missing,33,w,h,look))
+            assertFalse(mesh.update(missing,66,w,h,look,ref))
+        }
+    }
+    @Test fun missingWithoutPixelsAndAcrossEpochsClears(){
+        val mesh=FaceMesh(true)
+        val start=Sample(4,0,listOf(face()),guide=image())
+        assertTrue(mesh.update(start,0,w,h,look))
+        assertFalse(mesh.update(Sample(4,33,emptyList()),33,w,h,look))
+        assertTrue(mesh.update(start.copy(time=66),66,w,h,look))
+        assertFalse(mesh.update(Sample(5,0,emptyList(),guide=start.guide),0,w,h,look))
+    }
+    @Test fun noFlashOnReacquisitionOrPausedRedraw(){
+        val ref=image()
+        val mesh=FaceMesh(true)
+        val start=Sample(1,0,listOf(face()),guide=ref)
+        assertTrue(mesh.update(start,0,w,h,look))
+        for(i in 1..24){
+            val pts=i*33L
+            val sample=start.copy(time=pts,faces=if(i%3==0)emptyList() else start.faces,guide=image())
+            assertTrue(mesh.update(sample,pts,w,h,look))
+            assertEquals(1f,mesh.pose[13],0f)
+            val before=mesh.pose.copyOf()
+            repeat(3){
+                assertTrue(mesh.update(sample,pts,w,h,look))
+                assertArrayEquals(before,mesh.pose,0f)
+            }
+        }
+    }
+    @Test fun rapidNodsAndRollNeverDragTheEyesOrMouth(){
+        val filter=SharedPose()
+        val track=Track(face(),0,null,.8f,1f)
+        filter.at(2,0,listOf(track),w,h)
+        var last=track
+        repeat(36){n->
+            val sign=if(n%2==0)1f else -1f
+            val t=33L*(n+1)
+            val raw=face(cy=190+sign*16,roll=sign*.24f,width=112+sign*9,height=140-sign*16)
+            val input=track.copy(p=raw,seen=t,angleGain=if(sign>0).9f else .2f)
+            val next=filter.at(2,t,listOf(input),w,h).single()
+            for(i in listOf(33,263,13,14,4)){
+                assertEquals(raw[2*i],next.p[2*i],0f)
+                assertEquals(raw[2*i+1],next.p[2*i+1],0f)
+            }
+            assertTrue(abs(widthOf(next.p)/widthOf(last.p)-1)<.04f)
+            assertTrue(abs(next.angleGain-last.angleGain)<=.116f)
+            assertArrayEquals(next.p,filter.at(2,t,listOf(input),w,h).single().p,0f)
+            last=next
+        }
+    }
+    @Test fun trueZoomAndNewIdentitiesUseTheirActualSize(){
+        val filter=SharedPose()
+        val t=Track(face(),0,null,.9f,1f)
+        filter.at(1,0,listOf(t),w,h)
+        val bigger=t.copy(p=face(width=140f,height=175f,eyes=82.5f),seen=33)
+        assertEquals(140f,widthOf(filter.at(1,33,listOf(bigger),w,h).single().p),.1f)
+        val stranger=Track(face(width=93f),66,null,.3f,1f)
+        assertSame(stranger,filter.at(1,66,listOf(stranger),w,h).single())
+        assertSame(t,filter.at(2,0,listOf(t),w,h).single())
+    }
+    @Test fun reversedOrderNeverSharesScale(){
+        val filter=SharedPose()
+        val l=Track(face(cx=65f,width=88f),0,null,.2f,1f)
+        val r=Track(face(cx=215f,width=120f),0,null,.9f,1f)
+        filter.at(1,0,listOf(l,r),w,h)
+        val sorted=filter.at(1,33,listOf(r.copy(seen=33),l.copy(seen=33)),w,h)
+        assertEquals(.9f,sorted.first().angleGain,0f)
+        assertEquals(88f,widthOf(sorted.last().p),.01f)
+    }
+}

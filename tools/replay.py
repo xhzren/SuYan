@@ -199,7 +199,8 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     return out.read()
 
 
-def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None, check_layer=False):
+def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
+        check_layer=False, miss_cycle=None, delay_one_frame=False):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -213,6 +214,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
     if check_layer:
         args.insert(1, "-Dlumina.checkLayer=true")
+    if delay_one_frame:
+        args.insert(1, "-Dlumina.delayOneFrame=true")
     selections = dict(cosmetics or {})
     if eye is not None:
         selections["eye"] = (eye, strength)
@@ -273,7 +276,10 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             t = round(1000 * count / fps)
             sample = cv2.resize(im, (x, y))
             update = t - last >= sample_ms
-            j.stdin.write(struct.pack(">6i", w, h, t, x, y, 0 if update else -1))
+            miss = miss_cycle and count % miss_cycle[0] >= miss_cycle[0] - miss_cycle[1]
+            request = (1 if miss else 0) if update else -1
+            detection_ms = last if delay_one_frame and count else (t if update else last)
+            j.stdin.write(struct.pack(">6i", w, h, t, x, y, request))
             count_faces, passes = -1, 0
             if update:
                 last = t
@@ -308,9 +314,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
                 if not track_only:
                     im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles)
-                log.write(f"{t},{last},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
+                log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
-                log.write(f"{t},{last},0,,,,0,{count_faces},{passes},0\n")
+                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0\n")
             if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1
@@ -332,6 +338,10 @@ if __name__ == "__main__":
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
     ap.add_argument("--check-layer", action="store_true", help="report full-frame beauty and original counts without PNGs")
+    ap.add_argument("--miss-cycle", type=int, nargs=2, metavar=("PERIOD", "EMPTY"),
+                    help="inject empty detections in the last EMPTY frames of each PERIOD")
+    ap.add_argument("--delay-one-frame", action="store_true",
+                    help="use results available one frame earlier after initial lock")
     ap.add_argument("--eye", choices=["none", "classic", "ice", "mocha", "manhwa"])
     ap.add_argument("--strength", type=int, help="eye strength from 0 to 100")
     options = {
@@ -355,5 +365,9 @@ if __name__ == "__main__":
         ap.error("--strength requires --eye and a value from 0 to 100")
     if args.sample_ms < 0:
         ap.error("--sample-ms must be nonnegative")
+    if args.miss_cycle and not (0 < args.miss_cycle[1] < args.miss_cycle[0]):
+        ap.error("--miss-cycle expects PERIOD > EMPTY > 0")
+    if (args.miss_cycle or args.delay_one_frame) and not args.check_layer:
+        ap.error("use --check-layer with simulated misses or delay")
     run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer)
+        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame)
