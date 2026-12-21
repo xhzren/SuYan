@@ -76,7 +76,7 @@ object Registration {
         return ((ab-sa*sb/n)/sqrt(va*vb)).coerceIn(0f,1f)
     }
 
-    fun fit(p:FloatArray,src:Guide,dst:Guide,shared:Boolean=false):Estimate? {
+    fun fit(p:FloatArray,src:Guide,dst:Guide,shared:Boolean=false,translationOnly:Boolean=false):Estimate? {
         val w=src.w;val h=src.h
         if(w!=dst.w || h!=dst.h || w<10 || h<10)return null
         val cx=p[8]*w-.5f;val cy=p[9]*h-.5f
@@ -129,6 +129,8 @@ object Registration {
             val cost=if(zoomCost==0f)e else e+zoomCost*abs(hypot(z,r)-1f)
             if(cost<best){dx=tx;dy=ty;scale=z;turn=r;best=cost;mismatch=e}
         }
+        val scales=if(translationOnly)0..0 else -4..5
+        val refinements=if(translationOnly)0..0 else -1..1
         probe(0f,0f,1f,0f,true)
         if(best<1.6f)return Estimate(p,best,0f)
         val initial=best
@@ -136,7 +138,7 @@ object Registration {
             best=Float.MAX_VALUE
             val step=max(1f,.057f*size)
             // Always include identity and both directions of zoom.
-            for(k in -4..5)for(i in -3..3)for(j in -3..3){
+            for(k in scales)for(i in -3..3)for(j in -3..3){
                 probe(i*step,j*step,1f+k*.105f,0f,false)
             }
         }
@@ -153,10 +155,12 @@ object Registration {
         repeat(5){
             val bx=dx;val by=dy;val bz=scale
             val ds=step/size*1.9f
-            for(i in -1..1)for(j in -1..1)for(k in -1..1)
+            for(i in -1..1)for(j in -1..1)for(k in refinements)
                 probe(bx+i*step,by+j*step,bz+k*ds,turn,true)
-            val r=turn
-            probe(dx,dy,scale,r-ds,true);probe(dx,dy,scale,r+ds,true)
+            if(!translationOnly){
+                val r=turn
+                probe(dx,dy,scale,r-ds,true);probe(dx,dy,scale,r+ds,true)
+            }
             step*=.5f
         }
         val travel=max(hypot(dx,dy)/size,max(abs(scale-1),abs(turn))*.6f)

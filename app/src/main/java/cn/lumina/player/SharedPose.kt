@@ -73,14 +73,15 @@ internal class SharedPose {
             reliableScale=support>.91f && match.error<7f)
     }
 
-    fun frame(faces:List<Track>,w:Int,h:Int):List<Track> {
+    fun frame(faces:List<Track>,w:Int,h:Int,profilesOnly:Boolean=false):List<Track> {
         references.keys.removeAll{key->faces.none{it.identity===key}}
         staged.keys.removeAll{key->faces.none{it.identity===key}}
         val time=timestamp
         val dt=(time-priorTime).coerceIn(1,100).toFloat()
         displayed=faces.map { face ->
             val old=prior.firstOrNull{it.identity===face.identity}
-            if(old==null)face else stabilize(old,face,w,h,dt,face.seen==time)
+            if(old==null || (profilesOnly && ProfileMotion.amount(face.p,w,h)==0f))face
+            else stabilize(old,face,w,h,dt,face.seen==time)
         }
         return displayed
     }

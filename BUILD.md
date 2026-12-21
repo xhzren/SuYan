@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.8.6
+# 构建和安装映柔 0.8.7
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.6`，版本号为 `20`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.8.7`，版本号为 `21`。直接按第 4 节构建和签名即可覆盖同签名的旧版，包括版本号为 18 的回退包。
 
 ## 1. 准备环境
 
@@ -58,9 +58,9 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.6 使用 20，后续发布请使用大于 20 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.8.7 使用 21，后续发布请使用大于 21 的版本号。
 
-| 配置项 | 0.4.0 至 0.8.6 的发布配置 |
+| 配置项 | 0.4.0 至 0.8.7 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -160,6 +160,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.8.7 构建核对
+
+- 运行 `./gradlew --offline --max-workers=2 testDebugUnitTest assembleRelease`，99 项单元测试全部通过。离线构建需已缓存依赖。模型、SDK 和权限保持不变。
+- 使用原证书签名，核验包名 `cn.lumina.player`、版本名 `0.8.7` 和版本号 `21`。ZIP 完整性、16 KB 对齐、v2 和 v3 签名检查通过，证书指纹与 0.8.6 一致。未进行真机安装。
+- 本次签名 APK 的 SHA-256 为 `72c7055bf0678db80d4bdf47661eb10b40a081308d005f875d4624b3842ce28b`。
 
 ## 0.8.6 构建核对
 

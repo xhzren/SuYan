@@ -169,6 +169,7 @@ class FaceMesh(requireFace:Boolean=false) {
         for(t in points) {
             val a=t.p
             val f=t.strength
+            val detail=t.detail
             fun x(i:Int)=a[i*2]
             fun y(i:Int)=a[i*2+1]
             fun d(i:Int,j:Int)=hypot((x(i)-x(j))*w,(y(i)-y(j))*h)
@@ -184,7 +185,7 @@ class FaceMesh(requireFace:Boolean=false) {
                         0->buf.put(f*t).put(0f).put(0f)
                         1->buf.put(0f).put(f*t).put(0f)
                         2->buf.put(1f-t).put(1f).put(1f)
-                        else->buf.put(0f).put(0f).put(f*t)
+                        else->buf.put(0f).put(0f).put(f*t*detail)
                     }
                 }
                 for(k in loop.indices){
@@ -197,7 +198,7 @@ class FaceMesh(requireFace:Boolean=false) {
             ring(fill,contour,.91f,1.045f,0)
             ring(fill,contour,.95f,1.12f,1)
             ring(fill,contour,.52f,1.0f,1,(x(152)-x(10))*.41f,(y(152)-y(10))*.41f)
-            val front=t.angleGain
+            val front=t.angleGain*detail
             val base=nf*16
             val eyeSpan=max(1f,d(33,263))
             val ex=(x(263)-x(33))*w/eyeSpan
@@ -216,7 +217,7 @@ class FaceMesh(requireFace:Boolean=false) {
             pose[base+6]=p.slim*f*front;pose[base+7]=p.nose*f*front
             pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
             pose[base+10]=(x(13)+x(14))*.5f*w;pose[base+11]=(y(13)+y(14))*.5f*h
-            pose[base+12]=p.eyes*f;pose[base+13]=f
+            pose[base+12]=p.eyes*f*detail;pose[base+13]=f
             pose[base+14]=f*front;pose[base+15]=max(1f,d(61,291))
             val feat=nf*8
             features[feat+4]=d(78,308)

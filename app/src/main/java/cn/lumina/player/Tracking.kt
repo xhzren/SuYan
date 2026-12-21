@@ -6,8 +6,11 @@ private fun span(p:FloatArray,w:Int,h:Int)=hypot((p[20]-p[304])*w,(p[21]-p[305])
 private fun dist(a:FloatArray,b:FloatArray,w:Int,h:Int)=hypot((a[8]-b[8])*w,(a[9]-b[9])*h)
 
 internal data class Track(
+    // seen is the most recent verified image time. During a partial
+    // occlusion anchor.time remains the last accepted detector time.
     val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float,
-    val identity:Any=Any(), val reliableScale:Boolean=true
+    val identity:Any=Any(), val reliableScale:Boolean=true,
+    val anchor:ProfileAnchor?=null, val detail:Float=1f
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -16,7 +19,7 @@ internal val contour=intArrayOf(10,338,297,332,284,251,389,356,454,323,361,288,3
 
 internal class Tracking(private val requireFace:Boolean=false) {
     private val lifetime=if(requireFace)345 else 285
-    private val shared=if(requireFace)SharedPose() else null
+    private val display=SharedPose()
     private var tracks=emptyList<Track>()
     private var current:Sample?=null
     private var pendingRect:FloatArray?=null
@@ -143,9 +146,19 @@ internal class Tracking(private val requireFace:Boolean=false) {
             }
             val b=fit?.points?:t.p
             val residual=max(dist(a,b,w,h),abs(size-span(b,w,h))*.65f)/size
+            val side=ProfileMotion.amount(a,w,h)
+            val profile=max(side,ProfileMotion.amount(t.p,w,h))
+            // One implausible re-detection during a verified occlusion can
+            // place the far eye in the hair. Require another observation
+            // for such a change, but only if the old patch is still visible.
+            if(t.anchor!=null && t.seen>t.anchor.time && old?.faces?.isEmpty()==true &&
+                (residual>.07f || abs(front-t.angleGain)>.24f)){
+                val supported=t.anchor.follow(t,s)
+                if(supported!=null){next.add(supported);continue}
+            }
             // A detection can jump even on identical pixels. Reject it only
             // when the image itself still supports the old geometry.
-            if(fit!=null && fit.error<6f && residual>.082f && s.time-t.seen<118){
+            if(fit!=null && fit.error<6f && residual>.082f+.10f*profile && s.time-t.seen<118){
                 next.add(t);continue
             }
             val dt=(s.time-t.seen).coerceIn(1,150)
@@ -159,7 +172,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
                 val local=max(weight,((difference-.005f)*32f).coerceIn(0f,1f))
                 points[i]=b[i]+dx*local;points[i+1]=b[i+1]+dy*local
             }
-            if(fit!=null && fit.error<14f && (cropped(a) || cropped(t.p))){
+            if(fit!=null && fit.error<14f && profile<.78f && (cropped(a) || cropped(t.p))){
                 // A missing eye is a poor scale reference. Prefer the motion
                 // of the actual pixels over a guessed second eye.
                 fun eyeVisible(i:Int)=a[2*i] in rect[0]..rect[2] && a[2*i+1] in rect[1]..rect[3]
@@ -168,19 +181,26 @@ internal class Tracking(private val requireFace:Boolean=false) {
                     points[j]=b[j]+(points[j]-b[j])*.26f
                 }
             }
+            if(fit!=null)ProfileMotion.stabilize(points,fit,profile,dt)
             val angleK=if(fit!=null && fit.error>19f)1f else
                 (dt/(dt+146f)+max(0f,abs(front-t.angleGain)-.065f)*2f).coerceAtMost(1f)
             val previousTime=old?.time?:s.time
             val confidence=if(t.seen==previousTime && t.strength==1f)1f
                 else min(1f,envelope(t,previousTime)+((s.time-previousTime)/130f).coerceIn(.12f,.5f))
-            next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity))
+            val anchor=if(side>0f && s.guide!=null && fit!=null && fit.error<16f && confidence==1f)
+                ProfileAnchor(s.time,points,s.guide) else null
+            next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity,
+                anchor=anchor,detail=min(1f,t.detail+dt/220f)))
         }
         for(t in previous){
             if(next.size==2)break
             if(next.none{
                 val limit=if(cropped(t.p) || cropped(it.p)).65f else .40f
                 dist(it.p,t.p,w,h)<limit*max(span(t.p,w,h),span(it.p,w,h))
-            })next.add(t)
+            }){
+                val followed=if(s.faces.isEmpty())t.anchor?.follow(t,s) else null
+                next.add(followed?:t)
+            }
         }
         tracks=next
         current=s
@@ -189,17 +209,17 @@ internal class Tracking(private val requireFace:Boolean=false) {
     fun resolve(s:Sample,pts:Long,w:Int,h:Int,target:Guide?):List<Track>{
         if(s.time>pts)return emptyList()
         if(s!==current)advance(s,w,h)
-        shared?.begin(s.epoch,pts)
+        display.begin(s.epoch,pts)
         val visible=ArrayList<Track>(2)
         for(t in tracks){
             if(pts<t.seen || pts-t.seen>=lifetime)continue
             val motion=predict(t,target)
             val f=envelope(t,pts)
             if(f<=0f)continue
-            if(shared!=null){
+            if(requireFace || t.anchor!=null){
                 val missing=t.seen<s.time
                 if(missing || (target!=null && t.guide!==target)){
-                    shared.project(t,pts,target,motion,missing,f)?.let{visible.add(it)}
+                    display.project(t,pts,target,motion,missing,f)?.let{visible.add(it)}
                 }else visible.add(t)
                 continue
             }
@@ -207,11 +227,11 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val confidence=if(motion==null)1f else ((25f-motion.error)/10f).coerceIn(0f,1f)
             visible.add(t.copy(p=motion?.points?:t.p,strength=f*confidence))
         }
-        if(shared!=null){
-            // Do not revive a rejected track after a confirmed scene change.
-            tracks=tracks.filter { old -> visible.any{it.identity===old.identity} }
-            return shared.frame(visible,w,h)
+        // Do not revive a rejected optical match after a scene change.
+        // The player retains its normal timeout for unanchored tracks.
+        tracks=tracks.filter { old ->
+            (!requireFace && old.anchor==null) || visible.any{it.identity===old.identity}
         }
-        return visible
+        return display.frame(visible,w,h,profilesOnly=!requireFace)
     }
 }

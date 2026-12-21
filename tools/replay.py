@@ -199,8 +199,20 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     return out.read()
 
 
+def analysis_image(im, capture_filter):
+    # DECODE.frag samples at +/- a quarter of an analysis pixel along
+    # each axis. At 4:1 this averages all 16 source pixels. A bilinear
+    # half-step image approximates other ratios to 8-bit precision.
+    if capture_filter and w > 2*x and h > 2*y:
+        if w == 4*x and h == 4*y:
+            return cv2.resize(im, (x, y), interpolation=cv2.INTER_AREA)
+        taps = cv2.resize(im, (2*x, 2*y), interpolation=cv2.INTER_LINEAR)
+        return cv2.resize(taps, (x, y), interpolation=cv2.INTER_AREA)
+    return cv2.resize(im, (x, y))
+
+
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
-        check_layer=False, miss_cycle=None, delay_one_frame=False):
+        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -274,7 +286,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             if not ok:
                 break
             t = round(1000 * count / fps)
-            sample = cv2.resize(im, (x, y))
+            sample = analysis_image(im, capture_filter)
             update = t - last >= sample_ms
             miss = miss_cycle and count % miss_cycle[0] >= miss_cycle[0] - miss_cycle[1]
             request = (1 if miss else 0) if update else -1
@@ -350,6 +362,8 @@ if __name__ == "__main__":
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
     ap.add_argument("--check-layer", action="store_true", help="report full-frame beauty and original counts without PNGs")
+    ap.add_argument("--capture-filter", action="store_true",
+                    help="approximate the HD screen capture analysis prefilter on decoded RGB")
     ap.add_argument("--miss-cycle", type=int, nargs=2, metavar=("PERIOD", "EMPTY"),
                     help="inject empty detections in the last EMPTY frames of each PERIOD")
     ap.add_argument("--delay-one-frame", action="store_true",
@@ -382,4 +396,4 @@ if __name__ == "__main__":
     if (args.miss_cycle or args.delay_one_frame) and not args.check_layer:
         ap.error("use --check-layer with simulated misses or delay")
     run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame)
+        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter)
