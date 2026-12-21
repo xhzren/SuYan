@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
 
 data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
-                  val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null,val match:RoleMatch?=null)
+                  val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null,val match:RoleMatch?=null,
+                  val candidateCount:Int=faces.size,val analysisMs:Long=-1L)
 
 // Estimate solid bars in the analysis buffer. Require a hard transition on both sides
 // so a dark background on just one side doesn't get mistaken for a video boundary.
@@ -101,10 +102,11 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 }
             }
     }
-    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?) {
+    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false) {
         if(queue.isShutdown)return
         queue.execute {
             try {
+                val start=if(debug)SystemClock.elapsedRealtime() else 0L
                 // Keep the model warm on repeat and seek. Epochs isolate results,
                 // including a detection that was still running during a seek.
                 // MediaPipe needs a strictly monotonic clock even after a backward seek.
@@ -123,7 +125,9 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                         }
                     }
                 val result=Sample(id,pts,faces,contentRect(pixels,w,h),guide)
-                results=Results(roles.filter(result,book,pixels,w,h),results?.newest)
+                val selected=roles.filter(result,book,pixels,w,h,debug)
+                val timed=if(debug)selected.copy(analysisMs=SystemClock.elapsedRealtime()-start) else selected
+                results=Results(timed,results?.newest)
                 errors=0
             }catch(e:Throwable) {
                 Log.e("Lumina","Face detection",e)
@@ -163,9 +167,11 @@ class FaceMesh(requireFace:Boolean=false) {
     private var token:Any?=null
     var roleScale=0f
         private set
-    private val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
-    private val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
-    private val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
+    // The display pass reads these on the GL thread, using only [0, nf).
+    internal val visibleTracks=arrayOfNulls<Track>(2)
+    internal val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
+    internal val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
+    internal val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
     @JvmOverloads
     fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide):Boolean {
         val match=s.match
@@ -178,6 +184,7 @@ class FaceMesh(requireFace:Boolean=false) {
         val points=if(match!=null && token==null)emptyList() else tracking.resolve(s,pts,w,h,target)
         content=tracking.rect
         fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
+        visibleTracks.fill(null)
         for(t in points) {
             val a=t.p
             val f=t.strength
@@ -264,6 +271,7 @@ class FaceMesh(requireFace:Boolean=false) {
             }
             brows.forEach{ring(cut,it,.84f,1.27f,2)}
             ring(cut,mouth,.90f,1.20f,2);ring(lips,mouth,.76f,1.02f,3)
+            visibleTracks[nf]=t
             nf++
         }
         fill.flip();cut.flip();lips.flip()

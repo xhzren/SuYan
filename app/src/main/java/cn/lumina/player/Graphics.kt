@@ -50,16 +50,21 @@ class Pass(assets:AssetManager,name:String){
             glAttachShader(program,shader)
             glDeleteShader(shader)
         }
-        attach(GL_VERTEX_SHADER,if(name=="MASK_FRAG")"MASK_VERT.vert" else "FULLSCREEN_VERT.vert")
+        attach(GL_VERTEX_SHADER,when(name){
+            "MASK_FRAG"->"MASK_VERT.vert"
+            "DEBUG"->"DEBUG.vert"
+            else->"FULLSCREEN_VERT.vert"
+        })
         attach(GL_FRAGMENT_SHADER,name+".frag")
         glBindAttribLocation(program,0,"aPos")
-        if(name=="MASK_FRAG")glBindAttribLocation(program,1,"aVal")
+        if(name=="MASK_FRAG" || name=="DEBUG")glBindAttribLocation(program,1,"aVal")
         glLinkProgram(program)
         val ok=IntArray(1)
         glGetProgramiv(program,GL_LINK_STATUS,ok,0)
         check(ok[0]==1){name+" "+glGetProgramInfoLog(program)}
     }
     operator fun get(key:String)=uniforms.getOrPut(key){glGetUniformLocation(program,key)}
+    fun free(){glDeleteProgram(program)}
     fun begin(dest:Frame?=null){dest?.bind();glUseProgram(program)}
     fun sampler(key:String,slot:Int,id:Int,external:Boolean=false){
         glActiveTexture(GL_TEXTURE0+slot)

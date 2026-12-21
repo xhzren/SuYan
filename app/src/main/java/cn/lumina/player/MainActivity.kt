@@ -100,12 +100,37 @@ class MainActivity: Activity() {
         super.onConfigurationChanged(new)
         portraitMode=new.orientation!=Configuration.ORIENTATION_LANDSCAPE
         if(player==null)home() else controls()
+        sizeSettings()
     }
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     private fun remember()=prefs.saveLook(preset,settings,makeupLevels)
     private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
     private fun add(v:View,w:Int=F,h:Int=F,align:Int=Gravity.CENTER,margin:Int=0){
         root.addView(v,FrameLayout.LayoutParams(dp(w),dp(h),align).apply{setMargins(dp(margin),0,dp(margin),0)})
+    }
+    private var debugDialog:Dialog?=null
+    private fun debugSettings(){
+        if(debugDialog!=null)return
+        val dialog=Dialog(this,android.R.style.Theme_Material_Dialog_NoActionBar)
+        debugDialog=dialog
+        dialog.setContentView(DebugPanel(this){dialog.dismiss()})
+        dialog.setOnDismissListener{debugDialog=null;schedule()}
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.apply{
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setDimAmount(if(player==null).6f else .10f)
+        }
+        dialog.show()
+        sizeSettings()
+    }
+    private fun sizeSettings(){
+        val window=debugDialog?.window?:return
+        val home=player==null
+        val width=dp(resources.configuration.screenWidthDp)
+        val height=dp(resources.configuration.screenHeightDp)
+        window.setGravity(when{home->Gravity.CENTER;portraitMode->Gravity.BOTTOM;else->Gravity.END})
+        window.setLayout(min(width,dp(if(home)540 else 400)),
+            if(home || !portraitMode)F else min(dp(510),(height*.54f).toInt()))
     }
     private fun roles()=startActivity(Intent(this,RoleActivity::class.java))
     private val roleChanged:()->Unit={if(player==null)home() else controls()}
@@ -124,13 +149,14 @@ class MainActivity: Activity() {
         val header=row()
         header.put(ImageView(this).apply{setImageResource(R.drawable.mark)},32,32)
         header.gap(10);header.put(label("映柔",21,paper,true))
-        if(resources.configuration.screenWidthDp>=350 && resources.configuration.fontScale<=1.15f){
+        if(resources.configuration.screenWidthDp>=400 && resources.configuration.fontScale<=1.15f){
             header.gap(10);header.put(label("LUMINA",10,dim,true).apply{letterSpacing=.18f})
         }
         header.gap()
         val entry=header.put(row().tap(plum,19){roles()},88,38)
         entry.put(symbol("role","角色库",accent,17),22,32);entry.gap(4)
         entry.put(label("角色库",13,accent,true))
+        header.put(symbol("settings","调试设置",paper,21).tap{debugSettings()},42,44)
         header.put(symbol("info","关于与许可",dim,22).tap{about()},42,44)
         stack.put(header,F,64)
         val area=row(portraitMode)
@@ -204,7 +230,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.9.1  ·  个人自用版
+        val note="""映柔  0.9.2  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -361,7 +387,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         if(resumePlay)player?.play()
         resumePlay=false
     }
-    override fun onDestroy(){release();super.onDestroy()}
+    override fun onDestroy(){debugDialog?.dismiss();release();super.onDestroy()}
 
     private fun schedule(){ui.removeCallbacks(hide);if(player?.isPlaying==true && !editor)ui.postDelayed(hide,3900)}
     private fun show(on:Boolean){
@@ -401,7 +427,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             {film!=null && settings.compare},
             {if(editor){editor=false;controls()}else show(!visible)},::toggle,
             {held->
-                if(film!=null && settings.on){
+                if(film!=null && (settings.on || settings.original || debugOptions().active)){
                     adjust(settings.copy(original=held))
                     if(held)touch.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
@@ -434,6 +460,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
         status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on));remember();schedule()}}
         top.gap(4)
+        if(film!=null)top.put(symbol("settings","调试设置",paper,20).tap{debugSettings()},40,44)
         val roleKey=top.put(symbol("role","选择美颜角色").tap{roles()},40,44)
         val compare=top.put(symbol("split","左右分屏对比").tap{
             if(film==null){toast("兼容播放模式");return@tap}

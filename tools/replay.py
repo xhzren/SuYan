@@ -19,12 +19,12 @@ M = {}
 def program(name):
     if name not in M:
         path = folder / (name + ".frag")
-        v = "MASK_VERT.vert" if name == "MASK_FRAG" else "FULLSCREEN_VERT.vert"
+        v = sh.vertex(name)
         p = glCreateProgram()
         glAttachShader(p, sh.compile((folder / v).read_text(), True))
         glAttachShader(p, sh.compile(path.read_text(), False))
         glBindAttribLocation(p, 0, "aPos")
-        if name == "MASK_FRAG":
+        if name in ("MASK_FRAG", "DEBUG"):
             glBindAttribLocation(p, 1, "aVal")
         glLinkProgram(p)
         sh.check(p, True)

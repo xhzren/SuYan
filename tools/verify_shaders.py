@@ -37,7 +37,9 @@ def link(v,f):
  gl('LinkProgram',None,integer)(p);check(p,True)
  return p
 folder=pathlib.Path(__file__).resolve().parents[1]/'app/src/main/assets/glsl'
+def vertex(name):
+ return {"MASK_FRAG":"MASK_VERT.vert","DEBUG":"DEBUG.vert"}.get(name,"FULLSCREEN_VERT.vert")
 for path in sorted(folder.glob('*.frag')):
- v='MASK_VERT.vert' if path.stem=='MASK_FRAG' else 'FULLSCREEN_VERT.vert'
+ v=vertex(path.stem)
  link(compile((folder/v).read_text(),True),compile(path.read_text(),False))
  print('OK',v,path.name)

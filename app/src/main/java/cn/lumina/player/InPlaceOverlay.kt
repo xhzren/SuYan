@@ -207,6 +207,14 @@ internal class InPlaceOverlay(
         resolution=line.put(ctx.label("",13,accent,true),F,30)
         sampling=line.put(ctx.label("",12,dim),F,24)
         refresh()
+        option("调试设置"){
+            val page=DebugPanel(ctx){guard{dismiss()}}
+            val width=ctx.dp(336)
+            val height=min(ctx.dp(540),if(safe.h>safe.w)safe.h*2/3 else safe.h)
+            val b=safe.place(width,height,if(anchor.x>safe.x+safe.w/2)safe.x else safe.right-width,safe.bottom-height)
+            wm.addView(page,params(b))
+            menu=page
+        }
         option("结束共享",stop)
         for((key,look) in Look.looks){
             option(if(key==style)"✓  $key" else key){

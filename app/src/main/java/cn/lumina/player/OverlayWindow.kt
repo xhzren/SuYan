@@ -43,6 +43,8 @@ internal class OverlayWindow(
     private var panel:BeautyPanel?=null
     private var header:LinearLayout?=null
     private var fit:TextView?=null
+    private var debugButton:View?=null
+    private var debugPage:DebugPanel?=null
     private var expand:Symbol?=null
     private var large=false
     private var fill=true
@@ -113,6 +115,7 @@ internal class OverlayWindow(
         picker?.release();picker=null
         sink=null
         film?.dispose()
+        debugButton=null;debugPage=null
         film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
         root?.let{runCatching{wm.removeViewImmediate(it)}}
         root=null;position=null;editing=false
@@ -207,6 +210,17 @@ internal class OverlayWindow(
         line.put(ctx.label("美颜",13,ink,true).tap(accent,14){
             guard{editor(!editing)}
         },48,30)
+        debugButton=line.put(button("settings","调试设置"){
+            if(editing)editor(false)
+            if(debugPage!=null)return@button
+            chrome(false)
+            val page=DebugPanel(ctx){closeDebug()}
+            debugPage=page
+            body.addView(page,FrameLayout.LayoutParams(min(ctx.dp(350),safeArea.w),
+                min(ctx.dp(460),if(safeArea.h>safeArea.w)safeArea.h*2/3 else safeArea.h),Gravity.BOTTOM or Gravity.END).apply{
+                if(immersive){rightMargin=full.right-safeArea.right;bottomMargin=full.bottom-safeArea.bottom}
+            })
+        },36,40)
         expand=button("expand",if(single)"全屏" else "净屏",::toggleSize).also{line.put(it,36,40)}
         line.put(button("minimize","收起并暂停取帧"){compact()},36,40)
         line.put(button("exit",if(sharing.framed)"关闭预览，返回框选" else "结束共享",::closePreview),36,40)
@@ -227,6 +241,7 @@ internal class OverlayWindow(
         surface.addView(hidden,F,F)
         drag(surface,{room}){
             when{
+                debugPage!=null->closeDebug()
                 editing->editor(false)
                 large->chrome(header?.visibility!=View.VISIBLE)
                 else->toggleSize()
@@ -281,7 +296,11 @@ internal class OverlayWindow(
             anchor?.y ?: (area.y+(area.h-h)/2))
     }
 
-    private fun back(){if(editing)editor(false) else if(large)toggleSize()}
+    private fun closeDebug(){
+        debugPage?.let{(it.parent as? FrameLayout)?.removeView(it)}
+        debugPage=null;chrome(true)
+    }
+    private fun back(){if(debugPage!=null)closeDebug() else if(editing)editor(false) else if(large)toggleSize()}
     private fun toggleSize(){
         if(editing)editor(false)
         if(!large)lastPreview=position
@@ -323,6 +342,7 @@ internal class OverlayWindow(
             glyph=if(large)"shrink" else "expand"
             contentDescription=if(large)"返回小窗" else if(single)"全屏" else "净屏"
         }
+        debugButton?.visibility=if(large)View.VISIBLE else View.GONE
         video.fillScreen=large && fill && !editing
         updateFit()
         chrome(!large || editing)

@@ -102,6 +102,18 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile internal var panelInset=0
         set(value){field=value;requestRender()}
     private val density=resources.displayMetrics.density
+    private val debugPrefs=context.debugPrefs()
+    @Volatile private var requestedDebug=context.debugOptions()
+    private val debugListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->
+        requestedDebug=context.debugOptions()
+        if(!closed)requestRender()
+    }
+    private var debug=DebugOptions()
+    private var diagnostics:DebugRenderer?=null
+    private var debugFailed=false
+    private var debugRefresh=false
+    private var shownFaces=0
+    private var shownSkin:SkinMatte?=null
     private var shownRaw=0
     private var shownControls:Controls?=null
     private var shownData:Sample?=null
@@ -152,6 +164,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private fun info(msg:String){post{if(!closed)notice(msg)}}
     init{
         RoleStore.watch(context,roleChanged)
+        debugPrefs.registerOnSharedPreferenceChangeListener(debugListener)
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8,8,8,8,0,0)
         preserveEGLContextOnPause=true
@@ -184,9 +197,11 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         cancelCaptureCallbacks()
         legacy?.close()
         RoleStore.unwatch(roleChanged)
+        debugPrefs.unregisterOnSharedPreferenceChangeListener(debugListener)
         finder.close()
         queueEvent {
             st?.setOnFrameAvailableListener(null)
+            diagnostics?.release();diagnostics=null
             surface?.release();st?.release();surface=null;st=null
             synchronized(this){model?.close();model=null}
         }
@@ -205,6 +220,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 }
             }
             surface?.release();st?.release()
+            diagnostics=null;debugFailed=false
             fbos.clear();w=0;h=0;hasImage=false;outputValid=false;pending.set(false)
             quad=Quad()
             fun pass(n:String)=Pass(context.assets,n)
@@ -275,9 +291,20 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         matte=frame(x,y);flowInput=frame(48,48)
         lastAnalyze=-1;pairValid=false
     }
+    private fun uploadSkin(skin:SkinMatte?){
+        if(skin!=null && skin!==uploaded){
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,skin.bytes.duplicate())
+        }
+        uploaded=skin
+    }
     private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,time:Long){
         val p=c.effective
         if(!valid || !c.on || c.amount==0){
+            if(valid && debug.graphics){
+                mask.begin(matte);quad.mask(face)
+                glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,roleTexture)
+                uploadSkin(skin)
+            }
             copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
             return
         }
@@ -301,10 +328,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
             sampler("uRoleSkin",5,roleTexture)
-            if(skin!=null && skin!==uploaded){
-                glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,skin.bytes.duplicate())
-            }
-            uploaded=skin
+            uploadSkin(skin)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
@@ -364,6 +388,22 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                         area.width.toFloat(),area.height.toFloat(),density)
         }
         quad.draw()
+        if(debug.active && !debugFailed && paired && !c.original){
+            try{
+                val renderer=diagnostics?:DebugRenderer(context.assets,density).also{diagnostics=it}
+                val now=SystemClock.uptimeMillis()
+                val playing=if(inPlace)!frames.captureIdle(now) else running
+                val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
+                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0)
+                renderer.draw(debug,report,area,quad,out[shownIdx],matte,roleTexture,
+                    screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f)
+                debugRefresh=false
+            }catch(e:Exception){
+                debugFailed=true
+                Log.w("Lumina","Diagnostic overlay unavailable",e)
+                info("当前设备无法显示调试图层，继续播放")
+            }
+        }
     }
     override fun onDrawFrame(gl:GL10?){
         if(closed || broken)return
@@ -372,6 +412,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private fun resetTracking(){
         sampleRate.reset()
         if(inPlace)running=false
+        debugRefresh=true;shownFaces=0;shownSkin=null;shownData=null
         frames.reset();generation++;lastAnalyze=-1;displayed=-1;count=0
         guide=null;olderGuide=null
         model?.reset();pairValid=false;boosting=false
@@ -398,6 +439,19 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val clock=SystemClock.uptimeMillis()
         val id=epoch;val c=strength;val playerRunning=running
         val live=capture
+        val next=requestedDebug
+        val debugChanged=next!=debug
+        if(debugChanged){
+            if(next.active && (!debug.active || (!c.on && next.needsFaces && !debug.needsFaces))){
+                lastAnalyze=-1
+                if(!inPlace)sampleRate.reset()
+            }
+            if(!next.active){
+                diagnostics?.release();diagnostics=null;debugFailed=false
+            }
+            debug=next;debugRefresh=true
+        }
+        val analyze=c.on || debug.needsFaces
         if(lastEpoch!=id){
             lastEpoch=id;hasImage=false;resetTracking()
             if(live!=null)outputValid=false
@@ -409,6 +463,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             // interpolation and output before repainting the new selection.
             generation++;lastAnalyze=-1;count=0;guide=null;olderGuide=null
             outputValid=false;pairValid=false;shownData=null;uploaded=null;model?.reset()
+            shownSkin=null;shownFaces=0;debugRefresh=true
         }
         val reader=legacy
         val incoming=pending.getAndSet(false)
@@ -435,8 +490,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             frames.append(if(reader==null)t.timestamp else 0L,clock,playerRunning || inPlace)
         if(decoded){
             serial++
+            if(inPlace || debug.active)sampleRate.frame(clock)
             if(inPlace){
-                sampleRate.frame(clock)
                 removeCallbacks(drainCapture)
                 postDelayed(drainCapture,FrameTimeline.IDLE_MS)
             }
@@ -454,7 +509,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         if(!playing)frames.drain()
         val target=frames.target
         val input=if(frames.usePrevious)previous else raw
-        if(c.on && lastAnalyze!=serial && (decoded || !playing || waiting || lastAnalyze<0)){
+        if(analyze && lastAnalyze!=serial && (decoded || !playing || waiting || lastAnalyze<0)){
             // Read once. When inference is busy the small image still provides
             // motion for the displayed frame, without queueing obsolete work.
             val buffer=finder.acquire(small.w,small.h)
@@ -472,12 +527,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val snapshot=guide?:Guide.from(pixels,small.w,small.h)
                 guide=snapshot
                 if(buffer!=null){
-                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot,book)
+                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot,book,debug.active)
                     lastAnalyze=serial
                 }
             }
         }
-        val data=finder.results?.forFrame(generation,target)
+        val data=if(analyze)finder.results?.forFrame(generation,target) else null
         if(c.on && !c.original && data==null && displayed<0){
             if(waitUntil<0L){
                 waitUntil=clock+350
@@ -500,7 +555,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         // A newly available detection for the paused frame still repaints it.
         val skin=finder.roles.matteFor(data?.match?.token,target)
         val last=shownControls
-        if(!moving && outputValid && skin===uploaded && data===shownData && last!=null &&
+        if(!debugChanged && !moving && outputValid && skin===uploaded && data===shownData && last!=null &&
            last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
@@ -510,12 +565,14 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val unchanged=live!=null && data?.guide!=null && targetGuide!=null &&
             (!inPlace || data.faces.isNotEmpty()) &&
             data.guide.sameStill(targetGuide)
-        val valid=c.on && data!=null && face.update(data,if(unchanged)data.time else target,
+        val valid=analyze && data!=null && face.update(data,if(unchanged)data.time else target,
             w,h,c.effective,if(unchanged)data.guide else targetGuide)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx
         paint(out[shownIdx],c,valid,input,skin,target)
+        shownFaces=if(valid)face.nf else 0
+        shownSkin=if(valid)skin else null
         shownRaw=input.tex;shownControls=c;shownData=data
         outputValid=true
         displayed=target
