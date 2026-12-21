@@ -305,8 +305,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,skin.bytes.duplicate())
             }
             uploaded=skin
-            val visibility=if(skin==null)0f else ((480f-(time-skin.time))/200f).coerceIn(0f,1f)
-            v("uRole",face.roleScale,visibility)
+            v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
             f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
@@ -499,7 +498,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         // Reuse the matched pair on pan, zoom, comparison and long press.
         // A newly available detection for the paused frame still repaints it.
-        val skin=finder.roles.matte?.takeIf{it.token===data?.match?.token && target-it.time in 0L..480L}
+        val skin=finder.roles.matteFor(data?.match?.token,target)
         val last=shownControls
         if(!moving && outputValid && skin===uploaded && data===shownData && last!=null &&
            last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){

@@ -152,7 +152,7 @@ void main(){
     // Faces that overlap must never apply the same deformation twice.
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
-    float blushZone=0.,contour=0.;
+    float blushZone=0.,contour=0.,visible=1.;
     float fold=0.,ridge=0.,shadow=0.,teeth=0.;
     vec4 shape=uAdjust[0], head=uAdjust[1], eyesNose=uAdjust[2], lips=uAdjust[3], tint=uAdjust[4];
     vec2 makeup=uAdjust[5].xy;
@@ -206,9 +206,25 @@ void main(){
             shift+=front*head.x*.142*halo*vec2(q.x,y+.035);
             shift.y+=front*head.y*.073*soft(vec2(q.x/.60,(y+.45)/.36));
         }
+        float featureGain=1.;
+        if(uRole.x>0.){
+            // A steep or delayed skin edge can reverse the sampling order
+            // when multiplied into a large displacement. Anchor the falloff
+            // to the tracked eye line and chin, independent of segmentation.
+            float radius=length(vec2(q.x*1.93,(q.y-.17)*1.15));
+            if(radius>=1.10)return; // selected mode has a single face
+            float taper=1.-smoothstep(.54,1.10,radius);
+            // Smoothly cap the combined face/head shift at 1/8 of a face
+            // unit before tapering. Compose local features on this new map.
+            shift*=taper*inversesqrt(1.+64.*dot(shift,shift));
+            featureGain=1.-smoothstep(.72,1.10,radius);
+            front*=featureGain;
+            // Keep the outer hair and neck neutral even without a matte.
+            visible=featureGain;
+        }
         vec2 n=(q+shift-tip)*b.xy/b.x;
         float bridge=soft(n/vec2(.27,.26));
-        shift.x+=n.x*.192*b.w*bridge;
+        shift.x+=n.x*.192*b.w*bridge*featureGain;
         nose=soft((n-vec2(0.,.030))/vec2(.21,.10));
         cheek=soft(vec2((ax-.295)/.22,(y-.345)/.285));
         if(natural>0.)cheek=soft(vec2((ax-.275)/.235,(y-.308)/.25));
@@ -243,7 +259,7 @@ void main(){
             vec4 e=uEyes[2*i+j];
             vec2 d=((p-e.xy)*rot+local)/e.z;
             float g=soft(d/vec2(.95,.68));
-            float open=power.x*e.w;
+            float open=power.x*e.w*featureGain;
             local-=e.z*d*mix(vec2(.095,.192),vec2(.148,.220),natural)*g*open;
             if(uExtended){
                 vec2 centre=j==0?iris.xy:iris.zw;
@@ -270,19 +286,6 @@ void main(){
         delta=rot*local;
     }
     if(zone<=0.)return;
-    float visible=1.;
-    if(uRole.x>0.){
-        // Restrict even shape edits and highlights to the selected portrait.
-        visible=smoothstep(.01,.84,texture(uMask,vUv).g);
-        if(uRole.y>0.){
-            vec2 a=uPose[0].zw;
-            vec2 at=(p-uPose[0].xy)*mat2(a,vec2(-a.y,a.x))/uRole.x+vec2(.5,.40625);
-            float skinConfidence=texture(uRoleSkin,at).r;
-            visible*=mix(1.,smoothstep(.05,.58,skinConfidence),uRole.y);
-        }
-        if(visible<=0.)return;
-        delta*=visible;
-    }
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
     // A saturating displacement has bounded slope at the crop edge.
@@ -290,6 +293,18 @@ void main(){
     vec2 uv=clamp((p+delta)*uOutTexel,uContent.xy+.5*uOutTexel,uContent.zw-.5*uOutTexel);
     vec3 src=texture(uSrc,uv).rgb;
     vec3 mask=texture(uMask,uv).rgb;
+    if(uRole.x>0.){
+        // Occlusion gates colour at the sampled source pixel. Never switch
+        // back to an unwarped pixel along the boundary of a moving matte.
+        visible*=smoothstep(.01,.84,mask.g);
+        if(uRole.y>0.){
+            vec2 a=uPose[0].zw;
+            vec2 at=(uv*uSrcSize-uPose[0].xy)*mat2(a,vec2(-a.y,a.x))/uRole.x+vec2(.5,.40625);
+            float skinConfidence=texture(uRoleSkin,at).r;
+            visible*=mix(1.,smoothstep(.05,.58,skinConfidence),uRole.y);
+        }
+        if(visible<=0.){o=vec4(src,1.);return;}
+    }
     vec4 mean=texture(uMean,uv);
     vec4 fine=texture(uFine,uv);
     vec4 ab=texture(uAB,uv);

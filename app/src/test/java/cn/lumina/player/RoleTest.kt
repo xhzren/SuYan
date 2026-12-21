@@ -74,6 +74,32 @@ class RoleTest {
             assertEquals(0f,mesh.roleScale,0f)
         }
     }
+    @Test fun earlySegmentationDoesNotDisplaceTheDisplayedMask(){
+        val token=Any()
+        val first=SkinMatte(token,100,direct(1))
+        val next=SkinMatte(token,235,direct(1))
+        val results=SkinResults(next,first)
+        assertNull(results.forFrame(token,99))
+        assertSame(first,results.forFrame(token,200))
+        assertSame(next,results.forFrame(token,235))
+        assertEquals(0f,next.weightAt(234),0f)
+        assertEquals(1f,next.weightAt(515),0f)
+        assertEquals(.5f,next.weightAt(615),.0001f)
+        assertNull(results.forFrame(token,715))
+    }
+    @Test fun maskNeverLeaksAcrossTrackChangesOrSeeks(){
+        val a=SkinMatte(Any(),100,direct(1))
+        val b=SkinMatte(Any(),240,direct(1))
+        val results=SkinResults(b,a)
+        assertSame(a,results.forFrame(a.token,210))
+        assertNull(results.forFrame(b.token,210))
+        assertNull(results.forFrame(null,240))
+        assertNull(results.forFrame(a.token,240))
+        assertSame(b,results.forFrame(b.token,240))
+        val seek=SkinMatte(Any(),0,direct(1))
+        assertNull(SkinResults(seek,b).forFrame(b.token,255))
+        assertNull(SkinResults(b,null).forFrame(b.token,210))
+    }
     private fun vector(i:Int)=FloatArray(VECTOR_SIZE){if(it==i)1f else 0f}
     private fun model():FloatArray{
         val xyz=FloatArray(3*MESH_SIZE)

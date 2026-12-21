@@ -11,7 +11,21 @@ import kotlin.math.*
 // A non-null match marks restricted playback. No token means explicitly
 // rejected: the mesh must drop its old track even on a same-position cut.
 class RoleMatch internal constructor(internal val token:Any?)
-internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer)
+internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer){
+    fun weightAt(target:Long):Float {
+        val age=target-time
+        return if(age<0)0f else ((480f-age)/200f).coerceIn(0f,1f)
+    }
+}
+
+// Film can still be displaying the previous frame when the worker finishes
+// the latest one. Publish both masks together, just like the face samples.
+internal class SkinResults(val newest:SkinMatte,private val older:SkinMatte?){
+    fun forFrame(token:Any?,target:Long):SkinMatte? {
+        val matte=if(newest.time<=target)newest else older
+        return matte?.takeIf{it.token===token && it.weightAt(target)>0f}
+    }
+}
 
 // One pending inference at most. The detector never waits for segmentation.
 // Crop in the coordinate system of the two outer eye corners. Reproject it
@@ -25,15 +39,16 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
     private var copy:ByteBuffer?=null
     private val rgb=direct(256*256*3*4).asFloatBuffer()
     private val result=direct(256*256*6*4).asFloatBuffer()
-    @Volatile var latest:SkinMatte?=null
+    @Volatile var results:SkinResults?=null
         private set
     @Volatile private var disabled=false
 
     fun submit(token:Any,time:Long,p:FloatArray,pixels:ByteBuffer,w:Int,h:Int){
         if(disabled)return
-        val prior=latest?.takeIf{it.token===token && time-it.time in 0..420}
-        if(prior!=null && time-prior.time<105)return
         if(!busy.compareAndSet(false,true))return
+        val last=results?.newest
+        val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
+        if(prior!=null && time-prior.time<105){busy.set(false);return}
         // Only this copy uses the detector's borrowed buffer.
         val frame=copy?.takeIf{it.capacity()==pixels.limit()}?:direct(pixels.limit()).also{copy=it}
         frame.clear();frame.put(pixels.duplicate().apply{rewind()});frame.flip()
@@ -58,7 +73,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                     mask.put(((value*3+old)/4).toByte())
                 }
                 mask.rewind()
-                latest=SkinMatte(token,time,mask)
+                results=SkinResults(SkinMatte(token,time,mask),last)
                 repaint()
             }catch(_:Throwable){
                 disabled=true
@@ -68,7 +83,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
     }
 
     override fun close(){
-        queue.execute{model?.close();model=null;buffer=null;latest=null}
+        queue.execute{model?.close();model=null;buffer=null;results=null}
         queue.shutdown()
     }
 }
@@ -80,7 +95,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
     @Volatile private var skin:SkinWorker?=null
     private val gate=RoleGate()
     private var failed=false
-    val matte get()=skin?.latest
+    fun matteFor(token:Any?,target:Long)=skin?.results?.forFrame(token,target)
 
     fun filter(sample:Sample,book:Catalog?,pixels:ByteBuffer,w:Int,h:Int):Sample {
         val selected=book?.current

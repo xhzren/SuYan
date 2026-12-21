@@ -22,9 +22,9 @@ def rgba(width, height):
     return np.frombuffer(data, np.uint8).reshape(height, width, 4)
 
 
-def render(face=True, **kwargs):
-    gl.paint(src, look, 180, parts, eyes if face else np.empty(0, np.float32),
-             pose, [0., 0., 1., 1.], features, lids, 2, 1, 1, 1, **kwargs)
+def render(face=True, image=src, recipe=look, geometry=pose, **kwargs):
+    gl.paint(image, recipe, 180, parts, eyes if face else np.empty(0, np.float32),
+             geometry, [0., 0., 1., 1.], features, lids, 2, 1, 1, 1, **kwargs)
     return rgba(w, h)
 
 
@@ -40,17 +40,55 @@ np.testing.assert_array_equal(absent[:, :, :3], original)
 np.testing.assert_array_equal(render(), treated)
 print("Opaque portrait, original background, empty face and static redraw passed")
 
-# Hide half the aligned crop with a synthetic occluder. The final shader
-# must constrain both the warp and colour passes and reset on role exit.
+# The occluder must suppress makeup on the warped source. With geometry
+# disabled, the occluded half is exactly the original image.
 role = gl.Frame(256, 256)
 mask = np.zeros((256, 256, 3), np.uint8)
 mask[:, :128] = 255
 role.upload(mask)
+neutral = pose.copy()
+neutral[[6, 7, 12]] = 0
+colour = render(geometry=neutral, role_skin=role, role_scale=256.)
+np.testing.assert_array_equal(colour[:, 162:, :3], original[:, 162:])
 selected = render(role_skin=role, role_scale=256.)
-np.testing.assert_array_equal(selected[:, 162:, :3], original[:, 162:])
-assert np.count_nonzero(selected[:, :158, :3] != original[:, :158]) > 500
+unpainted = render(recipe=np.zeros_like(look), role_scale=256.)
+np.testing.assert_array_equal(selected[:, 162:], unpainted[:, 162:])
+assert np.count_nonzero(selected[:, :158] != unpainted[:, :158]) > 500
+without_matte = render(role_scale=256.)
+for frame in (selected, without_matte):
+    np.testing.assert_array_equal(frame[196:, :, :3], original[196:])
+    np.testing.assert_array_equal(frame[:, :72, :3], original[:, :72])
+np.testing.assert_array_equal(render(False, role_skin=role, role_scale=256.)[:, :, :3], original)
 np.testing.assert_array_equal(render(), treated)
 print("Role matte, occluder and exit to unrestricted playback passed")
+
+# Encode source coordinates in two colour channels. Stress the combined
+# slimming, cheek, jaw and head edits with a moving hard segmentation edge.
+yy, xx = np.indices((h, w))
+grid = np.uint8(np.stack([np.clip(xx-32, 0, 255), yy, np.zeros_like(xx)], axis=2))
+shape = np.zeros_like(look)
+shape[8:13] = [.30, .20, .10, .10, .60]
+shape[31] = 2
+for angle in (0., .42, -.53):
+    tilted = neutral.copy()
+    tilted[2:4] = np.cos(angle), np.sin(angle)
+    tilted[6] = .60
+    params = dict(image=grid, recipe=shape, geometry=tilted, role_scale=256.)
+    warped = render(**params)
+    assert np.count_nonzero(warped[:, :, :3] != grid[:, :, ::-1]) > 1000
+    # No backwards sampling or large jumps across the rim.
+    for channel, axis in [(2, 1), (1, 0)]:
+        step = np.diff(warped[:, :, channel].astype(int), axis=axis)
+        assert step.min() >= 0 and step.max() <= 2
+    for region in [slice(0, 48), slice(-48, None)]:
+        np.testing.assert_array_equal(warped[:, region, :3], grid[:, region, ::-1])
+    for edge in (0, 86, 128, 176, 256):
+        mask.fill(0)
+        mask[:, :edge] = 255
+        role.upload(mask)
+        np.testing.assert_array_equal(render(role_skin=role, **params), warped)
+np.testing.assert_array_equal(render(), treated)
+print("Selected-role displacement stays continuous and independent of segmentation")
 
 # In Film.paint the no-face fast path copies the selected frame. The latest
 # capture and the previous display target deliberately contain different IDs.
