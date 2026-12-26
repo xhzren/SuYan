@@ -92,7 +92,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private var screenH=1
     private var w=0;private var h=0
     private val frames=FrameTimeline()
-    private var generation=0
+    private val shots=ShotTimeline()
+    private var shownShot=-1
+    private val shotStats=ShotStats()
     private var guide:Guide?=null
     private var olderGuide:Guide?=null
     private lateinit var scratch:java.nio.ByteBuffer
@@ -428,7 +430,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val now=SystemClock.uptimeMillis()
                 val playing=if(inPlace)!frames.captureIdle(now) else running
                 val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
-                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0)
+                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats)
                 renderer.draw(debug,report,area,quad,out[shownIdx],matte,roleTexture,
                     screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f,
                     extraTexture,uploadedExtra)
@@ -448,7 +450,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         sampleRate.reset()
         if(inPlace)running=false
         debugRefresh=true;shownFaces=0;shownSkin=null;shownData=null
-        frames.reset();generation++;lastAnalyze=-1;displayed=-1;count=0
+        frames.reset();shots.reset();shotStats.reset();lastAnalyze=-1;displayed=-1;count=0
         guide=null;olderGuide=null
         model?.reset();pairValid=false;boosting=false
         waitUntil=-1;waiting=false
@@ -542,7 +544,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             roleBook=book
             // Keep the paused decoded frame. Invalidate all cached analysis,
             // interpolation and output before repainting the new selection.
-            generation++;lastAnalyze=-1;count=0;guide=null;olderGuide=null
+            shots.reset();shotStats.reset();lastAnalyze=-1;count=0;guide=null;olderGuide=null
             outputValid=false;pairValid=false;shownData=null;uploaded=null;model?.reset()
             shownSkin=null;shownFaces=0;debugRefresh=true
         }
@@ -576,7 +578,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 removeCallbacks(drainCapture)
                 postDelayed(drainCapture,FrameTimeline.IDLE_MS)
             }
-            olderGuide=guide;guide=null
+            shots.append();olderGuide=guide;guide=null
             val swap=previous;previous=raw;raw=swap
             if(pixelsIn!=null){
                 glBindTexture(GL_TEXTURE_2D,raw.tex)
@@ -593,7 +595,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         if(analyze && lastAnalyze!=serial && (decoded || !playing || waiting || lastAnalyze<0)){
             // Read once. When inference is busy the small image still provides
             // motion for the displayed frame, without queueing obsolete work.
-            val buffer=finder.acquire(small.w,small.h)
+            var buffer=finder.acquire(small.w,small.h)
             if(buffer!=null || guide==null){
                 val pixels=buffer?:scratch
                 if(inPlace && guide!=null){
@@ -606,14 +608,28 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                     small.read(pixels)
                 }
                 val snapshot=guide?:Guide.from(pixels,small.w,small.h)
+                // A cut belongs to the newly decoded texture, not the
+                // previous one being shown during this render pass.
+                if(guide==null && SceneBoundary.changed(olderGuide,snapshot)){
+                    shots.cut()
+                    if(buffer==null){
+                        buffer=finder.acquire(small.w,small.h,priority=true)
+                        buffer?.put(pixels.duplicate().apply{rewind()})?.rewind()
+                    }
+                }
                 guide=snapshot
                 if(buffer!=null){
-                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot,book,debug.active,segmentNow)
+                    finder.analyze(buffer,small.w,small.h,shots.latest,frames.latest,snapshot,book,debug.active,segmentNow)
                     lastAnalyze=serial
                 }
             }
         }
-        val data=if(analyze)finder.results?.forFrame(generation,target) else null
+        val shot=shots.forFrame(frames.usePrevious)
+        if(shot!=shownShot){
+            // Never interpolate across a cut, even when no face is visible.
+            pairValid=false;model?.reset();shownShot=shot
+        }
+        val data=if(analyze)finder.results?.forFrame(shot,target) else null
         if(c.on && !c.original && data==null && displayed<0){
             if(waitUntil<0L){
                 waitUntil=clock+350
@@ -622,7 +638,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             if(clock<waitUntil){
                 waiting=true
                 // Cover a completion racing the volatile flag above.
-                if(finder.results?.forFrame(generation,target)!=null)requestRender()
+                if(finder.results?.forFrame(shot,target)!=null)requestRender()
                 keepDisplayed();return
             }
         }
@@ -662,6 +678,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val skin=roleSkin?:general(0)
         paint(out[shownIdx],adjusted,valid,input,skin,general(1),target)
         shownFaces=if(valid)face.nf else 0
+        if(analyze)shotStats.record(shot,target,valid) else shotStats.reset()
         shownSkin=if(valid)skin else null
         shownRaw=input.tex;shownControls=adjusted;shownData=data
         outputValid=true

@@ -9,7 +9,6 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import java.nio.*
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
 
 data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
@@ -52,11 +51,10 @@ fun contentRect(pixels:ByteBuffer,w:Int,h:Int):FloatArray {
 class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit) {
     private val ctx=context.applicationContext
     private val queue=Executors.newSingleThreadExecutor()
-    private val busy=AtomicBoolean()
+    private val buffers=DetectorBuffers()
     @Volatile var ready=false
     @Volatile internal var results:Results?=null
     private var engine: FaceLandmarker?=null
-    private var input:ByteBuffer?=null
     private val search=FaceSearch()
     internal val roles=RoleProcessor(ctx.assets,notify,repaint)
     private var local:FaceLandmarker?=null
@@ -77,12 +75,8 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
             catch (e:Throwable) {Log.e("Lumina","Face model",e); notify("人脸模型加载失败，播放原画")}
         }
     }
-    fun acquire(w:Int,h:Int):ByteBuffer? {
-        if(!ready || !busy.compareAndSet(false,true))return null
-        val size=w*h*4
-        if(input?.capacity()!=size) input=direct(size)
-        return input!!.apply { clear() }
-    }
+    fun acquire(w:Int,h:Int,priority:Boolean=false):ByteBuffer? =
+        if(ready)buffers.acquire(w*h*4,priority) else null
     private fun detect(pixels:ByteBuffer,w:Int,h:Int,tile:Tile?):List<FloatArray>{
         val data=if(tile==null)pixels.duplicate() else {
             val bytes=tile.side*tile.side*4
@@ -103,7 +97,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
             }
     }
     @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false,segment:Boolean=false) {
-        if(queue.isShutdown)return
+        if(queue.isShutdown){buffers.release(pixels);return}
         queue.execute {
             try {
                 val start=if(debug)SystemClock.elapsedRealtime() else 0L
@@ -132,7 +126,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
             }catch(e:Throwable) {
                 Log.e("Lumina","Face detection",e)
                 if(++errors>=2){ ready=false; notify("当前设备无法运行人脸检测，已恢复原画") }
-            }finally { busy.set(false); repaint() }
+            }finally { buffers.release(pixels); repaint() }
         }
     }
     @Synchronized fun close(){

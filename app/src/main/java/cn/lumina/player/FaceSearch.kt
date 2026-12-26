@@ -92,7 +92,7 @@ class FaceSearch {
         if(found.isEmpty() && min(w,h)>=64){
             val retry=pose.retry(w,h,pts,scan)
             if(retry.isNotEmpty()){locked=null;prior=null;return retry}
-            if(fresh && w>h){
+            if(fresh && w>=h){
                 val first=pose.probe(w,h,pts,1,scan)
                 if(first.isEmpty())index=2
                 return first

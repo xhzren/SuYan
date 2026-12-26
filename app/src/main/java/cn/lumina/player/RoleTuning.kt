@@ -45,6 +45,36 @@ internal data class TargetPhoto(val info:PhotoInfo,val view:ViewKind,val shape:P
     }
 }
 
+// Precompute the parts that depend only on the enrolled images. Playback
+// still applies the current style, pose and manual controls on every update.
+internal class TargetGuide(identity:List<ReferenceFace>,targets:List<TargetPhoto>){
+    private val shifts=FloatArray(Knob.entries.size)
+    private val levels=FloatArray(Knob.entries.size){Float.NaN}
+    init{
+        require(targets.isNotEmpty())
+        val neutral=identity.mapNotNull{Proportions.photo(it.xyz)}
+        fun aim(metric:(TargetPhoto)->Float)=targets.map(metric).average().toFloat()
+        if(neutral.isNotEmpty()){
+            fun shift(metric:(Proportions)->Float)=neutral.map(metric).average().toFloat()-aim{metric(it.shape)}
+            shifts[Knob.SLIM.ordinal]=(shift{it.width}*3f).coerceIn(-.24f,.24f)
+            shifts[Knob.JAW.ordinal]=(shift{it.jaw}*2.7f).coerceIn(-.20f,.20f)
+            shifts[Knob.EYES.ordinal]=(-shift{it.eyes}*7f).coerceIn(-.24f,.24f)
+            shifts[Knob.NOSE.ordinal]=(shift{it.nose}*6f).coerceIn(-.22f,.22f)
+        }
+        val light=aim{it.light}
+        levels[Knob.SMOOTH.ordinal]=.94f-aim{it.texture}*17f
+        levels[Knob.RED.ordinal]=(aim{it.warmth}-.08f)*2f
+        levels[Knob.LIGHT.ordinal]=(light-.40f)*1.8f
+        levels[Knob.CIRCLES.ordinal]=.37f+light*.47f
+        levels[Knob.CONTOUR.ordinal]=aim{it.contrast}*2.7f
+    }
+
+    fun delta(i:Int,base:Float):Float {
+        val value=levels[i]
+        return if(value.isNaN())shifts[i] else (value.coerceIn(0f,1f)-base).coerceIn(-.28f,.28f)
+    }
+}
+
 internal data class RoleTuning(
     val offsets:List<Int> = List(6){0},
     val guidance:List<Int> = listOf(65,60,65,50)
@@ -58,11 +88,12 @@ internal data class RoleTuning(
         require(guidance.size==labels.size && guidance.all{it in 0..100})
     }
 
-    // Solve relative to the subject's own canonical shape. Bound corrections
-    // so a wide lens or expression in a target cannot dictate a new face.
     fun apply(base:Look,identity:List<ReferenceFace>,targets:List<TargetPhoto>,
-              pairs:List<PhotoPair> = emptyList(),pose:ViewPose=ViewPose(0f,0f)):Look {
-        if(offsets.all{it==0} && ((targets.isEmpty() && pairs.isEmpty()) || guidance.all{it==0}))return base
+              pairs:List<PhotoPair> = emptyList(),pose:ViewPose=ViewPose(0f,0f)):Look =
+        apply(base,if(targets.isEmpty())null else TargetGuide(identity,targets),pairs,pose)
+
+    fun apply(base:Look,target:TargetGuide?,pairs:List<PhotoPair>,pose:ViewPose):Look {
+        if(offsets.all{it==0} && ((target==null && pairs.isEmpty()) || guidance.all{it==0}))return base
         val v=base.values()
         // Only reduce the role-specific geometry. The common style, the
         // adaptive renderer and the user's total-strength slider stay intact.
@@ -75,43 +106,30 @@ internal data class RoleTuning(
             v[k.ordinal]+=d*factor
         }
         val weights=FloatArray(pairs.size){pairs[it].weight(pose)}
-        val confidence=weights.maxOrNull()?:0f
-        val (face,features,skin,light)=guidance.map{it*.01f*(1f-confidence)}
-        if(targets.isNotEmpty()){
-            val neutral=identity.mapNotNull{Proportions.photo(it.xyz)}
-            fun aim(metric:(TargetPhoto)->Float)=targets.map(metric).average().toFloat()
-            if(neutral.isNotEmpty()){
-                fun shift(metric:(Proportions)->Float)=neutral.map(metric).average().toFloat()-aim{metric(it.shape)}
-                add(Knob.SLIM,face*(shift{it.width}*3f).coerceIn(-.24f,.24f))
-                add(Knob.JAW,face*(shift{it.jaw}*2.7f).coerceIn(-.20f,.20f))
-                add(Knob.EYES,features*(-shift{it.eyes}*7f).coerceIn(-.24f,.24f))
-                add(Knob.NOSE,features*(shift{it.nose}*6f).coerceIn(-.22f,.22f))
+        for(knob in Knob.entries){
+            val group=when(knob){
+                Knob.SLIM,Knob.JAW->0
+                Knob.EYES,Knob.NOSE->1
+                Knob.SMOOTH,Knob.RED->2
+                Knob.LIGHT,Knob.CIRCLES->3
+                Knob.CONTOUR->if(base.makeup.contour==ContourStyle.NONE)continue else 3
+                else->continue
             }
-            fun towards(k:Knob,value:Float,gain:Float){
-                add(k,gain*(value.coerceIn(0f,1f)-v[k.ordinal]).coerceIn(-.28f,.28f))
+            if(guidance[group]==0)continue
+            val k=knob.ordinal
+            val ordinary=target?.delta(k,v[k])?:0f
+            // A lighting-only pair must not cancel the target's shape.
+            // Fade small measurement noise into the ordinary correction.
+            var norm=0f;var sum=0f;var confidence=0f
+            for(i in weights.indices){
+                val d=pairs[i].delta[k]
+                val evidence=weights[i]*min(1f,abs(d)/.04f)
+                norm+=evidence
+                sum+=d*evidence
+                confidence=max(confidence,evidence)
             }
-            towards(Knob.SMOOTH,.94f-aim{it.texture}*17f,skin)
-            towards(Knob.RED,(aim{it.warmth}-.08f)*2f,skin)
-            towards(Knob.LIGHT,(aim{it.light}-.40f)*1.8f,light)
-            towards(Knob.CIRCLES,.37f+aim{it.light}*.47f,light)
-            if(base.makeup.contour!=ContourStyle.NONE)
-                towards(Knob.CONTOUR,aim{it.contrast}*2.7f,light)
-        }
-        if(confidence>0f){
-            val norm=weights.sum()
-            for(knob in Knob.entries){
-                val group=when(knob){
-                    Knob.SLIM,Knob.JAW->0
-                    Knob.EYES,Knob.NOSE->1
-                    Knob.SMOOTH,Knob.RED->2
-                    Knob.LIGHT->3
-                    Knob.CONTOUR->if(base.makeup.contour==ContourStyle.NONE)continue else 3
-                    else->continue
-                }
-                var delta=0f
-                for(i in weights.indices)delta+=pairs[i].delta[knob.ordinal]*weights[i]
-                add(knob,delta/norm*confidence*guidance[group]*.01f)
-            }
+            val correction=if(norm>0f)ordinary+(sum/norm-ordinary)*confidence else ordinary
+            add(knob,correction*guidance[group]*.01f)
         }
         for((i,knob) in knobs.withIndex())add(knob,offsets[i]*.01f)
         return Look.from(v,base.finish,base.makeup)

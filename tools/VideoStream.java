@@ -6,6 +6,23 @@ import java.util.*;
 // Stream the app's exact timestamps and aligned RGB planes to the desktop
 // detector host. Output aggregate counts and chosen poses, never embeddings.
 public class VideoStream {
+    // Request only full, rotated detector inputs. Keep the pixel source and
+    // measurements in unrotated coordinates, as on Android.
+    private static List<float[]> detect(DataInputStream in,DataOutputStream out,PhotoView view){
+        try{
+            out.writeInt(view.getAngle());
+            out.flush();
+            int count=in.readInt();
+            List<float[]> result=new ArrayList<>();
+            for(int n=0;n<count;n++){
+                float[] raw=new float[468*3];
+                for(int i=0;i<raw.length;i++)raw[i]=in.readFloat();
+                result.add(raw);
+            }
+            return result;
+        }catch(IOException e){throw new UncheckedIOException(e);}
+    }
+
     public static void main(String[] args) throws Exception {
         DataInputStream in = new DataInputStream(new BufferedInputStream(System.in));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(System.out));
@@ -20,14 +37,22 @@ public class VideoStream {
             out.writeInt(times.size());
             for (long time : times) out.writeLong(time);
             out.flush();
+            VideoFaceSearch search=new VideoFaceSearch();
             List<VideoCandidate> good = new ArrayList<>();
             for (long time : times) {
                 int w = in.readInt();
-                if (w == 0) continue;
                 int h = in.readInt();
-                float[] raw = new float[468*3];
-                for (int i=0; i<raw.length; i++) raw[i]=in.readFloat();
-                PhotoFace face = new PhotoView(0,0,w,h,0).project(raw,w,h);
+                PhotoFace face;
+                try{
+                    face=search.find(w,h,view->detect(in,out,view));
+                }catch(Exception e){
+                    if(!(e instanceof PhotoProblem))throw e;
+                    out.writeInt(1000);
+                    out.flush();
+                    continue;
+                }
+                out.writeInt(1001);
+                out.flush();
                 byte[] pixels = new byte[w*h*4];
                 in.readFully(pixels);
                 FaceCrop aligned = FaceCrop.Companion.align(face.getP(),w,h);

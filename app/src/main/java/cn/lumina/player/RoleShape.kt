@@ -77,7 +77,8 @@ internal data class Role(val id:String,val name:String,val cover:ByteArray,val p
                          val tuning:RoleTuning=RoleTuning(),val targets:List<TargetPhoto> = emptyList(),
                          val pairs:List<PhotoPair> = emptyList()){
     init{require(photos.size in 1..MAX_PHOTOS && targets.size<=MAX_TARGETS && pairs.size<=MAX_PAIRS)}
-    fun personalize(base:Look,pose:ViewPose=ViewPose(0f,0f))=tuning.apply(base,photos,targets,pairs,pose)
+    private val guide=if(targets.isEmpty())null else TargetGuide(photos,targets)
+    fun personalize(base:Look,pose:ViewPose=ViewPose(0f,0f))=tuning.apply(base,guide,pairs,pose)
     private val template=RoleShape.fuse(photos)
     private val shape=RoleShape(template)
     private val views=photos.groupBy{it.view}.filter{(view,refs)->

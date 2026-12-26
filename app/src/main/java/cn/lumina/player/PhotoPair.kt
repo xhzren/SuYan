@@ -51,7 +51,9 @@ internal data class PhotoPair(val original:TargetPhoto,val beauty:TargetPhoto,va
                 throw PhotoProblem("已学习过这组照片")
             return pair
         }
-        private fun TargetPhoto.sameAs(other:TargetPhoto)=shape==other.shape && light==other.light && texture==other.texture
+        private fun TargetPhoto.sameAs(other:TargetPhoto)=
+            shape==other.shape && light==other.light && texture==other.texture &&
+                warmth==other.warmth && contrast==other.contrast
     }
 }
 

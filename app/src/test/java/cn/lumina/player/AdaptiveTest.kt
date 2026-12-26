@@ -107,4 +107,82 @@ class AdaptiveTest {
         assertThrows(IllegalArgumentException::class.java){target.copy(light=Float.NaN)}
         assertThrows(IllegalArgumentException::class.java){tuning.copy(guidance=listOf(0,0,0,101))}
     }
+
+    @Test fun videoSearchRetriesWholeFramesAndProjectsBack(){
+        val scan=VideoFaceSearch()
+        val raw=xyz(face()).map{it/400f}.toFloatArray()
+        val calls=mutableListOf<Int>()
+        fun detect()=scan.find(400,400){v->
+            assertEquals(PhotoView(0,0,400,400,v.angle),v)
+            calls+=v.angle
+            if(v.angle==90)listOf(raw) else emptyList()
+        }
+        val hit=detect()
+        assertEquals(listOf(0,180,-90,90),calls)
+        assertEquals(.38f,hit.p[66],.0001f)
+        assertEquals(.74f,hit.p[67],.0001f)
+        calls.clear()
+        detect()
+        assertEquals(listOf(0,90),calls)
+        calls.clear()
+        assertThrows(PhotoProblem::class.java){
+            scan.find(400,400){v->calls+=v.angle;listOf(raw,raw)}
+        }
+        assertEquals(listOf(0),calls)
+        calls.clear()
+        assertThrows(PhotoProblem::class.java){
+            scan.find(400,400){v->calls+=v.angle;emptyList()}
+        }
+        assertEquals(setOf(0,90,-90,180),calls.toSet())
+        assertEquals(4,calls.size)
+    }
+
+    @Test fun lightingPairPreservesTargetShapeAndTexture(){
+        val base=Look.from(FloatArray(Knob.entries.size){.4f})
+        val raw=target()
+        val aim=raw.copy(shape=raw.shape.copy(width=.60f,eyes=.27f))
+        val only=role.copy(targets=listOf(aim))
+        val front=ViewPose(0f,0f)
+        val lighting=PhotoPair(raw,raw.copy(info=info(),light=raw.light+.08f),front)
+        val before=only.personalize(base)
+        assertTrue(before.slim>base.slim)
+        val after=only.copy(pairs=listOf(lighting)).personalize(base)
+        for(i in Knob.entries)if(i!=Knob.LIGHT)
+            assertEquals(i.name,before.values()[i.ordinal],after.values()[i.ordinal],.00001f)
+        assertEquals(base.light+.08f*1.8f*.50f,after.light,.0001f)
+        val shape=PhotoPair(raw,raw.copy(info=info(),shape=aim.shape),front)
+        val mixed=only.copy(pairs=listOf(shape,lighting)).personalize(base)
+        assertEquals(after.light,mixed.light,.00001f)
+        assertEquals(only.copy(pairs=listOf(shape)).personalize(base).slim,mixed.slim,.00001f)
+        assertEquals(after,only.copy(pairs=listOf(lighting)).copy().personalize(base))
+    }
+
+    @Test fun warmthAndContrastArePartOfPairEquality(){
+        val raw=target()
+        fun measure(t:TargetPhoto)=MeasuredPhoto(t,photo.vector,ViewPose(0f,0f),.05f)
+        val warm=raw.copy(info=info(),warmth=.20f)
+        val learned=PhotoPair.learn(role,measure(raw),measure(warm))
+        val next=role.copy(pairs=listOf(learned))
+        assertThrows(PhotoProblem::class.java){PhotoPair.learn(next,measure(raw),measure(warm))}
+        PhotoPair.learn(next,measure(raw),measure(warm.copy(info=info(),warmth=.16f)))
+        PhotoPair.learn(next,measure(raw),measure(warm.copy(info=info(),contrast=.35f)))
+    }
+
+    @Test fun invertedHintNeedsFreshEvidenceAndCannotCrossBackToUpright(){
+        val scan=VideoFaceSearch()
+        val raw=xyz(face()).map{it/400f}.toFloatArray()
+        fun rotated(clockwise:Boolean)=raw.copyOf().apply{
+            for(i in indices step 3){
+                this[i]=if(clockwise)1f-raw[i+1] else raw[i+1]
+                this[i+1]=if(clockwise)raw[i] else 1f-raw[i]
+            }
+        }
+        val first=scan.find(400,400){if(it.angle==180)listOf(raw) else emptyList()}
+        assertTrue(first.x(263)<first.x(33))
+        val confirmed=scan.find(400,400){listOf(if(it.angle==90)rotated(false) else raw)}
+        assertArrayEquals(first.p,confirmed.p,.00001f)
+        val back=scan.find(400,400){listOf(if(it.angle==90)rotated(true) else raw)}
+        assertArrayEquals(face().copyOf(MESH_SIZE*2),back.p,.00001f)
+        scan.find(400,400){assertEquals(0,it.angle);listOf(raw)}
+    }
 }

@@ -70,3 +70,54 @@ internal object VideoSelection {
         return selected
     }
 }
+
+// Offline video only. Search whole images to avoid isolating one person
+// from a group. Always give the original orientation the first veto.
+internal class VideoFaceSearch {
+    private var preferred=0
+
+    // Return the rotation that would level the eyes in source coordinates.
+    private fun upright(face:PhotoFace):Int {
+        val dx=face.x(263)-face.x(33)
+        val dy=face.y(263)-face.y(33)
+        return if(abs(dx)>=abs(dy)){
+            if(dx<0)180 else 0
+        }else if(dy>0)-90 else 90
+    }
+
+    fun find(w:Int,h:Int,detect:(PhotoView)->List<FloatArray>):PhotoFace {
+        val attempted=mutableMapOf<Int,PhotoFace?>()
+        fun scan(angle:Int):PhotoFace?{
+            if(angle in attempted)return attempted[angle]
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            val view=PhotoView(0,0,w,h,angle)
+            val faces=detect(view)
+            if(faces.size>1)throw PhotoProblem("需要单人画面")
+            val face=faces.firstOrNull()?.takeIf{it.size>=3*MESH_SIZE}
+                ?.let{view.project(it,w,h)}?.takeIf{it.problem(w,h)==null}
+            attempted[angle]=face
+            return face
+        }
+
+        val raw=scan(0)
+        var candidate=raw
+        if(candidate==null){
+            for(angle in intArrayOf(preferred,180,-90,90)){
+                candidate=scan(angle)
+                if(candidate!=null)break
+            }
+        }
+        val hit=candidate?:throw PhotoProblem("未检测到人脸")
+        var turn=upright(hit)
+        if(raw!=null && turn==0 && preferred==180){
+            // An upside-down mouth can be mistaken for the eyes. Never
+            // inherit a flip solely from a previous subject or timestamp.
+            val check=scan(90)?:scan(-90)
+            if(check!=null && upright(check)==180)turn=180
+        }
+        val aligned=if(turn==0)null else scan(turn)?.takeIf{upright(it)==turn}
+        val result=aligned?:hit
+        preferred=upright(result)
+        return result
+    }
+}

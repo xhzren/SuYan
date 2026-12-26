@@ -331,7 +331,7 @@ class RoleActivity:Activity(){
                     runOnUiThread{if(active()){
                         val hint=if(old==null)"首张作为身份基准。若选错人物请取消，换用单人片段。"
                             else "只保留与该角色匹配的清晰角度。"
-                        review("视频选片 · $name",hint+" 可取消勾选，确认后才写入角色库。")
+                        review("视频选片 · $name",hint+" 点头像查看整帧，勾选后确认保存。")
                             .choices(choices,old==null){selection->
                                 commit(RoleImport.fromChoices(name,old,selection))
                             }

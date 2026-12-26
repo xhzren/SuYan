@@ -1,6 +1,7 @@
 package cn.lumina.player
 
 import android.content.Context
+import android.app.AlertDialog
 import android.graphics.BitmapFactory
 import android.view.*
 import android.widget.*
@@ -47,7 +48,7 @@ internal class RoleReview(ctx:Context,title:String,hint:String,cancel:()->Unit):
         for((i,item) in items.withIndex()){
             val row=list.put(context.row().apply{background=context.shape(tile,18)},F,108)
             row.gap(10)
-            row.put(picture(item.avatar),84,84)
+            val thumb=row.put(picture(item.avatar),84,84)
             row.gap(12)
             val data=row.put(context.row(true),0,W,1f)
             val frame=item.candidate
@@ -57,6 +58,15 @@ internal class RoleReview(ctx:Context,title:String,hint:String,cancel:()->Unit):
             data.gap(6)
             val stamp=String.format(Locale.ROOT,"%02d:%02d.%d",frame.timeMs/60000,frame.timeMs/1000%60,frame.timeMs/100%10)
             data.put(context.label(stamp,13,dim).apply{gravity=Gravity.START},F)
+            thumb.contentDescription="查看整帧 $name $stamp"
+            thumb.setOnClickListener{
+                val dialog=AlertDialog.Builder(context)
+                    .setTitle("$name  $stamp")
+                    .setView(picture(item.jpeg).apply{adjustViewBounds=true})
+                    .setPositiveButton("返回选片",null).create()
+                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                dialog.show()
+            }
             val box=row.put(CheckBox(context).apply{
                 isChecked=true;isEnabled=!anchor;contentDescription="保存 $name $stamp"
                 setOnCheckedChangeListener{_,_->refresh()}

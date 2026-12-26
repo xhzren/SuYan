@@ -27,7 +27,7 @@ def check(path, bridge, model, net, photo):
         bridge.stdin.flush()
         n, = struct.unpack(">i", read(4))
         times = struct.unpack(f">{n}q", read(n*8))
-        single = multiple = 0
+        single = multiple = retries = recovered = 0
         for ms in times:
             if photo:
                 frame = cv2.imread(str(path))
@@ -41,14 +41,31 @@ def check(path, bridge, model, net, photo):
             if ratio < 1:
                 frame = cv2.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            faces = model.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)).face_landmarks
-            if len(faces) != 1:
-                multiple += len(faces) > 1
-                send(struct.pack(">i", 0))
-                continue
-            single += 1
             send(struct.pack(">ii", rgb.shape[1], rgb.shape[0]))
-            send(np.asarray([(p.x, p.y, p.z) for p in faces[0][:468]], dtype=">f").tobytes())
+            bridge.stdin.flush()
+            initial = count_faces = 0
+            while True:
+                angle, = struct.unpack(">i", read(4))
+                if angle in (1000, 1001):
+                    break
+                if angle not in (0, -90, 90, 180):
+                    raise ValueError("Unexpected detector orientation")
+                rotated = angle != 0
+                retries += rotated
+                view = np.ascontiguousarray(np.rot90(rgb, -angle//90)) if rotated else rgb
+                faces = model.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=view)).face_landmarks
+                count_faces = len(faces)
+                if not rotated:
+                    initial = count_faces
+                send(struct.pack(">i", count_faces))
+                for face in faces:
+                    send(np.asarray([(p.x, p.y, p.z) for p in face[:468]], dtype=">f").tobytes())
+                bridge.stdin.flush()
+            multiple += count_faces > 1
+            single += angle == 1001
+            if angle == 1000:
+                continue
+            recovered += initial == 0
             send(cv2.cvtColor(rgb, cv2.COLOR_RGB2RGBA).tobytes())
             bridge.stdin.flush()
             if read(1) == b"\x01":
@@ -57,7 +74,7 @@ def check(path, bridge, model, net, photo):
                 vec = net.forward().ravel()
                 send((vec/np.linalg.norm(vec)).astype(">f").tobytes())
         bridge.stdin.flush()
-        print(f"{path.name}: sampled={n}, single={single}, multiple={multiple}", flush=True)
+        print(f"{path.name}: sampled={n}, single={single}, multiple={multiple}, retries={retries}, recovered={recovered}", flush=True)
     finally:
         cap.release()
 

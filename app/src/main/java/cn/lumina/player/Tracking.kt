@@ -162,17 +162,25 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val front=gain(a,w,h)
             // A rapid nod can move beyond the usual association radius.
             // Only link a single unambiguous face with matching pixels.
-            val fast=t!=null && single===t && s.faces.size==1 && t.guide!=null &&
+            val nearby=t!=null && single===t && s.faces.size==1 && t.guide!=null &&
                 s.guide!=null && s.time-t.seen in 1L..110L &&
                 dist(a,t.p,w,h) in .32f*size.. .58f*size &&
-                span(t.p,w,h)/size in .82f..1.22f &&
-                Registration.support(t.p,a,t.guide,s.guide)>.72f
+                span(t.p,w,h)/size in .82f..1.22f
+            // A turning face can change its apparent landmarks faster than
+            // its texture. Require the optical fit to land on the new nose.
+            val projected=if(nearby)predict(t,s.guide,s.time) else null
+            val fast=nearby &&
+                (Registration.support(t.p,a,t.guide,s.guide)>.72f ||
+                    (projected!=null && projected.error<14f &&
+                     dist(a,projected.points,w,h)<.12f*size &&
+                     span(projected.points,w,h)/size in .86f..1.16f &&
+                     Registration.support(t.p,projected.points,t.guide,s.guide)>.45f))
             if(t==null || t.p.size!=a.size || (!fast && dist(a,t.p,w,h)>.32f*size)){
                 next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f,slot=slot))
                 continue
             }
             previous.remove(t)
-            val fit=predict(t,s.guide,s.time)
+            val fit=projected?:predict(t,s.guide,s.time)
             if(requireFace && fit!=null && fit.error>=25f){
                 next.add(Track(a,s.time,s.guide,front,1f,slot=slot))
                 continue
@@ -278,6 +286,14 @@ internal class Tracking(private val requireFace:Boolean=false) {
             if(motion!=null && motion.error>25f)continue
             val confidence=if(motion==null)1f else ((25f-motion.error)/10f).coerceIn(0f,1f)
             visible.add(t.copy(p=motion?.points?:t.p,strength=f*confidence))
+        }
+        // Check overlap again in display coordinates. A fast pan can
+        // project a held track onto the one newly measured face.
+        if(visible.size==2 && s.faces.size==1){
+            val confirmed=visible.singleOrNull{it.seen==s.time}
+            if(confirmed!=null)visible.removeAll{
+                it.seen<s.time && dist(it.p,confirmed.p,w,h)<.28f*min(span(it.p,w,h),span(confirmed.p,w,h))
+            }
         }
         // Do not revive a rejected optical match after a scene change.
         // The player retains its normal timeout for unanchored tracks.

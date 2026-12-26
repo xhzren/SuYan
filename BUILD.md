@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.13.0
+# 构建和安装映柔 0.13.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.13.0`，版本号为 `31`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.13.1`，版本号为 `32`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.13.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.13.1'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.13.0 使用 31，后续发布请使用大于 31 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.13.1 使用 32，后续发布请使用大于 32 的版本号。
 
-| 配置项 | 0.4.0 至 0.13.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.13.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.13.1 构建核对
+
+- 版本号 32。沿用原包名、证书、ABI、SDK 和模型，不新增权限。安装包可覆盖同签名 0.13.0。角色库仍为格式 5，身份照、配对、目标照和智能开关无需迁移。
+- 按第 4 节构建和签名。运行 `./gradlew testDebugUnitTest assembleRelease` 和 `python3 -m unittest tools.test_release`。安装[桌面依赖](README.md#桌面回放测试)后，使用同一提交的 Kotlin 类、MeshStream、VideoStream 和 Python 脚本进行[回归测试](DEVELOPMENT.md#0131-跟踪稳定性和角色参考)。
+- 在[发布页](https://github.com/xhzren/SuYan/releases/tag/v0.13.1)核对签名包和摘要。安装后从视频导入横躺人脸，点候选头像查看整帧再取消。对照指定角色的目标照、配对和手动偏移，检查重启后设置保留。分别在播放器与高清稳定模式测试换人、双人同框和暂停重绘。在「调试设置 → 跟踪与表情」查看切镜数和首次跟踪时间。开启补帧时检查前后镜头交界处是否出现交叉变形。
 
 ## 0.13.0 构建核对
 

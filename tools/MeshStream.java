@@ -57,25 +57,31 @@ public class MeshStream {
     // same model input and crop history. Always register to the current image.
     boolean delayed=Boolean.getBoolean("lumina.delayOneFrame");
     Sample s=null;
+    Guide lastGuide=null;
+    int epoch=1;
     int lastPts=-1;
     float lastWidth=0,lastSlim=0,maxWidthJump=0,maxSlimJump=0;
     while (true) {
       int w=input.readInt();
       if (w==0)break;
       int h=input.readInt(),pts=input.readInt(),sw=input.readInt(),sh=input.readInt(),n=input.readInt();
+      ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
+      Guide guide=Guide.Companion.from(image,sw,sh);
+      boolean cut=SceneBoundary.changed(lastGuide,guide);
+      lastGuide=guide;
+      if(cut)epoch++;
+      out.writeBoolean(cut);out.flush();
       Sample previous=s;
-      if(n>=0){
-        List<float[]> faces=search.locate(sw,sh,1,pts,tile->detect(input,tile));
-        if(n==1)faces=Collections.emptyList();
+      // A cut may reserve a detector slot even on a skipped sample.
+      if(n>=0 || cut){
+        List<float[]> faces=search.locate(sw,sh,epoch,pts,tile->detect(input,tile));
+        if(n==1 || n==-2)faces=Collections.emptyList();
         out.writeInt(0);out.writeInt(faces.size());out.flush();
-        ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
-        Guide guide=Guide.Companion.from(image,sw,sh);
-        s=new Sample(1,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
+        s=new Sample(epoch,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
       }
-      Guide guide=n>=0?s.getGuide():Guide.Companion.from(
-          ByteBuffer.wrap(input.readNBytes(sw*sh*4)),sw,sh);
       Sample available=delayed && previous!=null ? previous : s;
-      boolean valid=available!=null && mesh.update(available,pts,w,h,look,guide);
+      boolean valid=available!=null && available.getEpoch()==epoch &&
+          mesh.update(available,pts,w,h,look,guide);
       if(live){
         if(valid)treated++;else original++;
         float width=valid?mesh.getPose()[4]:0;

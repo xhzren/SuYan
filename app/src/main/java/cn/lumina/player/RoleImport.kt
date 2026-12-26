@@ -67,6 +67,7 @@ internal object RoleImport {
 
     private class Scanner(val model:IdentityModel,val detector:FaceLandmarker){
         private var buffer=direct(0)
+        private val videoSearch=VideoFaceSearch()
 
         fun analyze(decoded:Bitmap,video:Boolean=false,measure:Boolean=false):Shot {
             val bmp=if(decoded.config==Bitmap.Config.ARGB_8888)decoded
@@ -85,19 +86,13 @@ internal object RoleImport {
                         }
                     }
                 val full=PhotoView(0,0,w,h)
-                val face=if(video){
-                    // Skip ambiguous frames. Never search a single-person
-                    // patch inside a group shot during unattended sampling.
-                    val raw=detect(image).singleOrNull()?:throw PhotoProblem("需要单人画面")
-                    if(raw.size<3*MESH_SIZE)throw PhotoProblem("关键点不完整")
-                    full.project(raw,w,h).also{it.problem(w,h)?.let{problem->throw PhotoProblem(problem)}}
-                }else PhotoSearch.find(w,h){view->
-                    if(view==full)detect(image) else {
-                        val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
-                        val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
-                        BitmapImageBuilder(patch).build().use{detect(it)}
-                    }
+                fun scanView(view:PhotoView):List<FloatArray>{
+                    if(view==full)return detect(image)
+                    val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
+                    val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
+                    return BitmapImageBuilder(patch).build().use{detect(it)}
                 }
+                val face=if(video)videoSearch.find(w,h,::scanView) else PhotoSearch.find(w,h,::scanView)
                 val p=face.p
                 if(buffer.capacity()<bmp.byteCount)buffer=direct(bmp.byteCount)
                 buffer.clear()

@@ -320,7 +320,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         def arr():
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
-        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape\n")
+        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
         while True:
@@ -331,9 +331,13 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             sample = analysis_image(im, capture_filter)
             update = t - last >= sample_ms
             miss = miss_cycle and count % miss_cycle[0] >= miss_cycle[0] - miss_cycle[1]
-            request = (1 if miss else 0) if update else -1
-            detection_ms = last if delay_one_frame and count else (t if update else last)
+            request = (1 if miss else 0) if update else (-2 if miss else -1)
             j.stdin.write(struct.pack(">6i", w, h, t, x, y, request))
+            j.stdin.write(cv2.cvtColor(sample, cv2.COLOR_BGR2RGBA).tobytes())
+            j.stdin.flush()
+            cut = get(">?")
+            update = update or cut
+            detection_ms = (-1 if cut else last) if delay_one_frame and count else (t if update else last)
             count_faces, passes = -1, 0
             if update:
                 last = t
@@ -372,7 +376,6 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                         )
                     j.stdin.flush()
                 count_faces = get(">i")
-            j.stdin.write(cv2.cvtColor(sample, cv2.COLOR_BGR2RGBA).tobytes())
             j.stdin.flush()
             if get(">?"):
                 height = get(">f")
@@ -382,9 +385,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                     masks = face_skin(model, sample, pose, features, textures) if skin else ()
                     im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
                                *styles, adaptive=adaptive, skin_masks=masks)
-                log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
+                log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)}\n")
             else:
-                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0\n")
+                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)}\n")
             if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1
