@@ -35,6 +35,16 @@ internal class OverlayWindow(
         CaptureInput(w,h,region,highResolution=Build.VERSION.SDK_INT>=34)
     private var input=source(full.w,full.h)
     private var root:View?=null
+    private var selection:RegionPicker?=null
+    private val roles=OverlayRoles(ctx)
+    private var roleIcon:Symbol?=null
+    private val roleChanged:()->Unit={
+        val selected=RoleStore.book?.current
+        roleIcon?.apply{
+            tint=if(selected==null)paper else accent
+            contentDescription=selected?.let{"选择美颜角色，当前仅 "+it.name}?:"选择美颜角色"
+        }
+    }
     private var film:Film?=null
     private var sink:Surface?=null
     private var picker:AppPicker?=null
@@ -97,9 +107,10 @@ internal class OverlayWindow(
         }
     }
     private fun show(v:View,b:Box){
+        check(root==null)
+        wm.addView(v,params(b))
         root=v
         position=b
-        wm.addView(v,params(b))
     }
     private fun move(b:Box,force:Boolean=false){
         val current=root?:return
@@ -108,25 +119,44 @@ internal class OverlayWindow(
         wm.updateViewLayout(current,params(b))
     }
     private fun detach(){
-        root?.removeCallbacks(hide)
-        unregisterBack?.invoke()
-        unregisterBack=null
-        if(sink!=null || picker!=null)disconnect()
-        picker?.release();picker=null
-        sink=null
-        film?.dispose()
-        debugButton=null;debugPage=null
-        film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
-        root?.let{runCatching{wm.removeViewImmediate(it)}}
-        root=null;position=null;editing=false
-        pausedForPanel=false;resizing=false;revision++
+        selection=null
+        val old=root
+        root=null
+        try{
+            roles.dismiss()
+            roleIcon=null
+            old?.removeCallbacks(hide)
+            unregisterBack?.invoke()
+            unregisterBack=null
+            if(sink!=null || picker!=null)disconnect()
+            picker?.release();picker=null
+            sink=null
+            film?.dispose()
+            debugButton=null;debugPage=null
+            film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
+        }finally{
+            position=null;editing=false
+            pausedForPanel=false;resizing=false;revision++
+            old?.let{wm.removeViewImmediate(it)}
+        }
     }
-    override fun close(){detach()}
+    override fun close(){
+        RoleStore.unwatch(roleChanged)
+        detach()
+    }
     override fun start(){
+        RoleStore.watch(ctx,roleChanged)
         if(sharing.framed)compact() else preview()
     }
     private fun button(key:String,desc:String,action:()->Unit)=
-        ctx.symbol(key,desc,paper,18).tap{guard(action)}
+        ctx.symbol(key,desc,paper,18).apply{
+            tap{if(isAttachedToWindow)guard(action)}
+        }
+
+    private fun roleButton()=button("role","选择美颜角色"){
+        roles.toggle(if(!single && film!=null)dock()?:safeArea else safeArea)
+        chrome(true)
+    }.also{roleIcon=it;roleChanged()}
 
     private fun closePreview(){
         if(sharing.closePreview()==PreviewExit.STOP){stop();return}
@@ -144,20 +174,27 @@ internal class OverlayWindow(
         val area=available()
         val line=ctx.row().apply{
             background=ctx.shape(ink,22,plum)
-            val handle=put(ctx.symbol("overlay","拖动悬浮条",accent,19),38,40)
+            val handle=put(ctx.symbol("grip","拖动悬浮条",dim,19),38,40)
             drag(handle,{available()}){}
             if(canResume || !sharing.framed)put(ctx.label("继续",13,accent,true).tap{guard{preview()}},52,40)
             if(sharing.framed)put(ctx.label("框选",14,ink,true).tap(accent,18){guard{pick()}},60,34)
+            put(roleButton(),40,40)
             put(button("exit","结束共享",stop),40,40)
         }
-        val width=ctx.dp(if(!sharing.framed)134 else if(canResume)194 else 144)
+        val width=ctx.dp(if(!sharing.framed)174 else if(canResume)234 else 184)
         show(line,area.place(width,ctx.dp(44),area.right-width-ctx.dp(8),area.y+area.h*2/3))
     }
 
     private fun pick(){
         detach()
-        val select=RegionPicker(ctx,{guard{compact()}}){absolute->
-            guard{
+        lateinit var select:RegionPicker
+        fun complete(action:()->Unit){
+            // Leave dispatchTouchEvent before removing AppPicker. Ignore a
+            // queued result if rotation or service shutdown replaced it.
+            select.post{if(selection===select)guard(action)}
+        }
+        select=RegionPicker(ctx,{complete{compact()}}){absolute->
+            complete{
                 val region=if(single)picker?.toSource(absolute) else absolute
                 when{
                     region==null || !region.inside(Box(0,0,input.width,input.height))->
@@ -172,6 +209,7 @@ internal class OverlayWindow(
                 }
             }
         }
+        selection=select
         if(!single){show(select,full);return}
         // The system projects only the chosen app. Draw its actual buffers
         // behind the picker, so a split-screen or letterboxed app maps exactly.
@@ -210,6 +248,7 @@ internal class OverlayWindow(
         line.put(ctx.label("美颜",13,ink,true).tap(accent,14){
             guard{editor(!editing)}
         },48,30)
+        line.put(roleButton(),36,40)
         debugButton=line.put(button("settings","调试设置"){
             if(editing)editor(false)
             if(debugPage!=null)return@button
@@ -302,6 +341,7 @@ internal class OverlayWindow(
     }
     private fun back(){if(debugPage!=null)closeDebug() else if(editing)editor(false) else if(large)toggleSize()}
     private fun toggleSize(){
+        roles.dismiss()
         if(editing)editor(false)
         if(!large)lastPreview=position
         large=!large
@@ -314,7 +354,7 @@ internal class OverlayWindow(
     }
     private fun updateFit(){
         fit?.apply{
-            visibility=if(large && (position?.w?:0)>=ctx.dp(256))View.VISIBLE else View.GONE
+            visibility=if(large && (position?.w?:0)>=ctx.dp(316))View.VISIBLE else View.GONE
             text=if(fill)"完整" else "铺满"
             contentDescription=if(fill)"显示完整画面" else "等比铺满"
         }
@@ -342,7 +382,7 @@ internal class OverlayWindow(
             glyph=if(large)"shrink" else "expand"
             contentDescription=if(large)"返回小窗" else if(single)"全屏" else "净屏"
         }
-        debugButton?.visibility=if(large)View.VISIBLE else View.GONE
+        debugButton?.visibility=if(large && (position?.w?:0)>=ctx.dp(260))View.VISIBLE else View.GONE
         video.fillScreen=large && fill && !editing
         updateFit()
         chrome(!large || editing)
@@ -456,6 +496,7 @@ internal class OverlayWindow(
     override fun rotate(){
         val next=displayBounds()
         if(next==full && available()==safeArea)return
+        roles.dismiss()
         full=next
         safeArea=available()
         lastPreview=null
@@ -504,6 +545,7 @@ private class RegionPicker(ctx:Context,private val cancel:()->Unit,
                            private val selected:(Box)->Unit):View(ctx) {
     private val brush=Paint(Paint.ANTI_ALIAS_FLAG)
     private val frame=RectF()
+    private val gesture=PickerGesture()
     private var startX=0f
     private var startY=0f
     private fun update(e:MotionEvent){
@@ -514,9 +556,9 @@ private class RegionPicker(ctx:Context,private val cancel:()->Unit,
     }
     override fun onTouchEvent(e:MotionEvent):Boolean {
         when(e.actionMasked){
-            MotionEvent.ACTION_DOWN->{startX=e.x;startY=e.y;update(e)}
+            MotionEvent.ACTION_DOWN->{gesture.down();startX=e.x;startY=e.y;update(e)}
             MotionEvent.ACTION_MOVE->update(e)
-            MotionEvent.ACTION_UP->{
+            MotionEvent.ACTION_UP->gesture.finish{
                 update(e)
                 val origin=IntArray(2)
                 getLocationOnScreen(origin)
@@ -526,7 +568,7 @@ private class RegionPicker(ctx:Context,private val cancel:()->Unit,
                 }else selected(Box(origin[0]+frame.left.roundToInt(),origin[1]+frame.top.roundToInt(),
                     frame.width().roundToInt(),frame.height().roundToInt()))
             }
-            MotionEvent.ACTION_CANCEL->cancel()
+            MotionEvent.ACTION_CANCEL->gesture.finish(cancel)
         }
         return true
     }

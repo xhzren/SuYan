@@ -148,6 +148,30 @@ class RoleTest {
         val removed=copy.remove(target)
         assertNull(removed.current);assertEquals("B",removed.roles.single().id)
     }
+    @Test fun previewMetadataStaysWithItsPhotoAndClearingSelectionKeepsReferences(){
+        val first=PhotoInfo(java.util.UUID.randomUUID(),1280,720,130.5f,3)
+        val second=PhotoInfo(java.util.UUID.randomUUID(),720,1280,71f,0)
+        val a=ReferenceFace(vector(0),RoleShape.canonical(model()),ViewKind.FRONT,first)
+        val b=a.copy(vector=vector(1),view=ViewKind.DOWN,info=second)
+        val role=Role("a","甲",byteArrayOf(1),listOf(a,a.copy(info=null),b))
+        val other=Role("b","乙",byteArrayOf(2),listOf(b.copy(info=null)))
+        val stored=Catalog(listOf(role,other),"a")
+        val book=RoleCodec.decode(RoleCodec.encode(stored))
+        assertEquals(listOf(first,null,second),book.current!!.photos.map{it.info})
+        val switched=book.copy(selected="b")
+        assertEquals("乙",switched.current!!.name)
+        val cleared=RoleCodec.decode(RoleCodec.encode(switched.copy(selected=null)))
+        assertNull(cleared.current)
+        assertEquals(2,cleared.roles.size)
+        assertEquals(setOf(first.id,second.id),cleared.pictures)
+        assertTrue(cleared.remove(cleared.roles.first()).pictures.isEmpty())
+    }
+    @Test fun invalidReferenceMeasurementsAreRejected(){
+        val id=java.util.UUID.randomUUID()
+        assertThrows(IllegalArgumentException::class.java){PhotoInfo(id,0,720,50f,3)}
+        assertThrows(IllegalArgumentException::class.java){PhotoInfo(id,720,1280,Float.NaN,0)}
+        assertThrows(IllegalArgumentException::class.java){PhotoInfo(id,720,1280,60f,37)}
+    }
     @Test fun badOrMissingSelectionCannotBecomeAllFaces(){
         assertThrows(IllegalArgumentException::class.java){Catalog(selected="missing")}
         val data=RoleCodec.encode(Catalog())
@@ -169,7 +193,11 @@ class RoleTest {
         val photo=ReferenceFace(vector(0),RoleShape.canonical(model()),ViewKind.DOWN)
         val role=Role("one","甲",byteArrayOf(42),listOf(photo))
         val encoded=RoleCodec.encode(Catalog(listOf(role),role.id))
-        val legacy=encoded.copyOf(encoded.size-1).apply{this[3]=1}
+        val version2=encoded.copyOf(encoded.size-1).apply{this[3]=2}
+        val previous=RoleCodec.decode(version2).current!!
+        assertEquals(ViewKind.DOWN,previous.photos.single().view)
+        assertNull(previous.photos.single().info)
+        val legacy=version2.copyOf(version2.size-1).apply{this[3]=1}
         val old=RoleCodec.decode(legacy).current!!
         assertEquals(role.id,old.id)
         assertEquals(ViewKind.UNKNOWN,old.photos.single().view)
@@ -235,5 +263,19 @@ class RoleTest {
             assertNull(gate.select(faces,g,230,1){calls++;if(multiple).32f else .21f})
             assertEquals(faces.size,calls)
         }
+    }
+    @Test fun backfillRequiresBothFeatureAndGeometryAndDoesNotConsumeAnotherSlot(){
+        val old=ReferenceFace(vector(0),RoleShape.canonical(model()))
+        val info=PhotoInfo(java.util.UUID.randomUUID(),640,480,80f,0)
+        val replacement=old.copy(info=info,view=ViewKind.FRONT)
+        val full=List(MAX_PHOTOS){old.copy(vector=vector(it))}
+        assertEquals(0,full.importSlot(replacement))
+        assertThrows(PhotoProblem::class.java){listOf(replacement).importSlot(replacement)}
+        val changed=replacement.copy(xyz=old.xyz.copyOf().apply{this[20]+=.02f})
+        assertThrows(PhotoProblem::class.java){full.importSlot(changed)}
+        val another=replacement.copy(vector=vector(0).apply{this[0]=.6f;this[50]=.8f})
+        assertEquals(1,listOf(old).importSlot(another))
+        assertThrows(PhotoProblem::class.java){full.importSlot(another)}
+        assertThrows(PhotoProblem::class.java){listOf(old).importSlot(replacement.copy(vector=vector(2)))}
     }
 }

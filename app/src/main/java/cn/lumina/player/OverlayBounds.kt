@@ -94,3 +94,15 @@ internal enum class Sharing(val appOnly:Boolean,val framed:Boolean) {
     fun closePreview()=if(framed)PreviewExit.PICK_AGAIN else PreviewExit.STOP
 }
 internal enum class PreviewExit { PICK_AGAIN, STOP }
+
+// Removing a picker can dispatch CANCEL synchronously while UP is still
+// unwinding. Consume the gesture before calling any window-changing code.
+internal class PickerGesture {
+    private var active=false
+    fun down(){active=true}
+    fun finish(action:()->Unit){
+        if(!active)return
+        active=false
+        action()
+    }
+}

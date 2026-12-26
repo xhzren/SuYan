@@ -8,6 +8,7 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.*
 import java.security.KeyStore
+import java.util.UUID
 import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -16,6 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.abs
 
 internal data class Catalog(val roles:List<Role> = emptyList(),val selected:String?=null){
+    val pictures=roles.flatMap{role->role.photos.mapNotNull{it.info?.id}}.toSet()
     val current=roles.singleOrNull{it.id==selected}
     init{
         require(selected==null || current!=null)
@@ -30,7 +32,7 @@ internal object RoleCodec {
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
-            d.writeInt(2);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
+            d.writeInt(3);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
             for(role in book.roles){
                 d.writeUTF(role.id);d.writeUTF(role.name)
                 d.writeInt(role.cover.size);d.write(role.cover)
@@ -39,6 +41,13 @@ internal object RoleCodec {
                     ref.vector.forEach{d.writeFloat(it)}
                     ref.xyz.forEach{d.writeFloat(it)}
                     d.writeByte(ref.view.code)
+                    val info=ref.info
+                    d.writeBoolean(info!=null)
+                    if(info!=null){
+                        d.writeLong(info.id.mostSignificantBits);d.writeLong(info.id.leastSignificantBits)
+                        d.writeInt(info.width);d.writeInt(info.height)
+                        d.writeFloat(info.eyeSpan);d.writeInt(info.missed)
+                    }
                 }
             }
         }
@@ -46,7 +55,7 @@ internal object RoleCodec {
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
         val version=d.readInt()
-        require(version in 1..2)
+        require(version in 1..3)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -61,7 +70,12 @@ internal object RoleCodec {
                     val code=d.readUnsignedByte()
                     requireNotNull(ViewKind.entries.find{it.code==code})
                 }
-                ReferenceFace(vector,shape,view)
+                val info=if(version<3)null else when(d.readUnsignedByte()){
+                    0->null
+                    1->PhotoInfo(UUID(d.readLong(),d.readLong()),d.readInt(),d.readInt(),d.readFloat(),d.readInt())
+                    else->throw IllegalArgumentException("Invalid photo record")
+                }
+                ReferenceFace(vector,shape,view,info)
             }
             Role(id,name,cover,photos)
         }
@@ -78,6 +92,8 @@ internal object RoleStore {
     private val main=Handler(Looper.getMainLooper())
     private val listeners=mutableSetOf<()->Unit>()
     private lateinit var file:AtomicFile
+    private lateinit var previews:File
+    private fun picture(id:UUID)=AtomicFile(File(previews,id.toString()))
     @Volatile var book:Catalog?=null
         private set
     var failed=false
@@ -95,23 +111,58 @@ internal object RoleStore {
     }
     private fun read():Catalog {
         if(!file.baseFile.exists() && !File(file.baseFile.path+".bak").exists())return Catalog()
-        val bytes=file.readFully()
+        return RoleCodec.decode(decrypt(file))
+    }
+    private fun decrypt(source:AtomicFile):ByteArray {
+        val bytes=source.readFully()
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes,0,12))
-        return RoleCodec.decode(cipher.doFinal(bytes,12,bytes.size-12))
+        return cipher.doFinal(bytes,12,bytes.size-12)
     }
-    private fun write(next:Catalog){
+    private fun encrypt(file:AtomicFile,plain:ByteArray,secret:SecretKey){
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE,key(true))
-        val data=cipher.doFinal(RoleCodec.encode(next))
+        cipher.init(Cipher.ENCRYPT_MODE,secret)
+        val data=cipher.doFinal(plain)
         val out=file.startWrite()
         try{
             out.write(cipher.iv);out.write(data);file.finishWrite(out)
         }catch(e:Throwable){file.failWrite(out);throw e}
     }
+    // A missing image must never disable recognition. Keep JPEGs out of the
+    // hot catalog and decode just the requested reference on the I/O thread.
+    fun preview(info:PhotoInfo,done:(android.graphics.Bitmap?)->Unit){
+        io.execute{
+            val bitmap=runCatching{
+                val bytes=decrypt(picture(info.id))
+                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+            }.getOrNull()
+            main.post{done(bitmap)}
+        }
+    }
+    private fun prune(book:Catalog){
+        val keep=book.pictures.mapTo(hashSetOf()){it.toString()}
+        previews.listFiles()?.forEach{
+            if(it.name.removeSuffix(".bak").removeSuffix(".new") !in keep)it.delete()
+        }
+    }
+    private fun write(base:Catalog?,next:Catalog,images:Map<UUID,ByteArray>){
+        require(next.pictures-(base?.pictures?:emptySet())==images.keys)
+        val secret=key(true)
+        // Publish the index last. On failure the old catalog still owns all
+        // its files. Successful loads also reclaim interrupted writes.
+        try{
+            for((id,bytes) in images)encrypt(picture(id),bytes,secret)
+            encrypt(file,RoleCodec.encode(next),secret)
+        }catch(e:Exception){
+            images.keys.forEach{picture(it).delete()}
+            throw e
+        }
+        if(base==null || base.pictures!=next.pictures)runCatching{prune(next)}
+    }
     fun watch(ctx:Context,listener:()->Unit){
         listeners.add(listener)
         if(!::file.isInitialized){
+            previews=File(ctx.noBackupFilesDir,"role-previews")
             file=AtomicFile(File(ctx.noBackupFilesDir,"roles.dat"))
             load()
         }
@@ -125,17 +176,18 @@ internal object RoleStore {
         failed=false
         io.execute {
             val next=runCatching{read()}.getOrNull()
+            if(next!=null)runCatching{prune(next)}
             main.post{publish(next)}
         }
     }
     // Serialize concurrent activity instances too. Never let an obsolete
     // gallery selection resurrect a role that has since been deleted.
     private var saving=false
-    fun update(base:Catalog?,next:Catalog,done:(Boolean)->Unit){
+    fun update(base:Catalog?,next:Catalog,images:Map<UUID,ByteArray> = emptyMap(),done:(Boolean)->Unit){
         if(saving || base!==book || (base==null && !failed)){done(false);return}
         saving=true
         io.execute {
-            val ok=runCatching{write(next)}.isSuccess
+            val ok=runCatching{write(base,next,images)}.isSuccess
             main.post{
                 saving=false
                 if(ok)publish(next)

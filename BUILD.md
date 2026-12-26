@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.9.3
+# 构建和安装映柔 0.9.4
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.9.3`，版本号为 `25`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.9.4`，版本号为 `26`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.9.3'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.9.4'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.9.3 使用 25，后续发布请使用大于 25 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.9.4 使用 26，后续发布请使用大于 26 的版本号。
 
-| 配置项 | 0.4.0 至 0.9.3 的发布配置 |
+| 配置项 | 0.4.0 至 0.9.4 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.9.4 构建核对
+
+- 版本号 26，沿用原包名、证书、模型、权限与依赖。新增的角色详情 Activity 仅供应用内部使用。
+- 请直接覆盖安装。角色库可读格式 1、2 和 3，保存选择或编辑角色后会写入格式 3，旧版本无法读取。预览图保存在本机私有目录，卸载会删除角色和预览。
+- [正式发布页](https://github.com/xhzren/SuYan/releases/tag/v0.9.4)提供 APK 和校验文件。安装后分别验证框选预览和悬浮条的 ×，再检查悬浮选角、取消参考和角色详情。验证范围见[开发指南](DEVELOPMENT.md)。
 
 ## 0.9.3 构建核对
 

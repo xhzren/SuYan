@@ -12,7 +12,18 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlin.math.*
 
+internal data class Enrollment(val role:Role,val errors:List<String>,val images:Map<UUID,ByteArray>)
+
 internal object RoleImport {
+    private fun preview(bitmap:Bitmap):ByteArray {
+        val scale=min(1f,640f/max(bitmap.width,bitmap.height))
+        val small=Bitmap.createScaledBitmap(bitmap,max(1,(bitmap.width*scale).roundToInt()),
+            max(1,(bitmap.height*scale).roundToInt()),true)
+        return try{
+            ByteArrayOutputStream().also{check(small.compress(Bitmap.CompressFormat.JPEG,86,it))}.toByteArray()
+        }finally{if(small!==bitmap)small.recycle()}
+    }
+
     private fun read(ctx:Context,uri:Uri):Bitmap {
         val resolver=ctx.contentResolver
         require(uri.scheme=="content")
@@ -50,7 +61,8 @@ internal object RoleImport {
         return ByteArrayOutputStream().also{small.compress(Bitmap.CompressFormat.JPEG,87,it)}.toByteArray()
     }
 
-    fun enroll(ctx:Context,uris:List<Uri>,old:Role?,name:String,progress:(Int)->Unit):Pair<Role,List<String>> {
+    fun enroll(ctx:Context,uris:List<Uri>,old:Role?,name:String,progress:(Int)->Unit):Enrollment {
+        val images=mutableMapOf<UUID,ByteArray>()
         val photos=old?.photos?.toMutableList()?:mutableListOf()
         var thumb=old?.cover
         val failures=mutableListOf<String>()
@@ -98,13 +110,14 @@ internal object RoleImport {
                             }
                             pixels.rewind()
                             val vector=model.vector(p,pixels,w,h)?:throw PhotoProblem("请换清晰照片")
-                            if(photos.isNotEmpty()){
-                                if(cosine(photos.first().vector,vector)<.38f)throw PhotoProblem("与首张照片不匹配")
-                                if(photos.any{cosine(it.vector,vector)>.9999f})throw PhotoProblem("重复照片")
-                            }
-                            val ref=ReferenceFace(vector,RoleShape.canonical(face.xyz),ViewPose.from(p,w,h).category)
+                            val info=PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.missed)
+                            val ref=ReferenceFace(vector,RoleShape.canonical(face.xyz),ViewPose.from(p,w,h).category,info)
+                            val slot=photos.importSlot(ref)
+                            val jpeg=preview(bmp)
                             if(thumb==null)thumb=cover(bmp,p)
-                            photos.add(ref)
+                            images[info.id]=jpeg
+                            if(slot==photos.size)photos.add(ref)
+                            else photos[slot]=photos[slot].copy(info=info,view=ref.view)
                         }
                     }catch(e:InterruptedException){throw e}
                     catch(e:Exception){
@@ -113,7 +126,7 @@ internal object RoleImport {
                 }
             }
         }
-        if(photos.size==(old?.photos?.size?:0))throw PhotoProblem(failures.joinToString("\n"))
-        return Role(old?.id?:UUID.randomUUID().toString(),name,thumb!!,photos) to failures
+        if(images.isEmpty())throw PhotoProblem(failures.joinToString("\n"))
+        return Enrollment(Role(old?.id?:UUID.randomUUID().toString(),name,thumb!!,photos),failures,images)
     }
 }

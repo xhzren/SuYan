@@ -48,7 +48,30 @@ internal data class ViewPose(val side:Float,val pitch:Float){
     }
 }
 
-internal data class ReferenceFace(val vector:FloatArray,val xyz:FloatArray,val view:ViewKind=ViewKind.UNKNOWN)
+internal data class PhotoInfo(val id:java.util.UUID,val width:Int,val height:Int,val eyeSpan:Float,val missed:Int){
+    init{
+        require(width in 1..4096 && height in 1..4096)
+        require(eyeSpan in 1f..hypot(width.toFloat(),height.toFloat()) && missed in 0..contour.size)
+    }
+}
+
+internal data class ReferenceFace(val vector:FloatArray,val xyz:FloatArray,val view:ViewKind=ViewKind.UNKNOWN,
+                                  val info:PhotoInfo?=null)
+
+// Re-importing an old reference may supply its missing preview. A similar
+// identity alone is insufficient to associate a picture with a record.
+internal fun List<ReferenceFace>.importSlot(candidate:ReferenceFace):Int {
+    val duplicate=indexOfFirst{cosine(it.vector,candidate.vector)>.9999f}
+    if(duplicate>=0){
+        val old=get(duplicate)
+        if(old.info!=null || old.xyz.indices.any{abs(old.xyz[it]-candidate.xyz[it])>.0001f})
+            throw PhotoProblem("重复照片")
+        return duplicate
+    }
+    if(isNotEmpty() && cosine(first().vector,candidate.vector)<.38f)throw PhotoProblem("与首张照片不匹配")
+    if(size>=MAX_PHOTOS)throw PhotoProblem("参考照已满，只能补回旧图")
+    return size
+}
 
 internal class Role(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>){
     private fun average(refs:List<ReferenceFace>)=RoleShape(FloatArray(3*MESH_SIZE){i->

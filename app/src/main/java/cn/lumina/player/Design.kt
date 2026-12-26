@@ -79,6 +79,10 @@ class Symbol(ctx:Context,name:String,color:Int,private val n:Int):View(ctx) {
                 c.drawArc(1f,7.5f,10f,16.5f,90f,180f,false,p)
                 c.drawArc(14f,7.5f,23f,16.5f,270f,180f,false,p)
                 for(y in listOf(7.5f,16.5f)){c.drawLine(5.5f,y,10f,y,p);c.drawLine(14f,y,18.5f,y,p)}}
+            "grip"->{
+                p.style=Paint.Style.FILL
+                for(x in 9..15 step 6)for(y in 6..18 step 6)c.drawCircle(x.toFloat(),y.toFloat(),1.6f,p)
+            }
             "overlay"->{c.drawRoundRect(2f,4f,22f,20f,3f,3f,p);p.style=Paint.Style.FILL;c.drawRoundRect(11f,10f,19f,17f,1.5f,1.5f,p)}
             "minimize"->seg(5,12,19,12)
             "info"->{c.drawCircle(12f,12f,9f,p);seg(12,11,12,16);p.strokeWidth=2.4f;c.drawPoint(12f,7.6f,p);p.strokeWidth=1.75f}

@@ -31,6 +31,7 @@ internal class InPlaceOverlay(
     private var closed=false
     private var connected=false
     private var menu:View?=null
+    private val roles=OverlayRoles(ctx)
     private var surface:Surface?=null
     private var ready=false
     private var sampling:TextView?=null
@@ -100,7 +101,7 @@ internal class InPlaceOverlay(
         drag()
         wm.addView(ball,params(anchor))
         refresh()
-        toast("轻点画面返回原应用，点悬浮球恢复预览，长按换风格或结束")
+        toast("轻点画面返回原应用，点悬浮球恢复预览，长按选角色、换风格或结束")
     }
     private fun attach(s:Surface){
         guard{
@@ -196,6 +197,7 @@ internal class InPlaceOverlay(
         }
     }
     private fun dismiss(){
+        roles.dismiss()
         menu?.let{wm.removeViewImmediate(it)}
         menu=null;sampling=null;resolution=null
     }
@@ -207,6 +209,7 @@ internal class InPlaceOverlay(
         resolution=line.put(ctx.label("",13,accent,true),F,30)
         sampling=line.put(ctx.label("",12,dim),F,24)
         refresh()
+        option(RoleStore.book?.current?.let{"角色 · "+it.name}?:"选择角色"){roles.toggle(safe)}
         option("调试设置"){
             val page=DebugPanel(ctx){guard{dismiss()}}
             val width=ctx.dp(336)
@@ -240,6 +243,7 @@ internal class InPlaceOverlay(
     }
     override fun close(){
         closed=true
+        roles.dismiss()
         film.onLayerReady=null
         film.dispose()
         listOfNotNull(menu,ball,film).forEach{v->runCatching{wm.removeViewImmediate(v)}}

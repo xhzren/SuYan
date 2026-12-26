@@ -7,6 +7,24 @@ class OverlayPlaybackTest {
     private val display=Box(0,0,1080,2400)
     private val dock=Box(0,1520,1080,800)
 
+    @Test fun detachDuringSelectionCannotAlsoCancelOrReopenCompactBar(){
+        val gesture=PickerGesture()
+        var previews=0
+        var bars=0
+        fun cancel()=gesture.finish{bars++}
+        gesture.down()
+        gesture.finish{previews++;cancel()}
+        cancel()
+        assertEquals(1,previews)
+        assertEquals(0,bars)
+        gesture.down()
+        cancel()
+        cancel()
+        gesture.finish{previews++}
+        assertEquals(1,previews)
+        assertEquals(1,bars)
+    }
+
     @Test fun closingARegionKeepsTheProjection(){
         assertEquals(PreviewExit.PICK_AGAIN,Sharing.SCREEN_REGION.closePreview())
         assertEquals(PreviewExit.PICK_AGAIN,Sharing.APP_REGION.closePreview())

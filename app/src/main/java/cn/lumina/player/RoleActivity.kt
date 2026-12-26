@@ -130,7 +130,12 @@ class RoleActivity:Activity(){
             item.background=shape(if(on)plum else tile,18,if(on)accent else 0)
             item.gap(12)
             val select=item.put(row(),0,72,1f)
+            fun details(){
+                startActivity(Intent(this,RoleDetailsActivity::class.java).putExtra("id",role.id))
+            }
             select.put(ImageView(this).apply{
+                contentDescription="查看"+role.name+"的参考照"
+                setOnClickListener{details()}
                 setImageBitmap(BitmapFactory.decodeByteArray(role.cover,0,role.cover.size))
                 background=shape(ink,26);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP
             },52,52)
@@ -144,17 +149,18 @@ class RoleActivity:Activity(){
             },F,22)
             select.put(label(if(on)"✓ 已选" else "选用",13,if(on)accent else paper,true),60,40)
             select.tap{if(!on)save(book,book.copy(selected=role.id))}
+            item.put(label("详情",13,accent,true).tap{details()},44,48)
             item.put(label("•••",16,dim,true).apply{contentDescription="管理"+role.name}.tap{manage(role)},44,48)
             list.gap(10)
         }
         list.gap(16)
-        list.put(note("请只使用本人或已获授权的照片。人脸特征、角度分类、三维轮廓和小头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(note("请只使用本人或已获授权的照片。参考照缩略图、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
     }
     private fun manage(role:Role){
         val counts=role.photos.groupingBy{it.view}.eachCount().entries
             .joinToString("、"){"${it.key.title} ${it.value}"}
         AlertDialog.Builder(this).setTitle("${role.name} · $counts")
-            .setItems(arrayOf("补充参考照","重命名","删除角色")){_,choice->
+            .setItems(arrayOf(if(role.photos.any{it.info==null})"补充参考照或补回旧图" else "补充参考照","重命名","删除角色")){_,choice->
                 when(choice){
                     0->pick(role,role.name)
                     1->editName(role)
@@ -162,7 +168,7 @@ class RoleActivity:Activity(){
                         val book=RoleStore.book?:return@setItems
                         val hint=if(book.current===role)"\n删除后会恢复为全部人脸。" else ""
                         AlertDialog.Builder(this).setTitle("删除「${role.name}」？")
-                            .setMessage("将移除此角色的头像、特征和脸型数据。此操作无法撤销。"+hint)
+                            .setMessage("将移除此角色的头像、参考图和人脸数据。此操作无法撤销。"+hint)
                             .setPositiveButton("删除"){_,_->save(book,book.remove(role))}
                             .setNegativeButton("取消",null).show()
                     }
@@ -193,7 +199,7 @@ class RoleActivity:Activity(){
         }
     }
     private fun pick(role:Role?,name:String){
-        if(role?.photos?.size==MAX_PHOTOS){alert("参考照已满","每个角色最多保存 12 张参考照。");return}
+        if(role!=null && role.photos.size==MAX_PHOTOS && role.photos.all{it.info!=null}){alert("参考照已满","每个角色最多保存 12 张参考照。");return}
         pendingName=name;pendingId=role?.id
         try{
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
@@ -218,16 +224,16 @@ class RoleActivity:Activity(){
         }
         val old=book.roles.firstOrNull{it.id==pendingId}
         if(pendingId!=null && old==null)return
-        val room=MAX_PHOTOS-(old?.photos?.size?:0)
+        val room=MAX_PHOTOS-(old?.photos?.count{it.info!=null}?:0)
         if(uris.size !in 1..room)return alert("请选择 1 至 ${room} 张照片","每个角色最多添加 12 张。")
         val name=pendingName
         val status=loading("正在加载本机模型…")
         worker.execute {
             try{
-                val (role,errors)=RoleImport.enroll(applicationContext,uris,old,name){i->
+                val (role,errors,images)=RoleImport.enroll(applicationContext,uris,old,name){i->
                     runOnUiThread{status.text="正在分析照片  $i / ${uris.size}"}
                 }
-                runOnUiThread{if(ready)save(book,book.save(role,old==null),errors)}
+                runOnUiThread{if(ready)save(book,book.save(role,old==null),errors,images)}
             }catch(e:Throwable){
                 runOnUiThread{
                     if(ready){
@@ -245,9 +251,10 @@ class RoleActivity:Activity(){
         panel.put(ProgressBar(this),36,36);panel.gap(18)
         return panel.put(label(message,15,paper,true))
     }
-    private fun save(base:Catalog?,next:Catalog,errors:List<String> = emptyList()){
+    private fun save(base:Catalog?,next:Catalog,errors:List<String> = emptyList(),
+                     images:Map<java.util.UUID,ByteArray> = emptyMap()){
         loading("正在本机保存…")
-        RoleStore.update(base,next){ok->
+        RoleStore.update(base,next,images){ok->
             if(ready){
                 busy=false;render()
                 if(!ok)alert("未保存","请确认设备存储空间充足，然后重试。")

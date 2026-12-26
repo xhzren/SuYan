@@ -7,6 +7,7 @@
 <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 <application android:allowBackup="false" android:label="映柔" android:usesCleartextTraffic="true" android:theme="@style/PlayerTheme" android:icon="@drawable/mark">
  <service android:name=".OverlayService" android:exported="false" android:foregroundServiceType="mediaProjection" android:stopWithTask="true"/>
+ <activity android:name=".RoleDetailsActivity" android:exported="false"/>
  <activity android:name=".RoleActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"/>
  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
  <intent-filter>
