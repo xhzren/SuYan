@@ -59,7 +59,7 @@ internal class OverlayLaunch(private val host:Activity) {
 
     private fun explainApp(choice:Sharing){
         val instructions=if(choice.framed)
-            "播放后点悬浮条的「框选」，在共享画面中拖选视频。预览的 × 返回框选条，悬浮条的 × 结束共享。"
+            "播放后点悬浮条的「框选」，拖出选框，调整好边界后点「确认」。预览的 × 返回框选条，悬浮条的 × 结束共享。"
             else "点画面进入全屏，轻点唤出控制栏。点 × 结束共享。"
         AlertDialog.Builder(host).setTitle(if(choice.framed)"应用内框选" else "单个应用")
             .setMessage("下一步请只共享播放视频的应用，才能全屏美颜。如果系统只支持整个屏幕，请取消并选「兼容框选」。\n\n"+
@@ -70,7 +70,7 @@ internal class OverlayLaunch(private val host:Activity) {
 
     private fun explainDisplay(){
         AlertDialog.Builder(host).setTitle("框选区域")
-            .setMessage("此模式会共享整个屏幕。切到视频 App，点悬浮条「框选」，拖出视频范围。为避免重复录入预览，净屏时只在选区外放大。\n\n预览的 × 返回框选条。点悬浮条的 × 或通知中的停止才会结束共享。画面不保存、不上传。受保护的视频可能黑屏。")
+            .setMessage("此模式会共享整个屏幕。切到视频 App，点悬浮条「框选」，拖出选框，调整好边界后点「确认」。为避免重复录入预览，净屏时只在选区外放大。\n\n预览的 × 返回框选条。点悬浮条的 × 或通知中的停止才会结束共享。画面不保存、不上传。受保护的视频可能黑屏。")
             .setPositiveButton("框选区域"){_,_->begin(Sharing.SCREEN_REGION)}
             .setNegativeButton("取消",null).show()
     }

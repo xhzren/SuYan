@@ -6,13 +6,12 @@ import android.graphics.SurfaceTexture
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
-import android.view.View
 import android.widget.FrameLayout
 
 /** Renders just the projected task while selecting. No face processing,
  * screenshots or estimates of the target app's insets are needed here. */
 internal class AppPicker(
-    ctx:Context,selection:View,source:CaptureInput,
+    ctx:Context,selection:RegionPicker,source:CaptureInput,
     private val guard:(()->Unit)->Unit,
     private val connect:(CaptureInput,Surface)->Unit,
     private val disconnect:()->Unit
@@ -25,6 +24,9 @@ internal class AppPicker(
     init{
         setBackgroundColor(Color.BLACK)
         video.surfaceTextureListener=this
+        video.addOnLayoutChangeListener{_,l,t,r,b,_,_,_,_->
+            if(r>l && b>t)selection.limitTo(Box(l,t,r-l,b-t))
+        }
         addView(video,LayoutParams(F,F,Gravity.CENTER))
         addView(selection,F,F)
     }

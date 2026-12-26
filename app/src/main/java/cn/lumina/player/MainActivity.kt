@@ -46,6 +46,7 @@ class MainActivity: Activity() {
     private var resumePlay=false
     private var pinned=false
     private var warning:AlertDialog?=null
+    private var enrollment:Dialog?=null
     private var movieSize=Pair(0,0)
     private var bars=mutableListOf<View>()
     private val hide=Runnable{if(!editor && !scrubbing && player?.isPlaying==true)show(false)}
@@ -230,7 +231,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.12.0  ·  个人自用版
+        val note="""映柔  0.12.1  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -364,6 +365,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     }
     private fun release(){
         warning?.dismiss();warning=null
+        enrollment?.dismiss();enrollment=null
         saveRecent()
         ui.removeCallbacks(tick);ui.removeCallbacks(hide)
         sync=null;bars.clear();root.keepScreenOn=false
@@ -507,7 +509,9 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             video.captureReference{frame->
                 if(video===film && !isFinishing && !isDestroyed){
                     if(frame==null)toast("请在原片画面稳定后重试")
-                    else captureDialog(frame)
+                    else if(enrollment==null)enrollment=captureDialog(frame)?.apply{
+                        setOnDismissListener{if(enrollment===this)enrollment=null}
+                    }
                 }
             }
         },0,42,1f)

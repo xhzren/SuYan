@@ -193,7 +193,7 @@ internal class OverlayWindow(
             // queued result if rotation or service shutdown replaced it.
             select.post{if(selection===select)guard(action)}
         }
-        select=RegionPicker(ctx,{complete{compact()}}){absolute->
+        select=RegionPicker(ctx,safeArea,{complete{compact()}}){absolute->
             complete{
                 val region=if(single)picker?.toSource(absolute) else absolute
                 when{
@@ -536,55 +536,5 @@ internal class OverlayWindow(
             }
             true
         }
-    }
-}
-
-// The picker is attached only while explicitly selecting. Normal viewing
-// uses a window exactly the size of the preview, leaving other apps touchable.
-private class RegionPicker(ctx:Context,private val cancel:()->Unit,
-                           private val selected:(Box)->Unit):View(ctx) {
-    private val brush=Paint(Paint.ANTI_ALIAS_FLAG)
-    private val frame=RectF()
-    private val gesture=PickerGesture()
-    private var startX=0f
-    private var startY=0f
-    private fun update(e:MotionEvent){
-        val x=e.x.coerceIn(0f,width.toFloat())
-        val y=e.y.coerceIn(0f,height.toFloat())
-        frame.set(min(startX,x),min(startY,y),max(startX,x),max(startY,y))
-        invalidate()
-    }
-    override fun onTouchEvent(e:MotionEvent):Boolean {
-        when(e.actionMasked){
-            MotionEvent.ACTION_DOWN->{gesture.down();startX=e.x;startY=e.y;update(e)}
-            MotionEvent.ACTION_MOVE->update(e)
-            MotionEvent.ACTION_UP->gesture.finish{
-                update(e)
-                val origin=IntArray(2)
-                getLocationOnScreen(origin)
-                if(frame.width()<context.dp(48) || frame.height()<context.dp(48)){
-                    if(frame.width()<context.dp(12) && frame.height()<context.dp(12))cancel()
-                    else Toast.makeText(context,"选区太小，请重新拖动",Toast.LENGTH_SHORT).show()
-                }else selected(Box(origin[0]+frame.left.roundToInt(),origin[1]+frame.top.roundToInt(),
-                    frame.width().roundToInt(),frame.height().roundToInt()))
-            }
-            MotionEvent.ACTION_CANCEL->gesture.finish(cancel)
-        }
-        return true
-    }
-    override fun onDraw(canvas:Canvas){
-        canvas.save()
-        canvas.clipOutRect(frame)
-        canvas.drawColor(0x60000000)
-        canvas.restore()
-        brush.color=accent;brush.style=Paint.Style.STROKE;brush.strokeWidth=context.dp(2).toFloat()
-        canvas.drawRect(frame,brush)
-        val cx=width*.5f
-        val y=context.dp(66).toFloat()
-        val r=min(cx-4,context.dp(144).toFloat())
-        brush.style=Paint.Style.FILL;brush.color=ink
-        canvas.drawRoundRect(cx-r,y-context.dp(22),cx+r,y+context.dp(22),30f,30f,brush)
-        brush.textAlign=Paint.Align.CENTER;brush.textSize=context.dp(14).toFloat();brush.color=paper
-        canvas.drawText("拖动框选视频，轻点取消",cx,y+context.dp(5),brush)
     }
 }

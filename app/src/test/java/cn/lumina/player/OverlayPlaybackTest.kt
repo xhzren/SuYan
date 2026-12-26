@@ -7,22 +7,14 @@ class OverlayPlaybackTest {
     private val display=Box(0,0,1080,2400)
     private val dock=Box(0,1520,1080,800)
 
-    @Test fun detachDuringSelectionCannotAlsoCancelOrReopenCompactBar(){
-        val gesture=PickerGesture()
-        var previews=0
-        var bars=0
-        fun cancel()=gesture.finish{bars++}
-        gesture.down()
-        gesture.finish{previews++;cancel()}
-        cancel()
-        assertEquals(1,previews)
-        assertEquals(0,bars)
-        gesture.down()
-        cancel()
-        cancel()
-        gesture.finish{previews++}
-        assertEquals(1,previews)
-        assertEquals(1,bars)
+    @Test fun aLateCancelAfterReleaseCannotUndoTheFinishedSelection(){
+        val draft=RegionSelection(display,48,20)
+        draft.begin(40,80)
+        draft.drag(640,400)
+        draft.finish()
+        draft.finish(cancelled=true)
+        assertTrue(draft.ready)
+        assertEquals(Box(40,80,600,320),draft.box)
     }
 
     @Test fun closingARegionKeepsTheProjection(){
