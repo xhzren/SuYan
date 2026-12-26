@@ -210,6 +210,19 @@ internal class InPlaceOverlay(
         sampling=line.put(ctx.label("",12,dim),F,24)
         refresh()
         option(RoleStore.book?.current?.let{"角色 · "+it.name}?:"选择角色"){roles.toggle(safe)}
+        option("智能增强"){
+            val page=ctx.row(true).apply{
+                background=ctx.shape(ink,18,plum)
+                setPadding(ctx.dp(10),0,ctx.dp(10),ctx.dp(10))
+                val bar=put(ctx.row(),F,48)
+                bar.put(ctx.label("智能增强 · 全部模式",14,accent,true),0,44,1f)
+                bar.put(ctx.symbol("exit","收起智能增强").tap{guard{dismiss()}},44,44)
+                put(EnhancementPanel(ctx),F,94)
+            }
+            val b=safe.place(ctx.dp(342),ctx.dp(154),safe.x+(safe.w-ctx.dp(342))/2,anchor.y)
+            wm.addView(page,params(b))
+            menu=page
+        }
         option("调试设置"){
             val page=DebugPanel(ctx){guard{dismiss()}}
             val width=ctx.dp(336)

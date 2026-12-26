@@ -154,7 +154,7 @@ def allocate(width, height):
 
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
-          role_skin=None, role_scale=0.0):
+          role_skin=None, role_scale=0.0, adaptive=None, enhance=127):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -187,6 +187,8 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Ruddy=blush,
         Lip=lip,
         Sharpen=detail,
+        Enhance=enhance if adaptive is not None else 0,
+        Adaptive=adaptive if adaptive is not None else np.zeros(16,np.float32),
         Extended=int(np.any(look[8:30])),
         Adjust=look[8:],
         Features=features,
@@ -338,9 +340,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             if get(">?"):
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
-                eyes, pose, bounds, features, lids = arr(), arr(), arr(), arr(), arr()
+                eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles)
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles, adaptive=adaptive)
                 log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0\n")

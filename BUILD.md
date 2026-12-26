@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.9.4
+# 构建和安装映柔 0.10.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.9.4`，版本号为 `26`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.10.0`，版本号为 `27`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.9.4'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.10.0'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.9.4 使用 26，后续发布请使用大于 26 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.10.0 使用 27，后续发布请使用大于 27 的版本号。
 
-| 配置项 | 0.4.0 至 0.9.4 的发布配置 |
+| 配置项 | 0.4.0 至 0.10.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,13 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.10.0 构建核对
+
+- 版本号 27。包名、签名证书、SDK、ABI、权限与 Android 依赖不变。智能增强使用现有 GLES 3.0 管线。实验性超分权重已写入 `PRESENT.frag`，构建和播放都不需要下载模型。
+- 在仓库根目录运行 `./gradlew testDebugUnitTest assembleRelease`，再运行 `python3 -m unittest tools.test_release`。桌面图像测试可按[回放说明](README.md#桌面回放测试)执行，新增 `python3 tools/check_adaptive.py`。可选的 `OPENBLAS_NUM_THREADS=1 python3 tools/train_detail.py` 用 NumPy 重做合成样本训练并打印权重，不自动改写源码。
+- 通过[正式发布页](https://github.com/xhzren/SuYan/releases/tag/v0.10.0)下载签名包和校验文件。用原签名覆盖升级，避免卸载清空角色库。旧格式 1–3 可直接打开，首次修改会保存为格式 4，旧版应用不能读取新格式。发布前可在独立测试设备用非个人样本验证迁移。
+- 安装后重点检查无角色播放、智能开关、暂停采集与取消、已有角色补图、专属调节、目标照移除和悬浮切换。验证范围和限制见[开发指南](DEVELOPMENT.md)。
 
 ## 0.9.4 构建核对
 

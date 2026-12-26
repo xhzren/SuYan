@@ -159,6 +159,9 @@ class FaceMesh(requireFace:Boolean=false) {
     val lids=FloatArray(4*4)
     // Iris centres and the measured mouth opening, all in decoded pixels.
     val features=FloatArray(2*8)
+    // Per-face shape gains and smoothed orientation, in renderer order.
+    val adaptive=FloatArray(2*8)
+    var enhancements=Enhancement.DEFAULT
     var nf=0
     var content=floatArrayOf(0f,0f,1f,1f)
     var faceHeight=0f
@@ -240,6 +243,15 @@ class FaceMesh(requireFace:Boolean=false) {
             pose[base+12]=p.eyes*f*detail;pose[base+13]=f
             pose[base+14]=f*front;pose[base+15]=max(1f,d(61,291))
             val feat=nf*8
+            val memo=if(Enhancement.MEMORY.enabled(enhancements))t.template else null
+            val template=memo?:FaceTemplate.observe(a,w,h,t.seen,null,content)
+            val gains=template.shape?.gains(Enhancement.FIT.enabled(enhancements),
+                Enhancement.GUARD.enabled(enhancements))
+            for(i in 0..3)adaptive[feat+i]=gains?.get(i)?:1f
+            adaptive[feat+4]=template.pose.side
+            adaptive[feat+5]=template.pose.pitch
+            adaptive[feat+6]=front
+            adaptive[feat+7]=(d(13,14)/pose[base+15]).coerceIn(0f,1f)
             features[feat+4]=d(78,308)
             features[feat+5]=d(13,14)
             features[feat+6]=d(0,13)

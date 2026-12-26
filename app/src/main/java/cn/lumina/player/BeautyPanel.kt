@@ -50,7 +50,7 @@ class BeautyPanel(
         put(options,F,94)
         val nav=ctx.row()
         val tabLine=ctx.row()
-        for(name in listOf("风格")+MakeupSlot.entries.map{it.title}+Knob.sections.keys){
+        for(name in listOf("风格","智能")+MakeupSlot.entries.map{it.title}+Knob.sections.keys){
             val text=ctx.label(name,14,paper,true).fit()
             tabs[name]=text
             text.tap{open(name)}
@@ -95,7 +95,7 @@ class BeautyPanel(
         page.tab=tab
         val module=slot
         page.key=when{
-            tab=="风格" -> null
+            tab=="风格" || tab=="智能" -> null
             module!=null -> module.knob
             else -> key ?: Knob.sections.getValue(tab).first()
         }
@@ -115,7 +115,11 @@ class BeautyPanel(
         }
         choices.clear()
         options.removeAllViews()
-        if(tab=="风格" || module!=null)tiles(module) else grid(tab)
+        when{
+            tab=="智能"->options.addView(EnhancementPanel(context),F,F)
+            tab=="风格" || module!=null->tiles(module)
+            else->grid(tab)
+        }
         refresh()
     }
 

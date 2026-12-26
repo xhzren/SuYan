@@ -92,6 +92,7 @@ public class MeshStream {
         write(Arrays.copyOf(mesh.getPose(),16*mesh.getNf()));
         write(mesh.getContent());write(Arrays.copyOf(mesh.getFeatures(),8*mesh.getNf()));
         write(Arrays.copyOf(mesh.getLids(),8*mesh.getNf()));
+        write(Arrays.copyOf(mesh.getAdaptive(),8*mesh.getNf()));
       }
       out.flush();
     }

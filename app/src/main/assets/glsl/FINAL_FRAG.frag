@@ -12,6 +12,9 @@ uniform vec2 uRole; // aligned crop width in pixels, temporal reliability
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
 uniform bool uExtended;
+uniform int uEnhance;
+uniform vec4 uAdaptive[4]; // shape gains, then pose and mouth aperture
+bool enabled(int flag){return (uEnhance & flag)!=0;}
 uniform vec4 uAdjust[6], uFeatures[4];
 uniform int uFaceCount, uEyeStyle, uLipStyle, uBlushStyle, uContourStyle;
 const int CORAL=1, GRAPEFRUIT=2, ROSE=3, ORANGE=4, VINTAGE=5;
@@ -150,6 +153,7 @@ void main(){
 
     // For each pixel use the closest face in normalized portrait coordinates.
     // Faces that overlap must never apply the same deformation twice.
+    float relief=0.,glint=0.;
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
     float blushZone=0.,contour=0.,visible=1.;
@@ -172,6 +176,8 @@ void main(){
         float score=dot(rel,rel);
         if(score>best || abs(q.x)>.83 || q.y<-.82 || q.y>1.62)continue;
         best=score;
+        vec4 gains=enabled(16|64)?uAdaptive[2*i]:vec4(1.);
+        vec4 view=uAdaptive[2*i+1];
         size=b.x;
         zone=power.y;
         vec2 tip=(centres.xy-origin.xy)*rot/b.xy;
@@ -183,7 +189,7 @@ void main(){
         float jaw=1.-smoothstep(.13,.47,ax);
         // A continuous taper around the cheek and jaw, with a gentle shortening
         // of the lower face. Keep the eye line and upper forehead anchored.
-        float k=b.z*fade;
+        float k=b.z*fade*gains.x;
         float sx=(.070+.040*smoothstep(.03,.67,y)+.050*jaw*smoothstep(.27,.61,y));
         vec2 shift=vec2(x*sx*smoothstep(-.27,.10,y),
                         min(.116*max(0.,y),.096)*smoothstep(-.01,.43,y))*k;
@@ -199,6 +205,8 @@ void main(){
             vec2 compact=vec2(x,y-.20)*shape.x*.069;
             compact.x+=x*(.092*shape.y+.114*shape.z*soft(bone/vec2(.26,.38))
                                 +.168*shape.w*soft(angle/vec2(.26,.45)));
+            compact.x*=mix(gains.x,gains.y,smoothstep(.30,.70,y));
+            if(enabled(64))compact.y*=1.-.24*smoothstep(.24,.72,view.w);
             shift+=front*faceFade*compact;
             // Smaller head with a smooth falloff into hair and neck.
             float halo=(1.-smoothstep(.44,.79,abs(q.x)))*(1.-smoothstep(.66,1.08,abs(y-.24)));
@@ -224,17 +232,31 @@ void main(){
         }
         vec2 n=(q+shift-tip)*b.xy/b.x;
         float bridge=soft(n/vec2(.27,.26));
-        shift.x+=n.x*.192*b.w*bridge*featureGain;
+        shift.x+=n.x*.192*b.w*bridge*featureGain*gains.w;
         nose=soft((n-vec2(0.,.030))/vec2(.21,.10));
         cheek=soft(vec2((ax-.295)/.22,(y-.345)/.285));
         if(natural>0.)cheek=soft(vec2((ax-.275)/.235,(y-.308)/.25));
+        relief=0.;glint=0.;
+        if(enabled(2)){
+            // Approximate an ellipsoid in the rolling eye frame. Tilt the
+            // key light with yaw/pitch and feather into the real skin mask.
+            vec2 plane=vec2(q.x*1.78,(y-.22)*1.24);
+            vec3 normal=normalize(vec3(plane,sqrt(max(.04,1.-dot(plane,plane)))));
+            vec3 key=normalize(vec3(.32*view.x,-.31+.20*view.y,1.));
+            float broad=clamp(dot(normal,key)-.62,-.36,.34);
+            float apple=soft(vec2((ax-.239)/.208,(y-.266)/.241));
+            float bridgeLight=soft((n+vec2(0.,.103))/vec2(.071,.227));
+            float chin=soft(vec2(ax/.178,(y-.85)/.132));
+            relief=(.090*broad+.043*apple+.040*bridgeLight+.022*chin)
+                   *mix(.48,1.,view.z)*(1.-smoothstep(.42,.54,abs(q.x)));
+        }
         eye=0.;under=0.;shadow=0.;eyePaint=vec3(0.);
         vec4 iris=uFeatures[2*i], aperture=uFeatures[2*i+1];
         if(uExtended){
             float wing=soft(vec2((abs(n.x)-.092)/.114,(n.y-.022)/.102));
             ridge=soft((n+vec2(0.,.125))/vec2(.070,.21));
             float noseSide=soft((n+vec2(0.,.125))/vec2(.157,.22));
-            shift.x+=front*n.x*(.280*eyesNose.z*wing+.235*eyesNose.w*noseSide);
+            shift.x+=front*gains.w*n.x*(.280*eyesNose.z*wing+.235*eyesNose.w*noseSide);
             float seam=abs(n.x)-.113-clamp(n.y,0.,.32)*.37;
             fold=soft(vec2(seam/.096,(n.y-.151)/.213));
             // Use the same cheek anchor for a selected cosmetic across base palettes.
@@ -259,7 +281,8 @@ void main(){
             vec4 e=uEyes[2*i+j];
             vec2 d=((p-e.xy)*rot+local)/e.z;
             float g=soft(d/vec2(.95,.68));
-            float open=power.x*e.w*featureGain;
+            float open=power.x*e.w*featureGain*gains.z;
+            if(enabled(64))open*=smoothstep(.15,.58,e.w);
             local-=e.z*d*mix(vec2(.095,.192),vec2(.148,.220),natural)*g*open;
             if(uExtended){
                 vec2 centre=j==0?iris.xy:iris.zw;
@@ -279,6 +302,10 @@ void main(){
                     lidShade+=rim*e.w*mix(1.10,.63,smoothstep(-.08,.08,d.y));
                     shadow=max(shadow,lidShade);
                 }
+            }
+            if(enabled(8)){
+                vec2 z=((p-(j==0?iris.xy:iris.zw))*rot+local)/e.z;
+                glint=max(glint,soft(z/vec2(.19,.155))*smoothstep(.46,.95,e.w));
             }
             eye=max(eye,soft(d/vec2(.75,.37))*e.w);
             under=max(under,soft((d-vec2(0.,.32))/vec2(.73,.270)));
@@ -342,6 +369,30 @@ void main(){
     vec2 ty=vec2(0.,uOutTexel.y);
     vec3 near4=(texture(uSrc,uv+tx).rgb+texture(uSrc,uv-tx).rgb+
                 texture(uSrc,uv+ty).rgb+texture(uSrc,uv-ty).rgb)*.25;
+    if(enabled(1)){
+        // Reconstruct three bands. The 4-neighbour residual contains fine
+        // pores; the wider, skin-weighted ring isolates marks and redness.
+        vec3 middle=near4-closeMean;
+        float fluctuation=abs(luma(middle));
+        float hair=smoothstep(.068,.166,max(abs(diff),fluctuation))
+                    *(1.-skinProb(src)*.82);
+        float defect=max(spot,smoothstep(.019,.085,fluctuation)*support*.64);
+        float broad=mix(.055,.27,evenness)*support;
+        vec3 low=mix(closeMean,mean.rgb,broad);
+        float retain=mix(.28,.055,defect);
+        vec3 band=low+middle*retain;
+        float micro=clamp(lum-luma(near4),-.038,.038);
+        band+=micro*mix(.72,.14,defect);
+        float blend=amount*(1.-max(protect,hair))*(1.-nose*.75);
+        float trust=support*skin*(1.-smoothstep(.003,.014,varLocal));
+        if(enabled(64)){
+            float flatness=1.-smoothstep(.00008,.0012,varLocal+diff*diff);
+            blend*=1.-.42*flatness;
+        }
+        vec3 filtered=mix(src,band,blend);
+        col=mix(col,filtered,trust);
+        col=mix(col,src,hair*amount*.74);
+    }
     float mouthSkin=mask.b*smoothstep(.04,.16,src.r-src.g);
     col=mix(col,near4,mouthSkin*uSmooth*.46);
     col-=mouthSkin*uSmooth*(.026+clamp(diff,-.05,.16)*.35);
@@ -355,6 +406,22 @@ void main(){
     vec3 white=mix(vec3(.105,.193,.199),vec3(.087,.115,.148),nativeCurve);
     col+=tone*mid*uWhiten*mix(white,vec3(.083,.119,.143),natural);
     col+=tone*mid*cheek*uRuddy*vec3(.100,-.024,.038);
+    float safeSkin=tissue*(1.-protect)*(1.-nose)*(1.-mask.b);
+    float headroom=1.-smoothstep(.71,.96,lum);
+    if(enabled(4)){
+        // Lift shadows gently and limit excess cyan/white on bright faces.
+        float shade=1.-smoothstep(.35,.69,avg);
+        col+=safeSkin*mid*uWhiten*(vec3(.076,.059,.048)*shade
+            -vec3(.043,.067,.082)*(1.-headroom));
+        float redness=clamp(mean.r-mean.g-.105,0.,.15);
+        col+=safeSkin*uSmooth*redness*vec3(-.17,.105,.060);
+    }
+    if(enabled(2))col+=safeSkin*relief*mid*mix(1.,headroom,step(0.,relief))
+        *max(uSmooth,uWhiten);
+    if(enabled(8)){
+        float clarity=max(uSharpen,.54*max(uSmooth,uWhiten));
+        col+=zone*clarity*mid*(eye*.48*high+glint*clamp(lum-.12,0.,.53)*.17);
+    }
     float lip=mask.b*uLip*smoothstep(.10,.28,lum)*(1.-smoothstep(.65,.83,lum))
               *smoothstep(.025,.12,src.r-src.g);
     col+=lip*vec3(.056,-.060,-.048);
@@ -363,6 +430,11 @@ void main(){
         float protectSkin=tissue*(1.-protect)*(1.-nose);
         float fill=clamp(fold*head.z+under*eyesNose.y,0.,1.)*protectSkin;
         col+=fill*(.084*mid+diffShade*.68)*vec3(.94,1.,1.08);
+        if(enabled(8)){
+            // Add fill only on the darker side of a crease.
+            col+=fill*min(.036,diffShade*.57)*headroom;
+            col+=mask.b*high*.41*max(uLip,tint.z)*(1.-teeth);
+        }
         col+=tone*mid*(ridge*.081*eyesNose.w+makeup.y*contour);
         col+=tone*blushZone*mid*tint.w*blushColor();
         if(followsLids){
@@ -379,6 +451,10 @@ void main(){
         float enamel=teeth*mask.b*smoothstep(.38,.72,lum)
                       *(1.-smoothstep(.08,.22,abs(src.r-src.g)));
         col=mix(col,vec3(lum+.138*(1.-lum)),enamel*tint.y*.85);
+    }
+    if(enabled(64)){
+        vec3 positive=max(col-src,vec3(0.));
+        col-=positive*smoothstep(vec3(.73),vec3(.98),src)*.82;
     }
     o=vec4(mix(src,clamp(col,0.,1.),visible),1.);
 }

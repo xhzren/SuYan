@@ -61,7 +61,10 @@ internal object RoleImport {
         return ByteArrayOutputStream().also{small.compress(Bitmap.CompressFormat.JPEG,87,it)}.toByteArray()
     }
 
-    fun enroll(ctx:Context,uris:List<Uri>,old:Role?,name:String,progress:(Int)->Unit):Enrollment {
+    fun enroll(ctx:Context,uris:List<Uri>,old:Role?,name:String,target:Boolean=false,frame:Bitmap?=null,progress:(Int)->Unit):Enrollment {
+        val targets=old?.targets?.toMutableList()?:mutableListOf()
+        val inputs=if(frame==null)uris else listOf(null)
+        if(target)require(old!=null && targets.size+inputs.size<=MAX_TARGETS)
         val images=mutableMapOf<UUID,ByteArray>()
         val photos=old?.photos?.toMutableList()?:mutableListOf()
         var thumb=old?.cover
@@ -70,16 +73,16 @@ internal object RoleImport {
             .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
         IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()}).use { model->
             FaceLandmarker.createFromOptions(ctx,options).use { detector->
-                for((index,uri) in uris.withIndex()){
+                for((index,uri) in inputs.withIndex()){
                     if(Thread.interrupted())throw InterruptedException()
                     progress(index+1)
                     try{
-                        val decoded=read(ctx,uri)
+                        val decoded=frame?:read(ctx,requireNotNull(uri))
                         val bmp=if(decoded.config==Bitmap.Config.ARGB_8888)decoded
                             else decoded.copy(Bitmap.Config.ARGB_8888,false)?:throw PhotoProblem("图片无法解码")
                         val w=bmp.width;val h=bmp.height
                         // BitmapImageBuilder owns the bitmap until image.close().
-                        BitmapImageBuilder(bmp).build().use { image->
+                        BitmapImageBuilder(bmp).build().use imageBlock@{ image->
                             fun detect(input:com.google.mediapipe.framework.image.MPImage)=
                                 detector.detect(input).faceLandmarks().map{points->
                                     FloatArray(3*min(MESH_SIZE,points.size)).also{a->
@@ -112,6 +115,15 @@ internal object RoleImport {
                             val vector=model.vector(p,pixels,w,h)?:throw PhotoProblem("请换清晰照片")
                             val info=PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.missed)
                             val ref=ReferenceFace(vector,RoleShape.canonical(face.xyz),ViewPose.from(p,w,h).category,info)
+                            if(target){
+                                if(cosine(photos.first().vector,vector)<.38f)throw PhotoProblem("目标照与角色不匹配")
+                                if(ref.view!=ViewKind.FRONT || info.missed>4)throw PhotoProblem("请选接近正面、脸部完整的目标照")
+                                val aim=TargetPhoto.measure(info,ref.view,ref.xyz,face,bmp::getPixel)
+                                if(targets.any{it.shape==aim.shape && it.light==aim.light})throw PhotoProblem("重复目标照")
+                                images[info.id]=preview(bmp)
+                                targets.add(aim)
+                                return@imageBlock
+                            }
                             val slot=photos.importSlot(ref)
                             val jpeg=preview(bmp)
                             if(thumb==null)thumb=cover(bmp,p)
@@ -127,6 +139,6 @@ internal object RoleImport {
             }
         }
         if(images.isEmpty())throw PhotoProblem(failures.joinToString("\n"))
-        return Enrollment(Role(old?.id?:UUID.randomUUID().toString(),name,thumb!!,photos),failures,images)
+        return Enrollment(Role(old?.id?:UUID.randomUUID().toString(),name,thumb!!,photos,old?.tuning?:RoleTuning(),targets),failures,images)
     }
 }

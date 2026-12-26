@@ -10,7 +10,8 @@ internal data class Track(
     // occlusion anchor.time remains the last accepted detector time.
     val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float,
     val identity:Any=Any(), val reliableScale:Boolean=true,
-    val anchor:ProfileAnchor?=null, val detail:Float=1f
+    val anchor:ProfileAnchor?=null, val detail:Float=1f,
+    val template:FaceTemplate?=null
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -211,7 +212,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val anchor=if(side>0f && s.guide!=null && fit!=null && fit.error<16f && confidence==1f)
                 ProfileAnchor(s.time,points,s.guide) else null
             next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity,
-                anchor=anchor,detail=min(1f,t.detail+dt/220f)))
+                anchor=anchor,detail=min(1f,t.detail+dt/220f),template=t.template))
         }
         // A selected role produces at most one mesh. Do not composite the
         // previous location as a second face after a sudden movement.
@@ -226,7 +227,19 @@ internal class Tracking(private val requireFace:Boolean=false) {
                 next.add(followed?:t)
             }
         }
-        tracks=next
+        // Learn only from accepted measurements. Never learn from optical
+        // predictions, rejected candidates or repeated display calls.
+        val previousTracks=tracks
+        tracks=next.map{track->
+            if(track.seen!=s.time || track.detail<1f || track.strength<.8f ||
+                track.anchor?.let{it.time<track.seen}==true)track
+            else{
+                val prior=previousTracks.find{it.identity===track.identity}
+                val history=if(prior?.guide!=null && s.guide!=null &&
+                    Registration.support(prior.p,track.p,prior.guide,s.guide)<.25f)null else prior?.template
+                track.copy(template=FaceTemplate.observe(track.p,w,h,s.time,history,rect))
+            }
+        }
         current=s
     }
 

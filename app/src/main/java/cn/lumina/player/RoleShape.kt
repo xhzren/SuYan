@@ -73,7 +73,10 @@ internal fun List<ReferenceFace>.importSlot(candidate:ReferenceFace):Int {
     return size
 }
 
-internal class Role(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>){
+internal data class Role(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>,
+                         val tuning:RoleTuning=RoleTuning(),val targets:List<TargetPhoto> = emptyList()){
+    init{require(photos.size in 1..MAX_PHOTOS && targets.size<=MAX_TARGETS)}
+    fun personalize(base:Look)=tuning.apply(base,photos,targets)
     private fun average(refs:List<ReferenceFace>)=RoleShape(FloatArray(3*MESH_SIZE){i->
         refs.sumOf{it.xyz[i].toDouble()}.toFloat()/refs.size
     })

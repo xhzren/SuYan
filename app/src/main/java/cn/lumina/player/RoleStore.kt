@@ -17,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.abs
 
 internal data class Catalog(val roles:List<Role> = emptyList(),val selected:String?=null){
-    val pictures=roles.flatMap{role->role.photos.mapNotNull{it.info?.id}}.toSet()
+    val pictures=roles.flatMap{role->role.photos.mapNotNull{it.info?.id}+role.targets.map{it.info.id}}.toSet()
     val current=roles.singleOrNull{it.id==selected}
     init{
         require(selected==null || current!=null)
@@ -29,10 +29,19 @@ internal data class Catalog(val roles:List<Role> = emptyList(),val selected:Stri
 }
 
 internal object RoleCodec {
+    private fun DataOutputStream.photo(info:PhotoInfo){
+        writeLong(info.id.mostSignificantBits);writeLong(info.id.leastSignificantBits)
+        writeInt(info.width);writeInt(info.height);writeFloat(info.eyeSpan);writeInt(info.missed)
+    }
+    private fun DataInputStream.photo()=PhotoInfo(UUID(readLong(),readLong()),readInt(),readInt(),readFloat(),readInt())
+    private fun DataInputStream.view():ViewKind {
+        val code=readUnsignedByte()
+        return requireNotNull(ViewKind.entries.find{it.code==code})
+    }
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
-            d.writeInt(3);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
+            d.writeInt(4);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
             for(role in book.roles){
                 d.writeUTF(role.id);d.writeUTF(role.name)
                 d.writeInt(role.cover.size);d.write(role.cover)
@@ -43,11 +52,16 @@ internal object RoleCodec {
                     d.writeByte(ref.view.code)
                     val info=ref.info
                     d.writeBoolean(info!=null)
-                    if(info!=null){
-                        d.writeLong(info.id.mostSignificantBits);d.writeLong(info.id.leastSignificantBits)
-                        d.writeInt(info.width);d.writeInt(info.height)
-                        d.writeFloat(info.eyeSpan);d.writeInt(info.missed)
-                    }
+                    if(info!=null)d.photo(info)
+                }
+                role.tuning.offsets.forEach{d.writeByte(it)}
+                role.tuning.guidance.forEach{d.writeByte(it)}
+                d.writeByte(role.targets.size)
+                for(photo in role.targets){
+                    d.photo(photo.info);d.writeByte(photo.view.code)
+                    with(photo.shape){d.writeFloat(width);d.writeFloat(jaw);d.writeFloat(eyes);d.writeFloat(nose)}
+                    d.writeFloat(photo.light);d.writeFloat(photo.texture)
+                    d.writeFloat(photo.warmth);d.writeFloat(photo.contrast)
                 }
             }
         }
@@ -55,7 +69,7 @@ internal object RoleCodec {
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
         val version=d.readInt()
-        require(version in 1..3)
+        require(version in 1..4)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -66,18 +80,22 @@ internal object RoleCodec {
                 val vector=FloatArray(VECTOR_SIZE){d.readFloat()}
                 val shape=FloatArray(MESH_SIZE*3){d.readFloat()}
                 require(abs(cosine(vector,vector)-1f)<.01f && shape.all{it.isFinite() && abs(it)<4f})
-                val view=if(version==1)ViewKind.UNKNOWN else {
-                    val code=d.readUnsignedByte()
-                    requireNotNull(ViewKind.entries.find{it.code==code})
-                }
+                val view=if(version==1)ViewKind.UNKNOWN else d.view()
                 val info=if(version<3)null else when(d.readUnsignedByte()){
                     0->null
-                    1->PhotoInfo(UUID(d.readLong(),d.readLong()),d.readInt(),d.readInt(),d.readFloat(),d.readInt())
+                    1->d.photo()
                     else->throw IllegalArgumentException("Invalid photo record")
                 }
                 ReferenceFace(vector,shape,view,info)
             }
-            Role(id,name,cover,photos)
+            if(version<=3)Role(id,name,cover,photos) else {
+                val tuning=RoleTuning(List(6){d.readByte().toInt()},List(4){d.readUnsignedByte()})
+                val targets=List(d.readUnsignedByte().also{require(it<=MAX_TARGETS)}){
+                    TargetPhoto(d.photo(),d.view(),Proportions(d.readFloat(),d.readFloat(),d.readFloat(),d.readFloat()),
+                        d.readFloat(),d.readFloat(),d.readFloat(),d.readFloat())
+                }
+                Role(id,name,cover,photos,tuning,targets)
+            }
         }
         require(d.available()==0)
         Catalog(roles,selected)

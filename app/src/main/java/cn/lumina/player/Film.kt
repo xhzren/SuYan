@@ -5,6 +5,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.GLES30.*
 import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
 import android.graphics.SurfaceTexture
+import android.graphics.Bitmap
 import android.os.*
 import android.view.Surface
 import android.util.Log
@@ -102,6 +103,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile internal var panelInset=0
         set(value){field=value;requestRender()}
     private val density=resources.displayMetrics.density
+    private val smartPrefs=context.smartPrefs()
+    @Volatile private var requestedEnhancements=context.enhancements()
+    private val smartListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->
+        requestedEnhancements=context.enhancements()
+        if(!closed)requestRender()
+    }
     private val debugPrefs=context.debugPrefs()
     @Volatile private var requestedDebug=context.debugOptions()
     private val debugListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->
@@ -164,6 +171,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private fun info(msg:String){post{if(!closed)notice(msg)}}
     init{
         RoleStore.watch(context,roleChanged)
+        smartPrefs.registerOnSharedPreferenceChangeListener(smartListener)
         debugPrefs.registerOnSharedPreferenceChangeListener(debugListener)
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8,8,8,8,0,0)
@@ -197,6 +205,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         cancelCaptureCallbacks()
         legacy?.close()
         RoleStore.unwatch(roleChanged)
+        smartPrefs.unregisterOnSharedPreferenceChangeListener(smartListener)
         debugPrefs.unregisterOnSharedPreferenceChangeListener(debugListener)
         finder.close()
         queueEvent {
@@ -339,6 +348,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             i("uBlushStyle",p.makeup.blush.code)
             i("uContourStyle",p.makeup.contour.code)
             i("uExtended",if(p.extended)1 else 0)
+            i("uEnhance",face.enhancements)
+            glUniform4fv(get("uAdaptive[0]"),face.nf*2,face.adaptive,0)
             glUniform4fv(get("uAdjust[0]"),6,p.uniforms,0)
             glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
             i("uFaceCount",face.nf)
@@ -383,6 +394,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             present.begin()
             present.sampler("uFrame",0,if(c.original && paired)shownRaw else out[shownIdx].tex)
             present.sampler("uOriginal",1,shownRaw)
+            present.sampler("uFaceMask",2,matte.tex)
+            // Avoid alternating detail between interpolated and decoded frames.
+            val scale=area.width/(w*area.du)
+            val superRes=Enhancement.UPSCALE.enabled(face.enhancements) && c.on && !c.original &&
+                paired && shownFaces>0 && !c.interpolate
+            present.f("uUpscale",if(superRes)((scale-1f)*1.6f).coerceIn(0f,1f)*c.amount*.008f else 0f)
             glUniform4f(present["uWindow"],area.u,area.v,area.du,area.dv)
             glUniform4f(present["uDivider"],if(c.compare && paired)area.split else -1f,
                         area.width.toFloat(),area.height.toFloat(),density)
@@ -434,10 +451,47 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         glUniformMatrix4fv(decode["uTransform"],1,false,transform,0)
         quad.draw()
     }
+    // GL thread only. The displayed frame can be one frame behind the decoder.
+    // Never sample the composited screen, the beauty pass or a projection.
+    fun captureReference(done:(Bitmap?)->Unit){
+        val expected=epoch
+        if(closed || inPlace || capture!=null){done(null);return}
+        queueEvent{
+            val bitmap=runCatching{
+                if(closed || broken || !outputValid || !hasImage || displayed<0 ||
+                    lastEpoch!=expected || epoch!=expected || capture!=null)return@runCatching null
+                val source=when(shownRaw){
+                    raw.tex->raw
+                    previous.tex->previous
+                    else->return@runCatching null
+                }
+                val pixels=direct(w*h*4)
+                try{
+                    source.bind()
+                    source.read(pixels)
+                    check(glGetError()==GL_NO_ERROR)
+                }finally{glBindFramebuffer(GL_FRAMEBUFFER,0)}
+                Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888).apply{copyPixelsFromBuffer(pixels)}
+            }.getOrNull()
+            post{if(!closed)done(bitmap?.takeIf{epoch==expected})}
+        }
+    }
+
+    private var lastSource:Controls?=null
+    private var lastRole:Role?=null
+    private var personalized:Controls?=null
+    private fun controls(src:Controls,role:Role?):Controls {
+        if(src!==lastSource || role!==lastRole){
+            lastSource=src;lastRole=role
+            personalized=if(role==null)src else src.copy(look=role.personalize(src.look))
+        }
+        return requireNotNull(personalized)
+    }
     private fun render(){
         val t=st?:return
         val clock=SystemClock.uptimeMillis()
-        val id=epoch;val c=strength;val playerRunning=running
+        val book=RoleStore.book
+        val id=epoch;val c=controls(strength,book?.current);val playerRunning=running
         val live=capture
         val next=requestedDebug
         val debugChanged=next!=debug
@@ -456,7 +510,6 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             lastEpoch=id;hasImage=false;resetTracking()
             if(live!=null)outputValid=false
         }
-        val book=RoleStore.book
         if(roleBook!==book){
             roleBook=book
             // Keep the paused decoded frame. Invalidate all cached analysis,
@@ -555,7 +608,11 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         // A newly available detection for the paused frame still repaints it.
         val skin=finder.roles.matteFor(data?.match?.token,target)
         val last=shownControls
-        if(!debugChanged && !moving && outputValid && skin===uploaded && data===shownData && last!=null &&
+        val flags=requestedEnhancements
+        val smartChanged=flags!=face.enhancements
+        face.enhancements=flags
+        if(smartChanged){pairValid=false;model?.reset()}
+        if(!smartChanged && !debugChanged && !moving && outputValid && skin===uploaded && data===shownData && last!=null &&
            last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }

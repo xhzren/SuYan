@@ -28,12 +28,14 @@ class RoleActivity:Activity(){
     private var busy=false
     private var pendingId:String?=null
     private var pendingName=""
+    private var pendingTarget=false
     private val ready get()=!isDestroyed && !isFinishing
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         pendingId=state?.getString("id")
+        pendingTarget=state?.getBoolean("target")?:false
         pendingName=state?.getString("name").orEmpty()
         root=FrameLayout(this).apply{setBackgroundColor(ink)}
         setContentView(root)
@@ -51,6 +53,7 @@ class RoleActivity:Activity(){
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)
+        out.putBoolean("target",pendingTarget)
         out.putString("id",pendingId);out.putString("name",pendingName)
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){
@@ -109,6 +112,8 @@ class RoleActivity:Activity(){
         card.gap(4)
         card.put(note(if(selected!=null)"播放器和悬浮美颜只处理选中的角色。未匹配时显示原画。"
             else "选中一个角色后，播放器和悬浮美颜将只处理该角色。"),F)
+        card.gap(8)
+        card.put(note("无需目标照也能完整美颜。点「详情」专属调节，或点「•••」添加同一人的美颜目标照。"),F)
         list.gap(22)
         val title=list.put(row(),F,36)
         title.put(label("我的角色",16,paper,true));title.gap(8);title.put(label(book.roles.size.toString(),13,dim))
@@ -144,7 +149,7 @@ class RoleActivity:Activity(){
             text.put(label(role.name,16,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},F,30)
             val kinds=role.photos.map{it.view}.distinct().filter{it!=ViewKind.UNKNOWN}
             val views=kinds.joinToString(" · "){it.title}
-            text.put(label("${role.photos.size} 张参考照  $views",12,dim).apply{
+            text.put(label("${role.photos.size} 身份 · ${role.targets.size} 目标  $views",12,dim).apply{
                 gravity=Gravity.CENTER_VERTICAL;ellipsize=android.text.TextUtils.TruncateAt.END
             },F,22)
             select.put(label(if(on)"✓ 已选" else "选用",13,if(on)accent else paper,true),60,40)
@@ -154,16 +159,19 @@ class RoleActivity:Activity(){
             list.gap(10)
         }
         list.gap(16)
-        list.put(note("请只使用本人或已获授权的照片。参考照缩略图、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(note("请只使用本人或已获授权的照片。身份与目标照缩略图、肤质和光影统计、专属调节、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
     }
     private fun manage(role:Role){
         val counts=role.photos.groupingBy{it.view}.eachCount().entries
             .joinToString("、"){"${it.key.title} ${it.value}"}
         AlertDialog.Builder(this).setTitle("${role.name} · $counts")
-            .setItems(arrayOf(if(role.photos.any{it.info==null})"补充参考照或补回旧图" else "补充参考照","重命名","删除角色")){_,choice->
+            .setItems(arrayOf(if(role.photos.any{it.info==null})"补充参考照或补回旧图" else "补充参考照","添加美颜目标照","重命名","删除角色")){_,choice->
                 when(choice){
                     0->pick(role,role.name)
-                    1->editName(role)
+                    1->AlertDialog.Builder(this).setTitle("美颜目标照 · 可选")
+                        .setMessage("选同一个人美颜后的清晰正面照，最多 3 张。仅估算脸型、五官、肤质和光影参数，不参与播放识别。")
+                        .setNegativeButton("取消",null).setPositiveButton("选择照片"){_,_->pick(role,role.name,true)}.show()
+                    2->editName(role)
                     else->{
                         val book=RoleStore.book?:return@setItems
                         val hint=if(book.current===role)"\n删除后会恢复为全部人脸。" else ""
@@ -195,11 +203,13 @@ class RoleActivity:Activity(){
             }
             shown.dismiss()
             if(role==null)pick(null,name)
-            else save(book,book.save(Role(role.id,name,role.cover,role.photos),false))
+            else save(book,book.save(role.copy(name=name),false))
         }
     }
-    private fun pick(role:Role?,name:String){
-        if(role!=null && role.photos.size==MAX_PHOTOS && role.photos.all{it.info!=null}){alert("参考照已满","每个角色最多保存 12 张参考照。");return}
+    private fun pick(role:Role?,name:String,target:Boolean=false){
+        if(target && role?.targets?.size==MAX_TARGETS)return alert("目标照已满","请先在详情中移除一张。")
+        pendingTarget=target
+        if(!target && role!=null && role.photos.size==MAX_PHOTOS && role.photos.all{it.info!=null}){alert("参考照已满","每个角色最多保存 12 张参考照。");return}
         pendingName=name;pendingId=role?.id
         try{
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
@@ -224,13 +234,14 @@ class RoleActivity:Activity(){
         }
         val old=book.roles.firstOrNull{it.id==pendingId}
         if(pendingId!=null && old==null)return
-        val room=MAX_PHOTOS-(old?.photos?.count{it.info!=null}?:0)
-        if(uris.size !in 1..room)return alert("请选择 1 至 ${room} 张照片","每个角色最多添加 12 张。")
+        val target=pendingTarget
+        val room=if(target)MAX_TARGETS-(old?.targets?.size?:0) else MAX_PHOTOS-(old?.photos?.count{it.info!=null}?:0)
+        if(uris.size !in 1..room)return alert("请选择 1 至 ${room} 张照片","每个角色最多 12 张身份照和 3 张目标照。")
         val name=pendingName
         val status=loading("正在加载本机模型…")
         worker.execute {
             try{
-                val (role,errors,images)=RoleImport.enroll(applicationContext,uris,old,name){i->
+                val (role,errors,images)=RoleImport.enroll(applicationContext,uris,old,name,target){i->
                     runOnUiThread{status.text="正在分析照片  $i / ${uris.size}"}
                 }
                 runOnUiThread{if(ready)save(book,book.save(role,old==null),errors,images)}

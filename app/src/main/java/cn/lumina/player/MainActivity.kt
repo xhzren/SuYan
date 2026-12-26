@@ -230,7 +230,7 @@ class MainActivity: Activity() {
         input.requestFocus()
     }
     private fun about(){
-        val note="""映柔  0.9.4  ·  个人自用版
+        val note="""映柔  0.10.0  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
@@ -240,7 +240,7 @@ class MainActivity: Activity() {
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 
-角色库使用 SFace、ONNX Runtime 和 MediaPipe 自拍分割模型。在本机加密保存参考照缩略图、人脸特征、角度、检测数据、轮廓和头像，可在角色库中删除。
+角色库使用 SFace、ONNX Runtime 和 MediaPipe 自拍分割模型。在本机加密保存身份照和目标照的缩略图、肤质光影统计、专属参数、人脸特征、角度、检测数据、轮廓和头像，可在角色库中删除。
 
 AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器与定位算法改编自柔光和 Face Beautifier。"""
         AlertDialog.Builder(this).setTitle("关于映柔").setMessage(note)
@@ -500,18 +500,28 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 editor=true;adjust(settings.copy(on=true));remember();controls()
             }}
         }
-        actions.put(edit,90,40);actions.gap()
+        actions.put(edit,if(resources.configuration.screenWidthDp<350)76 else 90,40);if(film==null)actions.gap()
+        if(film!=null)actions.put(label("采集",14).apply{contentDescription="采集当前原片为角色身份照"}.tap{
+            val video=film?:return@tap
+            ex.pause()
+            video.captureReference{frame->
+                if(video===film && !isFinishing && !isDestroyed){
+                    if(frame==null)toast("请在原片画面稳定后重试")
+                    else captureDialog(frame)
+                }
+            }
+        },0,42,1f)
         val speed=actions.put(label("",14,paper,true).tap{
             val speeds=floatArrayOf(.5f,.75f,1f,1.25f,1.5f,2f)
             AlertDialog.Builder(this).setTitle("播放速度")
                 .setSingleChoiceItems(speeds.map{decimal(it)+" 倍"}.toTypedArray(),speeds.indexOfFirst{it==ex.playbackParameters.speed}){d,i->
                     film?.speed=speeds[i];ex.setPlaybackSpeed(speeds[i]);d.dismiss();show(true);sync?.invoke()
                 }.show()
-        },62,42)
+        },52,42)
         val loop=actions.put(label("循环",14).tap{
             ex.repeatMode=if(ex.repeatMode==Player.REPEAT_MODE_ONE)Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
             sync?.invoke();schedule()
-        },56,42)
+        },50,42)
         val boost=actions.put(label("补帧",14).tap{
             if(film==null)return@tap
             if(settings.motion)adjust(settings.copy(motion=false))
@@ -521,7 +531,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                     if(player===ex){ex.setPlaybackSpeed(1f);film?.speed=1f;adjust(settings.copy(motion=true));show(true)}
                 }.show()
             schedule()
-        },56,42)
+        },50,42)
         val panel=if(editor)makePanel() else null
         stack.setPadding(pad,dp(if(editor)2 else 25),pad,dp(if(landscape)8 else 16))
         stack.background=if(!editor || side) GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0x00000000,0xac000000.toInt(),0xf30d0c14.toInt()))
