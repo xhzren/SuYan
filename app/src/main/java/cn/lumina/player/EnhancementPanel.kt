@@ -5,7 +5,9 @@ import android.view.Gravity
 import android.widget.*
 
 internal fun Context.smartPrefs()=getSharedPreferences("smart-beauty",Context.MODE_PRIVATE)
-internal fun Context.enhancements()=smartPrefs().getInt("enabled",Enhancement.DEFAULT)
+internal fun Context.enhancements()=smartPrefs().run{
+    getInt("v2",getInt("enabled",127) or Enhancement.SKIN.bit or Enhancement.CLEAN.bit)
+}
 
 // Shared by all surfaces, independent of each player's current style.
 internal class EnhancementPanel(ctx:Context):LinearLayout(ctx){
@@ -13,7 +15,7 @@ internal class EnhancementPanel(ctx:Context):LinearLayout(ctx){
     private val changed=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->refresh()}
     init{
         orientation=VERTICAL
-        for(group in Enhancement.entries.chunked(4)){
+        for(group in Enhancement.entries.chunked(5)){
             val line=put(ctx.row(),F,46)
             for(item in group){
                 if(line.childCount>0)line.gap(4)
@@ -22,7 +24,7 @@ internal class EnhancementPanel(ctx:Context):LinearLayout(ctx){
                 button.setAutoSizeTextTypeUniformWithConfiguration(9,13,1,android.util.TypedValue.COMPLEX_UNIT_SP)
                 button.setOnClickListener{
                     val next=ctx.enhancements() xor item.bit
-                    ctx.smartPrefs().edit().putInt("enabled",next).apply()
+                    ctx.smartPrefs().edit().putInt("v2",next).apply()
                     if(item==Enhancement.UPSCALE && item.enabled(next))
                         Toast.makeText(ctx,"实验功能，仅放大显示时生效，可能增加耗电",Toast.LENGTH_SHORT).show()
                 }

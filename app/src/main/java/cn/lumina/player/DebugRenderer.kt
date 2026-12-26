@@ -98,13 +98,13 @@ internal class DebugRenderer(assets:AssetManager,private val density:Float){
             glDisableVertexAttribArray(1)
         }
     }
-    private fun layers(o:DebugOptions,r:DebugReport,frame:Frame,mask:Frame,role:Int,quad:Quad,raw:Int,split:Float){
+    private fun layers(o:DebugOptions,r:DebugReport,frame:Frame,mask:Frame,role:Int,quad:Quad,raw:Int,split:Float,extra:Int,second:SkinMatte?){
         if(r.count==0)return
         var flags=0
         if(Diagnostic.MASK in o)flags=flags or 1
-        if(Diagnostic.SKIN in o && r.skin!=null && r.faces.roleScale>0f)flags=flags or 2
+        if(Diagnostic.SKIN in o && r.skin!=null)flags=flags or 2
         if(Diagnostic.EDGES in o)flags=flags or 4
-        if(flags==0)return
+        if(flags==0 && (Diagnostic.SKIN !in o || second==null))return
         pass.i("uMode",3);pass.i("uLayers",flags)
         pass.sampler("uMask",0,mask.tex);pass.sampler("uFrame",1,frame.tex)
         pass.sampler("uSkin",2,role)
@@ -112,8 +112,15 @@ internal class DebugRenderer(assets:AssetManager,private val density:Float){
         pass.f("uSplit",split)
         pass.v("uResolution",r.width.toFloat(),r.height.toFloat())
         glUniform4fv(pass["uOrigin"],1,r.faces.pose,0)
-        pass.v("uRole",r.faces.roleScale,r.skin?.weightAt(r.target)?:0f)
-        quad.draw()
+        pass.v("uRole",r.faces.features[7],r.skin?.weightAt(r.target)?:0f)
+        if(flags!=0)quad.draw()
+        if(Diagnostic.SKIN in o && r.count>1 && second!=null){
+            pass.i("uLayers",2)
+            pass.sampler("uSkin",2,extra)
+            glUniform4fv(pass["uOrigin"],1,r.faces.pose,16)
+            pass.v("uRole",r.faces.features[15],second.weightAt(r.target))
+            quad.draw()
+        }
     }
     private fun updateText(o:DebugOptions,r:DebugReport,now:Long){
         val lines=r.lines(o)
@@ -142,14 +149,15 @@ internal class DebugRenderer(assets:AssetManager,private val density:Float){
         lastTime=now
     }
     @JvmOverloads fun draw(o:DebugOptions,r:DebugReport,area:Crop,quad:Quad,frame:Frame,mask:Frame,role:Int,
-             screenW:Int,screenH:Int,inset:Int,now:Long,refresh:Boolean,raw:Int=frame.tex,split:Float=-1f){
+             screenW:Int,screenH:Int,inset:Int,now:Long,refresh:Boolean,raw:Int=frame.tex,split:Float=-1f,
+             extra:Int=role,second:SkinMatte?=null){
         pass.begin()
         glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA)
         glEnable(GL_BLEND)
         try{
             if(o.graphics){
                 glUniform4f(pass["uWindow"],area.u,area.v,area.du,area.dv)
-                layers(o,r,frame,mask,role,quad,raw,split)
+                layers(o,r,frame,mask,role,quad,raw,split,extra,second)
                 geometry(o,r)
             }
             if(o.text){

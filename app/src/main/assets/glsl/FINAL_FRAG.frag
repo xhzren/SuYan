@@ -7,7 +7,8 @@ in vec2 vUv;
 out vec4 o;
 uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
-uniform sampler2D uRoleSkin;
+uniform sampler2D uRoleSkin, uExtraSkin;
+uniform vec4 uSkin; // crop span and age weight for each unrestricted track
 uniform vec2 uRole; // aligned crop width in pixels, temporal reliability
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
@@ -154,6 +155,7 @@ void main(){
     // For each pixel use the closest face in normalized portrait coordinates.
     // Faces that overlap must never apply the same deformation twice.
     float relief=0.,glint=0.;
+    int owner=0;
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
     float blushZone=0.,contour=0.,visible=1.;
@@ -175,7 +177,7 @@ void main(){
         vec2 rel=vec2(q.x,q.y-.26);
         float score=dot(rel,rel);
         if(score>best || abs(q.x)>.83 || q.y<-.82 || q.y>1.62)continue;
-        best=score;
+        best=score;owner=i;
         vec4 gains=enabled(16|64)?uAdaptive[2*i]:vec4(1.);
         vec4 view=uAdaptive[2*i+1];
         size=b.x;
@@ -332,6 +334,20 @@ void main(){
         }
         if(visible<=0.){o=vec4(src,1.);return;}
     }
+    if(enabled(256) && uRole.x==0.){
+        // Choose the same track as the inverse warp. Skin confidence gates
+        // colour only; changing a mask must never change the sampling map.
+        vec2 crop=owner==0?uSkin.xy:uSkin.zw;
+        if(crop.y>0. && crop.x>1.){
+            vec4 frame=uPose[4*owner];
+            vec2 axis=frame.zw;
+            vec2 at=(uv*uSrcSize-frame.xy)*mat2(axis,vec2(-axis.y,axis.x))/crop.x+vec2(.5,.40625);
+            float prob=owner==0?texture(uRoleSkin,at).r:texture(uExtraSkin,at).r;
+            vec2 rim=min(at,1.-at);
+            float valid=smoothstep(0.,.065,min(rim.x,rim.y));
+            visible*=mix(1.,smoothstep(.045,.57,prob),valid*crop.y);
+        }
+    }
     vec4 mean=texture(uMean,uv);
     vec4 fine=texture(uFine,uv);
     vec4 ab=texture(uAB,uv);
@@ -393,6 +409,20 @@ void main(){
         col=mix(col,filtered,trust);
         col=mix(col,src,hair*amount*.74);
     }
+    if(enabled(512)){
+        // Suppress compact red/dark outliers only when the surrounding
+        // ring agrees on skin. Exclude creases, nostrils, eyes and lips.
+        float isolation=1.-smoothstep(.002,.011,varLocal);
+        float mark=smoothstep(.014,.073,max(-diff,red*.90));
+        float odds=amount*support*isolation*(1.-protect)*(1.-mask.b)*(1.-nose);
+        float localShadow=clamp(luma(closeMean)-lum,0.,.12);
+        vec3 repair=closeMean+clamp(src-near4,vec3(-.016),vec3(.016))*.28;
+        col=mix(col,repair,odds*mark*.78);
+        // Retain actual fine texture on even cheeks without inventing pores.
+        float grain=clamp(lum-luma(near4),-.022,.022);
+        col+=odds*(1.-mark)*grain*.23;
+        col+=odds*(1.-mark)*localShadow*.085;
+    }
     float mouthSkin=mask.b*smoothstep(.04,.16,src.r-src.g);
     col=mix(col,near4,mouthSkin*uSmooth*.46);
     col-=mouthSkin*uSmooth*(.026+clamp(diff,-.05,.16)*.35);
@@ -416,8 +446,11 @@ void main(){
         float redness=clamp(mean.r-mean.g-.105,0.,.15);
         col+=safeSkin*uSmooth*redness*vec3(-.17,.105,.060);
     }
-    if(enabled(2))col+=safeSkin*relief*mid*mix(1.,headroom,step(0.,relief))
-        *max(uSmooth,uWhiten);
+    if(enabled(2)){
+        float lift=mix(1.22,.72,smoothstep(.26,.78,avg));
+        col+=safeSkin*relief*mid*mix(1.,headroom,step(0.,relief))
+            *max(uSmooth,uWhiten)*lift;
+    }
     if(enabled(8)){
         float clarity=max(uSharpen,.54*max(uSmooth,uWhiten));
         col+=zone*clarity*mid*(eye*.48*high+glint*clamp(lum-.12,0.,.53)*.17);
@@ -430,6 +463,11 @@ void main(){
         float protectSkin=tissue*(1.-protect)*(1.-nose);
         float fill=clamp(fold*head.z+under*eyesNose.y,0.,1.)*protectSkin;
         col+=fill*(.084*mid+diffShade*.68)*vec3(.94,1.,1.08);
+        if(enabled(512)){
+            float shadowFill=clamp(luma(closeMean)-lum,0.,.07);
+            float crease=max(fold*head.z,under*eyesNose.y);
+            col+=protectSkin*crease*shadowFill*headroom*.41;
+        }
         if(enabled(8)){
             // Add fill only on the darker side of a crease.
             col+=fill*min(.036,diffShade*.57)*headroom;

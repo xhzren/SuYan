@@ -5,10 +5,11 @@ import kotlin.math.*
 // Append-only preference bits, also shared with the offline renderer.
 internal enum class Enhancement(val title:String){
     BANDS("分频磨皮"), LIGHT("立体补光"), TONE("肤色适配"), DETAIL("五官精修"),
-    FIT("脸型适配"), MEMORY("动态模板"), GUARD("防过度"), UPSCALE("AI 超分");
+    FIT("脸型适配"), MEMORY("动态模板"), GUARD("防过度"), UPSCALE("AI 超分"),
+    SKIN("AI 分割"), CLEAN("祛瑕疵");
     val bit get()=1 shl ordinal
     fun enabled(flags:Int)=flags and bit!=0
-    companion object { const val DEFAULT=127 }
+    companion object { const val DEFAULT=895 }
 }
 
 // Dimensionless statistics, not biometric identifiers. Use corner widths

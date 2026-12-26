@@ -56,3 +56,44 @@ assert not split_diff[:, :w].any() and split_diff[:, w+20:].any()
 raw.upload(np.full_like(image, 165))
 assert np.array_equal(display(.8), display(0.))
 print("Adaptive controls, zero strength, masks, split and 2x detail checks passed")
+
+# Independent per-track AI masks gate colour, never the inverse warp.
+white, black = replay.Frame(256, 256), replay.Frame(256, 256)
+white.upload(np.full((256, 256, 3), 255, np.uint8))
+black.upload(np.zeros((256, 256, 3), np.uint8))
+
+
+def pair(left, right, flags=895, slim=0., power=1.):
+    look = np.zeros(32, np.float32)
+    look[:2] = [.75*power, .65*power]
+    pose, both_eyes, data = [], [], []
+    for cx in (64, 192):
+        pose.extend([cx, 54, 1, 0, 106, 98, slim, 0, cx, 79, cx, 99, 0, 1, 1, 42])
+        both_eyes.extend([cx-22, 54, 19, 1, cx+22, 54, 19, 1])
+        data.extend([cx-22, 54, cx+22, 54, 32, 0, 6, 225])
+    return replay.paint(image, look, 145, parts, np.float32(both_eyes), np.float32(pose),
+                        bounds, np.float32(data), np.tile(lids, 2), 0, 0, 0, 0,
+                        adaptive=np.tile(adaptive, 2), enhance=flags, skin_masks=(left, right))
+
+
+one = pair(black, white)
+two = pair(white, black)
+assert np.array_equal(one[:, :120], image[:, :120])
+assert np.array_equal(two[:, 136:], image[:, 136:])
+assert not np.array_equal(one[:, 136:], image[:, 136:])
+assert not np.array_equal(two[:, :120], image[:, :120])
+assert np.array_equal(pair(white, black, 127), pair(black, white, 127))
+assert np.array_equal(pair(white, white, slim=.6, power=0), pair(black, black, slim=.6, power=0))
+assert np.array_equal(pair(white, white, power=0), image)
+
+# Compare a compact dark-red spot and flat neighbouring skin.
+image[:] = [123, 151, 197]
+image[87:90, 31:34] = [90, 110, 175]
+cleaned = pair(white, white)
+original = pair(white, white, 895-512)
+def contrast(arr):
+    return abs(arr[88, 32].astype(float) - arr[88, 23]).mean()
+
+assert contrast(cleaned) < contrast(original), (contrast(cleaned), contrast(original))
+assert np.array_equal(cleaned[88, 23], original[88, 23])
+print("Two independent segmentation masks, geometry invariance and blemish attenuation passed")

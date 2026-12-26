@@ -11,7 +11,8 @@ internal data class Track(
     val p:FloatArray, val seen:Long, val guide:Guide?, val angleGain:Float, val strength:Float,
     val identity:Any=Any(), val reliableScale:Boolean=true,
     val anchor:ProfileAnchor?=null, val detail:Float=1f,
-    val template:FaceTemplate?=null
+    val template:FaceTemplate?=null, val vx:Float=0f, val vy:Float=0f,
+    val slot:SkinSlot?=null
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -103,10 +104,12 @@ internal class Tracking(private val requireFace:Boolean=false) {
         }
     }
 
-    private fun predict(t:Track,to:Guide?):Estimate? {
+    private fun predict(t:Track,to:Guide?,time:Long):Estimate? {
         val from=t.guide ?: return null
         if(to==null || from===to)return null
-        return Registration.fit(t.p,from,to,shared=requireFace,translationOnly=t.strength<.6f)
+        val dt=(time-t.seen).coerceIn(0L,105L)
+        return Registration.fit(t.p,from,to,shared=requireFace,translationOnly=t.strength<.6f,
+            hintX=t.vx*dt*from.w,hintY=t.vy*dt*from.h)
     }
     private fun envelope(t:Track,now:Long):Float {
         val fade=if(requireFace)190 else 165
@@ -132,6 +135,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
         for(input in candidates){
             if(next.size==2)break
             if(input.size<936 || input.size%2!=0 || input.any{!it.isFinite() || it !in -3f..4f})continue
+            val slot=s.slots.getOrNull(s.faces.indexOf(input))
             val a=edgeContour(input,w,h)
             val size=span(a,w,h)
             val width=hypot((a[468]-a[908])*w,(a[469]-a[909])*h)
@@ -150,20 +154,27 @@ internal class Tracking(private val requireFace:Boolean=false) {
                 // supported by this image. A cut has no such support.
                 val d=dist(a,t.p,w,h)/max(size,span(t.p,w,h))
                 if(d>=.32f && d<=.85f){
-                    val m=predict(t,s.guide)
+                    val m=predict(t,s.guide,s.time)
                     if(m!=null && m.error<15f && dist(a,m.points,w,h)>.30f*size &&
                         Registration.support(t.p,m.points,t.guide,s.guide)>.72f)continue
                 }
             }
             val front=gain(a,w,h)
-            if(t==null || t.p.size!=a.size || dist(a,t.p,w,h)>.32f*size){
-                next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f))
+            // A rapid nod can move beyond the usual association radius.
+            // Only link a single unambiguous face with matching pixels.
+            val fast=t!=null && single===t && s.faces.size==1 && t.guide!=null &&
+                s.guide!=null && s.time-t.seen in 1L..110L &&
+                dist(a,t.p,w,h) in .32f*size.. .58f*size &&
+                span(t.p,w,h)/size in .82f..1.22f &&
+                Registration.support(t.p,a,t.guide,s.guide)>.72f
+            if(t==null || t.p.size!=a.size || (!fast && dist(a,t.p,w,h)>.32f*size)){
+                next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f,slot=slot))
                 continue
             }
             previous.remove(t)
-            val fit=predict(t,s.guide)
+            val fit=predict(t,s.guide,s.time)
             if(requireFace && fit!=null && fit.error>=25f){
-                next.add(Track(a,s.time,s.guide,front,1f))
+                next.add(Track(a,s.time,s.guide,front,1f,slot=slot))
                 continue
             }
             val b=fit?.points?:t.p
@@ -211,8 +222,12 @@ internal class Tracking(private val requireFace:Boolean=false) {
                 else min(1f,envelope(t,previousTime)+((s.time-previousTime)/130f).coerceIn(.12f,.5f))
             val anchor=if(side>0f && s.guide!=null && fit!=null && fit.error<16f && confidence==1f)
                 ProfileAnchor(s.time,points,s.guide) else null
+            val measured=fit!=null && fit.error<16 && s.time-t.seen<=110 && t.detail==1f
+            fun velocity(k:Int,last:Float)=if(measured)
+                (points[k]-t.p[k])*.76f/dt+last*.24f else 0f
             next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity,
-                anchor=anchor,detail=min(1f,t.detail+dt/220f),template=t.template))
+                anchor=anchor,detail=min(1f,t.detail+dt/220f),template=t.template,
+                vx=velocity(8,t.vx),vy=velocity(9,t.vy),slot=slot))
         }
         // A selected role produces at most one mesh. Do not composite the
         // previous location as a second face after a sudden movement.
@@ -250,7 +265,7 @@ internal class Tracking(private val requireFace:Boolean=false) {
         val visible=ArrayList<Track>(2)
         for(t in tracks){
             if(pts<t.seen || pts-t.seen>=lifetime)continue
-            val motion=predict(t,target)
+            val motion=predict(t,target,pts)
             val f=envelope(t,pts)
             if(f<=0f)continue
             if(requireFace || t.anchor!=null){
@@ -269,6 +284,6 @@ internal class Tracking(private val requireFace:Boolean=false) {
         tracks=tracks.filter { old ->
             (!requireFace && old.anchor==null) || visible.any{it.identity===old.identity}
         }
-        return display.frame(visible,w,h,profilesOnly=!requireFace)
+        return display.frame(visible,w,h)
     }
 }

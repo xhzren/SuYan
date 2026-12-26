@@ -161,4 +161,79 @@ class SharedPoseTest {
         assertEquals(1,draw(33,face(cx=98f,cy=240f,width=70f,height=95f),person))
         assertEquals(2,draw(66,person,face(cx=220f)))
     }
+
+    @Test fun visibleCheekStillRegistersWhenNoseLeavesFrame(){
+        val p=face(cx=304f)
+        val src=image()
+        val dst=image(dx=3)
+        val q=face(cx=307f)
+        val fit=Registration.fit(p,src,dst,shared=true)!!
+        assertEquals(307f,fit.points[8]*w,1f)
+        assertTrue(Registration.support(p,q,src,dst)>.9f)
+        assertEquals(0f,Registration.support(p,q,src,image(kind=1)),0f)
+    }
+
+    @Test fun motionHintNeedsPixelEvidenceAndCanReverse(){
+        val p=face()
+        val src=image()
+        val prediction=Registration.fit(p,src,image(dx=54),hintX=18f)!!
+        assertEquals(204f,prediction.points[8]*w,1f)
+        val reverse=Registration.fit(p,src,image(dx=-6),hintX=18f)!!
+        assertEquals(144f,reverse.points[8]*w,1f)
+        assertSame(p,Registration.fit(p,src,image(),hintX=18f)!!.points)
+    }
+
+    @Test fun localPatchQuorumRejectsFlatAndUnrelatedFrames(){
+        val p=face()
+        val q=face(cx=156f)
+        val src=image()
+        val dst=image(dx=6)
+        // Cover only one eye and cheek. The other half remains textured.
+        for(y in 0 until dst.h)for(x in 0 until 50)dst.pixels[y*dst.w+x]=0
+        assertTrue(Registration.localEvidence(p,q,src,dst))
+        assertFalse(Registration.localEvidence(p,q,src,image(kind=1)))
+        assertFalse(Registration.localEvidence(p,q,src,image(kind=2)))
+        assertNotNull(Registration.recover(p,src,dst))
+        assertNull(Registration.recover(p,src,image(kind=1)))
+        assertNull(Registration.recover(p,src,image(kind=2)))
+    }
+
+    @Test fun skinSlotsAreUniqueAcrossCutsAndSorting(){
+        val association=SkinAssociation()
+        val l=face(cx=75f);val r=face(cx=220f)
+        fun sample(time:Long,faces:List<FloatArray>,id:Int=1,kind:Int=0)=
+            association.assign(Sample(id,time,faces,guide=image(kind=kind)))
+        val a=sample(0,listOf(l,r))
+        val b=sample(50,listOf(r,l))
+        assertSame(a.slots[0],b.slots[1])
+        assertSame(a.slots[1],b.slots[0])
+        val mesh=FaceMesh(true)
+        for(s in listOf(a,b)){
+            assertTrue(mesh.update(s,s.time,w,h,look))
+            for(i in 0 until 2){
+                val t=mesh.visibleTracks[i]!!
+                assertSame(a.slots[if(t.p[8]<.5f)0 else 1],t.slot)
+                assertEquals(3.2f*66,mesh.features[8*i+7],.01f)
+            }
+        }
+        val c=sample(80,listOf(l),kind=1)
+        assertNotSame(a.slots[0],c.slots[0])
+        val d=sample(100,listOf(l),id=2)
+        assertNotSame(c.slots[0],d.slots[0])
+        assertNotSame(d.slots[0],sample(500,listOf(l),id=2).slots[0])
+    }
+
+    @Test fun generalMasksExpireAndCannotReadFutureResults(){
+        val slot=SkinSlot()
+        val first=SkinMatte(slot,100,direct(1))
+        val second=SkinMatte(slot,260,direct(1))
+        slot.results=SkinResults(second,first)
+        assertNull(slot.at(99))
+        assertSame(first,slot.at(240))
+        assertSame(second,slot.at(270))
+        assertNull(slot.at(740))
+        assertTrue(Enhancement.SKIN.enabled(Enhancement.DEFAULT))
+        assertTrue(Enhancement.CLEAN.enabled(Enhancement.DEFAULT))
+        assertFalse(Enhancement.UPSCALE.enabled(Enhancement.DEFAULT))
+    }
 }

@@ -11,7 +11,7 @@ internal enum class Diagnostic(val bit:Int,val title:String,val note:String,val 
     BOUNDS(16,"人脸框","跟踪范围与人脸位置",0xff9faaff.toInt()),
     AXES(32,"姿态辅助线","眼线方向与下巴中轴",0xffff805f.toInt()),
     MASK(64,"美颜蒙版","青色磨皮区域，粉色唇部",0xff54d8ff.toInt()),
-    SKIN(128,"角色分割","仅指定角色，绿色表示面部皮肤",0xff88f178.toInt()),
+    SKIN(128,"皮肤分割","绿色表示模型识别出的面部皮肤",0xff88f178.toInt()),
     EDGES(256,"画面边缘","描出脸部及周围的明暗边缘",0xffffdf93.toInt()),
     DETECTION(512,"人脸检测数据","人脸数、位置、大小、滚转角"),
     TRACKING(1024,"跟踪与表情","跟踪权重、眼高宽比与唇间距"),

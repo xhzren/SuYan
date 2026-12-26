@@ -161,6 +161,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private lateinit var flowInput:Frame
     private lateinit var out:Array<Frame>
     private val fbos=ArrayList<Frame>()
+    private var extraTexture=0
+    private var uploadedExtra:SkinMatte?=null
+    private var requestedSkin=false
     private var roleTexture=0
     private var uploaded:SkinMatte?=null
     private var roleBook:Catalog?=null
@@ -238,6 +241,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             mask=pass("MASK_FRAG");beauty=pass("FINAL_FRAG");mid=pass("MID")
             field=texture();mix=texture();roleTexture=texture();uploaded=null
             glTexImage2D(GL_TEXTURE_2D,0,GL_R8,256,256,0,GL_RED,GL_UNSIGNED_BYTE,null)
+            extraTexture=texture();uploadedExtra=null
+            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,256,256,0,GL_RED,GL_UNSIGNED_BYTE,null)
             createInput()
             glClearColor(0f,0f,0f,1f)
             Log.i("Lumina","Video shaders ready")
@@ -306,13 +311,21 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         uploaded=skin
     }
-    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,time:Long){
+    private fun uploadExtra(extra:SkinMatte?){
+        if(extra!=null && extra!==uploadedExtra){
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,extra.bytes.duplicate())
+        }
+        uploadedExtra=extra
+    }
+    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,extra:SkinMatte?,time:Long){
         val p=c.effective
         if(!valid || !c.on || c.amount==0){
             if(valid && debug.graphics){
                 mask.begin(matte);quad.mask(face)
                 glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,roleTexture)
                 uploadSkin(skin)
+                glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,extraTexture)
+                uploadExtra(extra)
             }
             copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
             return
@@ -339,6 +352,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             sampler("uRoleSkin",5,roleTexture)
             uploadSkin(skin)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
+            sampler("uExtraSkin",6,extraTexture)
+            uploadExtra(extra)
+            glUniform4f(get("uSkin"),face.features[7],skin?.weightAt(time)?:0f,
+                face.features[15],extra?.weightAt(time)?:0f)
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
             f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
@@ -413,7 +430,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
                     roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0)
                 renderer.draw(debug,report,area,quad,out[shownIdx],matte,roleTexture,
-                    screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f)
+                    screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f,
+                    extraTexture,uploadedExtra)
                 debugRefresh=false
             }catch(e:Exception){
                 debugFailed=true
@@ -505,6 +523,13 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             }
             debug=next;debugRefresh=true
         }
+        val flags=requestedEnhancements
+        val segment=Enhancement.SKIN.enabled(flags)
+        val segmentNow=segment && (c.on || Diagnostic.SKIN in next)
+        if(segmentNow!=requestedSkin){
+            lastAnalyze=-1
+            requestedSkin=segmentNow
+        }
         val analyze=c.on || debug.needsFaces
         if(lastEpoch!=id){
             lastEpoch=id;hasImage=false;resetTracking()
@@ -580,7 +605,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val snapshot=guide?:Guide.from(pixels,small.w,small.h)
                 guide=snapshot
                 if(buffer!=null){
-                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot,book,debug.active)
+                    finder.analyze(buffer,small.w,small.h,generation,frames.latest,snapshot,book,debug.active,segmentNow)
                     lastAnalyze=serial
                 }
             }
@@ -606,13 +631,15 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         // Reuse the matched pair on pan, zoom, comparison and long press.
         // A newly available detection for the paused frame still repaints it.
-        val skin=finder.roles.matteFor(data?.match?.token,target)
+        val roleSkin=finder.roles.matteFor(data?.match?.token,target)
+        fun general(i:Int)=if(segment && data?.match==null)
+            face.visibleTracks[i]?.slot?.at(target) else null
         val last=shownControls
-        val flags=requestedEnhancements
         val smartChanged=flags!=face.enhancements
         face.enhancements=flags
         if(smartChanged){pairValid=false;model?.reset()}
-        if(!smartChanged && !debugChanged && !moving && outputValid && skin===uploaded && data===shownData && last!=null &&
+        if(!smartChanged && !debugChanged && !moving && outputValid && (roleSkin?:general(0))===uploaded &&
+           general(1)===uploadedExtra && data===shownData && last!=null &&
            last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
@@ -627,7 +654,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx
-        paint(out[shownIdx],c,valid,input,skin,target)
+        // Resolve masks after track sorting, not in detector output order.
+        val skin=roleSkin?:general(0)
+        paint(out[shownIdx],c,valid,input,skin,general(1),target)
         shownFaces=if(valid)face.nf else 0
         shownSkin=if(valid)skin else null
         shownRaw=input.tex;shownControls=c;shownData=data

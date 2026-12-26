@@ -4,6 +4,7 @@ outside this test. MeshStream uses Kotlin code from the current Gradle build.
 """
 
 import argparse, os, pathlib, struct, subprocess
+from contextlib import nullcontext
 
 os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
 import numpy as np, cv2, mediapipe as mp
@@ -154,7 +155,7 @@ def allocate(width, height):
 
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
-          role_skin=None, role_scale=0.0, adaptive=None, enhance=127):
+          role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=()):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -169,6 +170,8 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     radius = max(2.8, min(22, height * 0.015))
     draw(tmp, "NEIGHBOURS", Src=raw, Radius=(radius / w, radius / h))
     mask(matte, parts)
+    first = skin_masks[0] if skin_masks else role_skin
+    second = skin_masks[1] if len(skin_masks) > 1 else None
     draw(
         out,
         "FINAL_FRAG",
@@ -177,7 +180,10 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         AB=ab,
         Mask=matte,
         Fine=tmp,
-        RoleSkin=role_skin if role_skin is not None else matte,
+        RoleSkin=first if first is not None else matte,
+        ExtraSkin=second if second is not None else matte,
+        Skin=(features[7] if skin_masks else 0., float(bool(skin_masks)),
+              features[15] if second else 0., float(second is not None)),
         Role=(role_scale, 1.0 if role_skin is not None else 0.0),
         Content=tuple(bounds),
         SrcSize=(w, h),
@@ -216,8 +222,32 @@ def analysis_image(im, capture_filter):
     return cv2.resize(im, (x, y))
 
 
+def face_skin(model, sample, pose, features, textures):
+    """Synchronous oracle for the same 256px eye-aligned model crops.
+    Uses current displayed landmarks. Android schedules async detection instead.
+    """
+    masks = []
+    for i in range(len(pose) // 16):
+        cx, cy, ex, ey = pose[i*16:i*16+4]
+        scale = features[8*i+7] / 256
+        if scale <= 0:
+            raise RuntimeError("Rebuild Kotlin classes for 0.12 first")
+        a, b = ex*scale, ey*scale
+        m = np.float32([[a, -b, cx - 128*a + 104*b], [b, a, cy - 128*b - 104*a]])
+        m[0] *= x/w
+        m[1] *= y/h
+        crop = cv2.warpAffine(sample, m, (256, 256), borderMode=cv2.BORDER_REPLICATE,
+                              flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+        result = model.segment(image)
+        prob = result.confidence_masks[3].numpy_view().reshape(256, 256)
+        textures[i].upload(cv2.cvtColor(np.uint8(prob*255+.5), cv2.COLOR_GRAY2BGR))
+        masks.append(textures[i])
+    return masks
+
+
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
-        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False):
+        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -263,9 +293,16 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         min_face_detection_confidence=0.48,
         num_faces=2,
     )
+    segmentation = nullcontext()
+    if skin and not track_only:
+        opts_skin = vision.ImageSegmenterOptions(base_options=mp.tasks.BaseOptions(
+            model_asset_path=str(folder.parent / "selfie.tflite")))
+        segmentation = vision.ImageSegmenter.create_from_options(opts_skin)
+        textures = (Frame(256, 256), Frame(256, 256))
     count = 0
     last = -sample_ms
     with (
+        segmentation as model,
         (dest / "tracking.csv").open("w", encoding="utf-8") as log,
         vision.FaceLandmarker.create_from_options(opts) as detector,
         vision.FaceLandmarker.create_from_options(local_opts) as local,
@@ -342,7 +379,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
                 if not track_only:
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles, adaptive=adaptive)
+                    masks = face_skin(model, sample, pose, features, textures) if skin else ()
+                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
+                               *styles, adaptive=adaptive, skin_masks=masks)
                 log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]}\n")
             else:
                 log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0\n")
@@ -365,6 +404,7 @@ if __name__ == "__main__":
         "--preset", default="高级", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
+    ap.add_argument("--skin", action="store_true", help="run synchronous AI face-skin masks when rendering")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
     ap.add_argument("--check-layer", action="store_true", help="report full-frame beauty and original counts without PNGs")
     ap.add_argument("--capture-filter", action="store_true",
@@ -401,4 +441,4 @@ if __name__ == "__main__":
     if (args.miss_cycle or args.delay_one_frame) and not args.check_layer:
         ap.error("use --check-layer with simulated misses or delay")
     run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter)
+        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin)

@@ -14,7 +14,7 @@ import kotlin.math.*
 
 data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
                   val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null,val match:RoleMatch?=null,
-                  val candidateCount:Int=faces.size,val analysisMs:Long=-1L)
+                  val candidateCount:Int=faces.size,val analysisMs:Long=-1L,val slots:List<SkinSlot> = emptyList())
 
 // Estimate solid bars in the analysis buffer. Require a hard transition on both sides
 // so a dark background on just one side doesn't get mistaken for a video boundary.
@@ -102,7 +102,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 }
             }
     }
-    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false) {
+    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false,segment:Boolean=false) {
         if(queue.isShutdown)return
         queue.execute {
             try {
@@ -125,7 +125,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                         }
                     }
                 val result=Sample(id,pts,faces,contentRect(pixels,w,h),guide)
-                val selected=roles.filter(result,book,pixels,w,h,debug)
+                val selected=roles.filter(result,book,pixels,w,h,debug,segment)
                 val timed=if(debug)selected.copy(analysisMs=SystemClock.elapsedRealtime()-start) else selected
                 results=Results(timed,results?.newest)
                 errors=0
@@ -255,6 +255,7 @@ class FaceMesh(requireFace:Boolean=false) {
             features[feat+4]=d(78,308)
             features[feat+5]=d(13,14)
             features[feat+6]=d(0,13)
+            features[feat+7]=3.2f*eyeSpan // aligned segmentation crop width
             for((side,loop) in eyeLoops.withIndex()){
                 ring(cut,loop,1.04f,1.65f,2)
                 val i=nf*8+side*4

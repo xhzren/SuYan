@@ -51,6 +51,13 @@ data class Estimate(val points:FloatArray,val error:Float,val travel:Float)
 // last accepted detection, never from an already extrapolated frame. Moving
 // everything together prevents an old nose and a new jaw on a rapid zoom.
 object Registration {
+    // Shift the sampling lattice, never the warp, when the nose approaches
+    // an edge. Cap the shift to avoid following background after an exit.
+    private fun inset(x:Float,n:Int,width:Float):Float {
+        val margin=min(.25f*width,.42f*(n-1))
+        return (x.coerceIn(margin,n-1-margin)-x).coerceIn(-.29f*width,.29f*width)
+    }
+
     // Compare the same inner-face patch on both images after motion
     // compensation. Absolute brightness error alone also matches blank
     // backgrounds. Require texture, spatial overlap and correlation.
@@ -59,10 +66,14 @@ object Registration {
         if(w!=dst.w || h!=dst.h)return 0f
         val ux=(p[908]-p[468])*w;val uy=(p[909]-p[469])*h
         val vx=(q[908]-q[468])*w;val vy=(q[909]-q[469])*h
+        val width=hypot(ux,uy)
+        val dx=inset(p[8]*w-.5f,w,width);val dy=inset(p[9]*h-.5f,h,width)
+        val den=max(1f,width*width)
+        val du=(dx*ux+dy*uy)/den;val dv=(dy*ux-dx*uy)/den
         var n=0
         var sa=0f;var sb=0f;var aa=0f;var bb=0f;var ab=0f
         for(j in -5..4)for(i in -4..4){
-            val x=i*.082f;val y=j*.085f
+            val x=i*.082f+du;val y=j*.085f+dv
             val ax=p[8]*w-.5f+x*ux-y*uy;val ay=p[9]*h-.5f+x*uy+y*ux
             val bx=q[8]*w-.5f+x*vx-y*vy;val by=q[9]*h-.5f+x*vy+y*vx
             if(min(ax,bx)<0 || min(ay,by)<0 || max(ax,bx)>=w-1 || max(ay,by)>=h-1)continue
@@ -76,7 +87,58 @@ object Registration {
         return ((ab-sa*sb/n)/sqrt(va*vb)).coerceIn(0f,1f)
     }
 
-    fun fit(p:FloatArray,src:Guide,dst:Guide,shared:Boolean=false,translationOnly:Boolean=false):Estimate? {
+    // A fringe or a hand may hide the centre of the face. Require agreement
+    // across separated, textured patches on both sides OR at different heights.
+    // Use the fitted points, never invented pixels beyond the frame.
+    internal fun localEvidence(p:FloatArray,q:FloatArray,src:Guide,dst:Guide,shiftX:Float=0f,shiftY:Float=0f):Boolean {
+        if(src.w!=dst.w || src.h!=dst.h)return false
+        val w=src.w;val h=src.h
+        val ax=(p[908]-p[468])*w;val ay=(p[909]-p[469])*h
+        val bx=(q[908]-q[468])*w;val by=(q[909]-q[469])*h
+        if(hypot(ax,ay)<15f)return false
+        var hits=0;var rows=0;var columns=0
+        for(row in 0..4)for(side in 0..4){
+            var n=0;var a=0f;var b=0f;var aa=0f;var bb=0f;var ab=0f
+            for(i in -2..2)for(j in -2..2){
+                val u=.16f*(side-2f)+i*.036f
+                val v=.16f*(row-2f)+j*.036f
+                val x=p[8]*w-.5f+ax*u-ay*v;val y=p[9]*h-.5f+ay*u+ax*v
+                val tx=q[8]*w-.5f+bx*u-by*v+shiftX;val ty=q[9]*h-.5f+by*u+bx*v+shiftY
+                if(min(x,tx)<0 || min(y,ty)<0 || max(x,tx)>=w-1 || max(y,ty)>=h-1)continue
+                val l=src.sample(x,y);val r=dst.sample(tx,ty)
+                if(min(l,r)<8f)continue
+                n++;a+=l;b+=r;aa+=l*l;bb+=r*r;ab+=l*r
+            }
+            if(n<16 || abs(a-b)>n*17f)continue
+            val va=aa-a*a/n;val vb=bb-b*b/n
+            if(min(va,vb)<n*36 || min(va,vb)<.24f*max(va,vb))continue
+            if(ab-a*b/n>.86f*sqrt(va*vb)){
+                rows=rows or (1 shl row);columns=columns or (1 shl side)
+                if(++hits>=5 && rows.countOneBits()>=2 && columns.countOneBits()>=2)return true
+            }
+        }
+        return false
+    }
+
+    // A moving foreground object can dominate the global fit. Try a
+    // compact translation search instead of dragging the face with it.
+    // Never integrate these estimates into the last detection.
+    internal fun recover(p:FloatArray,src:Guide,dst:Guide):FloatArray? {
+        val width=hypot((p[908]-p[468])*src.w,(p[909]-p[469])*src.h)
+        if(width<15f)return null
+        for(radius in 0..2)for(i in -radius..radius)for(j in -radius..radius){
+            if(max(abs(i),abs(j))!=radius)continue
+            val x=i*.024f*width;val y=j*.024f*width
+            if(localEvidence(p,p,src,dst,x,y)){
+                if(radius==0)return p
+                return FloatArray(p.size){k->p[k]+if(k%2==0)x/src.w else y/src.h}
+            }
+        }
+        return null
+    }
+
+    fun fit(p:FloatArray,src:Guide,dst:Guide,shared:Boolean=false,translationOnly:Boolean=false,
+            hintX:Float=0f,hintY:Float=0f):Estimate? {
         val w=src.w;val h=src.h
         if(w!=dst.w || h!=dst.h || w<10 || h<10)return null
         val cx=p[8]*w-.5f;val cy=p[9]*h-.5f
@@ -84,10 +146,11 @@ object Registration {
         if(size<7f || size>max(w,h)*2)return null
         val x=FloatArray(195);val y=FloatArray(195);val g=IntArray(195)
         var n=0
+        val gridX=cx+inset(cx,w,size);val gridY=cy+inset(cy,h,size)
         // Concentrate the search on internal features. Exclude black bars.
         for(j in -8..6)for(i in -6..6){
-            val u=(cx+i*size*.069f).roundToInt()
-            val v=(cy+j*size*.069f).roundToInt()
+            val u=(gridX+i*size*.069f).roundToInt()
+            val v=(gridY+j*size*.069f).roundToInt()
             if(u !in 1 until w-1 || v !in 1 until h-1 || src.at(u,v)<12)continue
             x[n]=u-cx;y[n]=v-cy;g[n++]=src.at(u,v)
         }
@@ -151,6 +214,12 @@ object Registration {
         val sx=dx;val sy=dy;val sz=scale
         best=initial;mismatch=initial;dx=0f;dy=0f;scale=1f
         probe(sx,sy,sz,0f,true)
+        // A velocity hint is just another candidate. Score it against this
+        // frame at full precision, and retain the ordinary search on reversals.
+        if(initial>5f && hypot(hintX,hintY) in .035f*size.. .55f*size){
+            for(i in -1..1)for(j in -1..1)
+                probe(hintX+i*.04f*size,hintY+j*.04f*size,1f,0f,true)
+        }
         var step=if(initial>7f)max(.65f,size*.029f) else max(.35f,min(1.4f,size*.015f))
         repeat(5){
             val bx=dx;val by=dy;val bz=scale

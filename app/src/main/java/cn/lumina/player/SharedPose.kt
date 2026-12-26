@@ -66,21 +66,39 @@ internal class SharedPose {
             val width=hypot((p[468]-p[908])*src.w,(p[469]-p[909])*src.h)
             if(margin(p)<.14f*width && margin(p)<margin(face.p)-.09f*width)return null
         }
+        // Never renew the detection or role deadline on local evidence.
+        // For a partially visible face, the global patch can have too few
+        // samples. Fall back to independent cheek/eye patches for <=110 ms.
+        if(support<.72f && time-face.seen in 1L..110L && match.error<18f &&
+            Registration.localEvidence(face.p,match.points,src,target))support=.72f
+        if(!missing && time-face.seen in 1L..90L && (support<.62f || match.error>18f || (match.travel>.08f && support<.83f))){
+            val local=Registration.recover(face.p,src,target)
+            if(local!=null){
+                match=Estimate(local,15f,.07f)
+                support=.70f
+            }
+        }
         if(match.error>=25f || support<.42f || (missing && support<.56f))return null
         val confidence=min(((25f-match.error)/7f).coerceIn(0f,1f),
             ((support-.40f)/.24f).coerceIn(0f,1f))
-        return face.copy(p=match.points,strength=strength*confidence,
+        // Reject cuts immediately above. Dampen a single weak registration
+        // between fresh detections without delaying the timeout envelope.
+        val last=prior.firstOrNull{it.identity===face.identity}
+        val stable=if(!missing && time-face.seen<=90 && last!=null && support>=.52f &&
+            match.error<22f && time-priorTime in 1L..80L)
+            max(confidence,last.strength-(time-priorTime)*.002f) else confidence
+        return face.copy(p=match.points,strength=strength*stable,
             reliableScale=support>.91f && match.error<7f)
     }
 
-    fun frame(faces:List<Track>,w:Int,h:Int,profilesOnly:Boolean=false):List<Track> {
+    fun frame(faces:List<Track>,w:Int,h:Int):List<Track> {
         references.keys.removeAll{key->faces.none{it.identity===key}}
         staged.keys.removeAll{key->faces.none{it.identity===key}}
         val time=timestamp
         val dt=(time-priorTime).coerceIn(1,100).toFloat()
         displayed=faces.map { face ->
             val old=prior.firstOrNull{it.identity===face.identity}
-            if(old==null || (profilesOnly && ProfileMotion.amount(face.p,w,h)==0f))face
+            if(old==null)face
             else stabilize(old,face,w,h,dt,face.seen==time)
         }
         return displayed
@@ -130,7 +148,7 @@ internal class SharedPose {
             a[j+1]+=(u*ey+v*ex)/h
         }
         val change=(now.angleGain-old.angleGain)*dt/(dt+62f)
-        val gain=old.angleGain+change.coerceIn(-.0035f*dt,.0025f*dt)
+        val gain=old.angleGain+change.coerceIn(-.0024f*dt,.0021f*dt)
         return now.copy(p=a,angleGain=gain)
     }
 }
