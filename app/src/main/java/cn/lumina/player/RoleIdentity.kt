@@ -67,9 +67,10 @@ internal class IdentityModel(model:ByteArray):AutoCloseable{
         env.createSession(model,it)
     }
     private val input=direct(3*112*112*4).asFloatBuffer()
-    fun vector(p:FloatArray,pixels:ByteBuffer,w:Int,h:Int):FloatArray? {
+    fun vector(p:FloatArray,pixels:ByteBuffer,w:Int,h:Int,accept:((FloatBuffer)->Boolean)?=null):FloatArray? {
         val crop=FaceCrop.align(p,w,h)?:return null
         crop.sample(pixels,w,h,input)
+        if(accept!=null && !accept(input))return null
         OnnxTensor.createTensor(env,input,longArrayOf(1,3,112,112)).use { tensor->
             session.run(mapOf("data" to tensor)).use { out->
                 val vector=((out[0].value as Array<*>)[0] as FloatArray)

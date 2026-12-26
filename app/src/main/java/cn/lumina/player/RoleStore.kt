@@ -17,7 +17,8 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.abs
 
 internal data class Catalog(val roles:List<Role> = emptyList(),val selected:String?=null){
-    val pictures=roles.flatMap{role->role.photos.mapNotNull{it.info?.id}+role.targets.map{it.info.id}}.toSet()
+    val pictures=roles.flatMap{role->role.photos.mapNotNull{it.info?.id}+role.targets.map{it.info.id}+
+        role.pairs.flatMap{listOf(it.original.info.id,it.beauty.info.id)}}.toSet()
     val current=roles.singleOrNull{it.id==selected}
     init{
         require(selected==null || current!=null)
@@ -38,10 +39,17 @@ internal object RoleCodec {
         val code=readUnsignedByte()
         return requireNotNull(ViewKind.entries.find{it.code==code})
     }
+    private fun DataOutputStream.measurement(photo:TargetPhoto){
+        photo(photo.info);writeByte(photo.view.code)
+        with(photo.shape){writeFloat(width);writeFloat(jaw);writeFloat(eyes);writeFloat(nose)}
+        writeFloat(photo.light);writeFloat(photo.texture);writeFloat(photo.warmth);writeFloat(photo.contrast)
+    }
+    private fun DataInputStream.measurement()=TargetPhoto(photo(),view(),
+        Proportions(readFloat(),readFloat(),readFloat(),readFloat()),readFloat(),readFloat(),readFloat(),readFloat())
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
-            d.writeInt(4);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
+            d.writeInt(5);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
             for(role in book.roles){
                 d.writeUTF(role.id);d.writeUTF(role.name)
                 d.writeInt(role.cover.size);d.write(role.cover)
@@ -57,11 +65,11 @@ internal object RoleCodec {
                 role.tuning.offsets.forEach{d.writeByte(it)}
                 role.tuning.guidance.forEach{d.writeByte(it)}
                 d.writeByte(role.targets.size)
-                for(photo in role.targets){
-                    d.photo(photo.info);d.writeByte(photo.view.code)
-                    with(photo.shape){d.writeFloat(width);d.writeFloat(jaw);d.writeFloat(eyes);d.writeFloat(nose)}
-                    d.writeFloat(photo.light);d.writeFloat(photo.texture)
-                    d.writeFloat(photo.warmth);d.writeFloat(photo.contrast)
+                role.targets.forEach{d.measurement(it)}
+                d.writeByte(role.pairs.size)
+                for(pair in role.pairs){
+                    d.measurement(pair.original);d.measurement(pair.beauty)
+                    d.writeFloat(pair.pose.side);d.writeFloat(pair.pose.pitch)
                 }
             }
         }
@@ -69,7 +77,7 @@ internal object RoleCodec {
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
         val version=d.readInt()
-        require(version in 1..4)
+        require(version in 1..5)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -90,11 +98,11 @@ internal object RoleCodec {
             }
             if(version<=3)Role(id,name,cover,photos) else {
                 val tuning=RoleTuning(List(6){d.readByte().toInt()},List(4){d.readUnsignedByte()})
-                val targets=List(d.readUnsignedByte().also{require(it<=MAX_TARGETS)}){
-                    TargetPhoto(d.photo(),d.view(),Proportions(d.readFloat(),d.readFloat(),d.readFloat(),d.readFloat()),
-                        d.readFloat(),d.readFloat(),d.readFloat(),d.readFloat())
+                val targets=List(d.readUnsignedByte().also{require(it<=MAX_TARGETS)}){d.measurement()}
+                val pairs=if(version<5)emptyList() else List(d.readUnsignedByte().also{require(it<=MAX_PAIRS)}){
+                    PhotoPair(d.measurement(),d.measurement(),ViewPose(d.readFloat(),d.readFloat()))
                 }
-                Role(id,name,cover,photos,tuning,targets)
+                Role(id,name,cover,photos,tuning,targets,pairs)
             }
         }
         require(d.available()==0)

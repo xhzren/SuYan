@@ -50,12 +50,14 @@ class RoleDetailsActivity:Activity(){
             return
         }
         val role=book?.roles?.find{it.id==intent.getStringExtra("id")}?:return finish()
-        val total=role.photos.size+role.targets.size
+        val total=role.photos.size+role.targets.size+role.pairs.size
         index=index.coerceIn(0 until total)
         val ref=role.photos.getOrNull(index)
         val targetIndex=index-role.photos.size
         val target=role.targets.getOrNull(targetIndex)
-        val info=ref?.info?:target?.info
+        val pairIndex=targetIndex-role.targets.size
+        val pair=role.pairs.getOrNull(pairIndex)
+        val info=ref?.info?:target?.info?:pair?.beauty?.info
         val page=row(true)
         root.addView(page,FrameLayout.LayoutParams(minOf(dp(540),resources.displayMetrics.widthPixels),F,Gravity.CENTER))
         val bar=page.put(row(),F,58)
@@ -73,9 +75,20 @@ class RoleDetailsActivity:Activity(){
         }
         nav.gap(16)
         step(-1,"上一张")
-        val caption=if(ref!=null)"身份照 ${index+1} / ${role.photos.size}" else "目标照 ${targetIndex+1} / ${role.targets.size}"
+        val caption=when{
+            ref!=null->"身份照 ${index+1} / ${role.photos.size}"
+            target!=null->"目标照 ${targetIndex+1} / ${role.targets.size}"
+            else->"配对 ${pairIndex+1} / ${role.pairs.size}"
+        }
         nav.put(label(caption,14,paper,true).apply{
-            if(role.targets.isNotEmpty())tap{index=if(target!=null)0 else role.photos.size;render()}
+            if(total>role.photos.size)tap{
+                index=when{
+                    ref!=null->role.photos.size
+                    target!=null && role.pairs.isNotEmpty()->role.photos.size+role.targets.size
+                    else->0
+                }
+                render()
+            }
         },0,46,1f)
         step(1,"下一张")
         nav.gap(16)
@@ -92,18 +105,39 @@ class RoleDetailsActivity:Activity(){
         photo.addView(image,F,F)
         val hint=label("正在读取…",13,dim)
         photo.addView(hint,FrameLayout.LayoutParams(F,dp(32),Gravity.BOTTOM))
-        if(info!=null){
-            RoleStore.preview(info){bitmap->
-                if(!isDestroyed && !isFinishing && page.parent===root){
+        var request=0
+        fun display(source:PhotoInfo){
+            val id=++request
+            image.setImageDrawable(null)
+            hint.text="正在读取…";hint.visibility=View.VISIBLE
+            RoleStore.preview(source){bitmap->
+                if(!isDestroyed && !isFinishing && page.parent===root && id==request){
                     if(bitmap==null)hint.text="预览图不可用，参考数据仍保留"
                     else{image.setImageBitmap(bitmap);hint.visibility=View.GONE}
                 }
             }
-        }else if(index==0){
+        }
+        if(info!=null)display(info) else if(index==0){
             image.setImageBitmap(BitmapFactory.decodeByteArray(role.cover,0,role.cover.size))
             hint.text="旧版仅保存了首张照片的裁剪头像"
         }else hint.text="旧版未保存这张参考图"
 
+        if(pair!=null){
+            val switch=body.put(row(),F,56)
+            val source=switch.put(label("原照",14,dim,true),0,40,1f)
+            switch.gap(10)
+            val beauty=switch.put(label("美颜照",14,accent,true),0,40,1f)
+            fun show(after:Boolean){
+                source.setTextColor(if(after)dim else accent)
+                beauty.setTextColor(if(after)accent else dim)
+                display(if(after)pair.beauty.info else pair.original.info)
+            }
+            source.tap(tile,16){show(false)}
+            beauty.tap(tile,16){show(true)}
+            body.put(label(pair.summary(),14,paper).apply{
+                isSingleLine=false;gravity=Gravity.START;setLineSpacing(dp(4).toFloat(),1f)
+            },F)
+        }
         if(legacy)body.put(label("在角色库点「••• → 补充参考照或补回旧图」，重新选择当时的同一张照片。",13,accent).apply{
             setSingleLine(false);gravity=Gravity.START;setPadding(0,dp(10),0,0)
         },F)
@@ -116,16 +150,24 @@ class RoleDetailsActivity:Activity(){
             line.put(label(title,14,dim));line.gap()
             line.put(label(value,14,paper,true))
         }
-        val view=ref?.view?:requireNotNull(target).view
+        val view=ref?.view?:target?.view?:requireNotNull(pair).pose.category
         stat("姿态分类",if(view==ViewKind.UNKNOWN)"旧版未记录" else view.title)
         if(ref!=null)stat("与首张的余弦相似度",if(index==0)"首张基准" else
             String.format(Locale.ROOT,"%.3f",cosine(ref.vector,role.photos.first().vector)))
-        if(info!=null){
+        if(info!=null && pair==null){
             stat("分析图尺寸","${info.width} × ${info.height} px")
             stat("两眼外眼角间距","${info.eyeSpan.roundToInt()} px")
             stat("画面内轮廓点","${contour.size-info.missed} / ${contour.size}")
         }
         if(ref!=null){
+            val angles=role.photos.map{it.view}.distinct().count{it!=ViewKind.UNKNOWN}
+            stat("脸型模板",if(angles==0)"旧参考" else "${role.photos.size} 张 · $angles 个角度")
+            stat("美颜参考",when{
+                role.tuning.guidance.all{it==0}->"通用智能"
+                role.pairs.isNotEmpty()->"随姿势匹配 · ${role.pairs.size} 组"
+                role.targets.isNotEmpty()->"目标照 · ${role.targets.size} 张"
+                else->"通用智能"
+            })
             stat("人脸特征","${ref.vector.size} 维")
             stat("三维关键点","${ref.xyz.size/3} 个")
         }
@@ -139,20 +181,24 @@ class RoleDetailsActivity:Activity(){
             stat("明暗跨度",value(target.contrast))
         }
         body.gap(14)
-        val note=if(ref!=null)"首张身份照为匹配基准。相似度不代表识别成功率。"
+        val note=if(pair!=null)"配对只学习同一画面的变化，不参与身份识别。"
+            else if(ref!=null)"首张身份照为匹配基准。相似度不代表识别成功率。"
             else "目标照仅用于估算美颜参数，亮度和纹理受光线、压缩影响。"
-        body.put(label(note+if(role.targets.isEmpty())" 在角色库点「•••」可添加目标照。" else " 点上方照片编号切换身份照和目标照。",13,dim).apply{
+        body.put(label(note+if(role.targets.isEmpty() && role.pairs.isEmpty())" 当前使用通用智能美颜和手动调节。" else " 点上方编号可切换类别。",13,dim).apply{
             setSingleLine(false);gravity=Gravity.START;setLineSpacing(dp(4).toFloat(),1f)
         },F)
         if(index>0){
             body.gap(16)
             val at=index
-            body.put(label("移除这张照片",14,accent,true).tap(plum,20){
+            body.put(label(if(pair!=null)"移除这组配对" else "移除这张照片",14,accent,true).tap(plum,20){
                 AlertDialog.Builder(this).setTitle("移除 $caption？")
-                    .setMessage("该照片的预览与分析数据将从此角色中删除。")
+                    .setMessage(if(pair!=null)"将删除两张预览图和配对学习数据。" else "该照片的预览与分析数据将从此角色中删除。")
                     .setPositiveButton("移除"){_,_->
-                        val next=if(ref!=null)role.copy(photos=role.photos.filterIndexed{i,_->i!=at})
-                            else role.copy(targets=role.targets.filterIndexed{i,_->i!=targetIndex})
+                        val next=when{
+                            ref!=null->role.copy(photos=role.photos.filterIndexed{i,_->i!=at})
+                            target!=null->role.copy(targets=role.targets.filterIndexed{i,_->i!=targetIndex})
+                            else->role.copy(pairs=role.pairs.filterIndexed{i,_->i!=pairIndex})
+                        }
                         save(book,next)
                     }.setNegativeButton("取消",null).show()
             },F,44)
@@ -191,7 +237,7 @@ class RoleDetailsActivity:Activity(){
         group("在当前风格上加减，仅对本角色生效。")
         RoleTuning.knobs.forEachIndexed{i,k->slider(k.label,role.tuning.offsets[i],-50)}
         panel.gap(10)
-        group("目标照参考强度 · ${role.targets.size} 张。没有目标照时不生效，全部设为 0 可停用参考。")
+        group("参考强度 · ${role.targets.size} 张目标照 · ${role.pairs.size} 组配对。按姿势自动调整，全部设为 0 可停用参考。")
         RoleTuning.labels.forEachIndexed{i,title->slider(title,role.tuning.guidance[i],0)}
         val dialog=AlertDialog.Builder(this).setTitle(role.name+" · 专属调节")
             .setView(ScrollView(this).apply{addView(panel,F,W)})

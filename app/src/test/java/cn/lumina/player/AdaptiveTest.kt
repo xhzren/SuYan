@@ -88,7 +88,12 @@ class AdaptiveTest {
         val tuning=RoleTuning(listOf(-50,50,-12,25,0,12),listOf(100,0,36,70))
         val next=role.copy(tuning=tuning,targets=listOf(target))
         val book=Catalog(listOf(next),next.id)
-        val copy=RoleCodec.decode(RoleCodec.encode(book))
+        val bytes=RoleCodec.encode(book)
+        val v4=bytes.copyOf(bytes.size-1).apply{this[3]=4}
+        val legacy=RoleCodec.decode(v4)
+        assertEquals(listOf(target),legacy.current!!.targets)
+        assertEquals(tuning,legacy.current!!.tuning)
+        val copy=RoleCodec.decode(RoleCodec.encode(legacy))
         assertEquals(book.pictures,copy.pictures)
         assertEquals(2,book.pictures.size)
         val current=copy.current!!

@@ -497,11 +497,14 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
 
     private var lastSource:Controls?=null
     private var lastRole:Role?=null
+    private var lastPose:ViewPose?=null
     private var personalized:Controls?=null
-    private fun controls(src:Controls,role:Role?):Controls {
-        if(src!==lastSource || role!==lastRole){
-            lastSource=src;lastRole=role
-            personalized=if(role==null)src else src.copy(look=role.personalize(src.look))
+    private fun controls(src:Controls,role:Role?,pose:ViewPose?):Controls {
+        if(role==null || pose==null)return src
+        if(src!==lastSource || role!==lastRole || pose!=lastPose){
+            lastSource=src;lastRole=role;lastPose=pose
+            val look=role.personalize(src.look,pose)
+            personalized=if(look===src.look)src else src.copy(look=look)
         }
         return requireNotNull(personalized)
     }
@@ -509,7 +512,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val t=st?:return
         val clock=SystemClock.uptimeMillis()
         val book=RoleStore.book
-        val id=epoch;val c=controls(strength,book?.current);val playerRunning=running
+        val id=epoch;val c=strength;val playerRunning=running
         val live=capture
         val next=requestedDebug
         val debugChanged=next!=debug
@@ -634,13 +637,14 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val roleSkin=finder.roles.matteFor(data?.match?.token,target)
         fun general(i:Int)=if(segment && data?.match==null)
             face.visibleTracks[i]?.slot?.at(target) else null
+        val adjusted=controls(c,book?.current,data?.match?.pose)
         val last=shownControls
         val smartChanged=flags!=face.enhancements
         face.enhancements=flags
         if(smartChanged){pairValid=false;model?.reset()}
         if(!smartChanged && !debugChanged && !moving && outputValid && (roleSkin?:general(0))===uploaded &&
            general(1)===uploadedExtra && data===shownData && last!=null &&
-           last.look==c.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
+           last.look==adjusted.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
         val targetGuide=if(frames.usePrevious)olderGuide else guide
@@ -650,16 +654,16 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             (!inPlace || data.faces.isNotEmpty()) &&
             data.guide.sameStill(targetGuide)
         val valid=analyze && data!=null && face.update(data,if(unchanged)data.time else target,
-            w,h,c.effective,if(unchanged)data.guide else targetGuide)
+            w,h,adjusted.effective,if(unchanged)data.guide else targetGuide)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx
         // Resolve masks after track sorting, not in detector output order.
         val skin=roleSkin?:general(0)
-        paint(out[shownIdx],c,valid,input,skin,general(1),target)
+        paint(out[shownIdx],adjusted,valid,input,skin,general(1),target)
         shownFaces=if(valid)face.nf else 0
         shownSkin=if(valid)skin else null
-        shownRaw=input.tex;shownControls=c;shownData=data
+        shownRaw=input.tex;shownControls=adjusted;shownData=data
         outputValid=true
         displayed=target
         var middle=false

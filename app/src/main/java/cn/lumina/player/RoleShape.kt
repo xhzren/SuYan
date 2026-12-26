@@ -74,24 +74,26 @@ internal fun List<ReferenceFace>.importSlot(candidate:ReferenceFace):Int {
 }
 
 internal data class Role(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>,
-                         val tuning:RoleTuning=RoleTuning(),val targets:List<TargetPhoto> = emptyList()){
-    init{require(photos.size in 1..MAX_PHOTOS && targets.size<=MAX_TARGETS)}
-    fun personalize(base:Look)=tuning.apply(base,photos,targets)
-    private fun average(refs:List<ReferenceFace>)=RoleShape(FloatArray(3*MESH_SIZE){i->
-        refs.sumOf{it.xyz[i].toDouble()}.toFloat()/refs.size
-    })
-    private val shape=average(photos)
+                         val tuning:RoleTuning=RoleTuning(),val targets:List<TargetPhoto> = emptyList(),
+                         val pairs:List<PhotoPair> = emptyList()){
+    init{require(photos.size in 1..MAX_PHOTOS && targets.size<=MAX_TARGETS && pairs.size<=MAX_PAIRS)}
+    fun personalize(base:Look,pose:ViewPose=ViewPose(0f,0f))=tuning.apply(base,photos,targets,pairs,pose)
+    private val template=RoleShape.fuse(photos)
+    private val shape=RoleShape(template)
     private val views=photos.groupBy{it.view}.filter{(view,refs)->
         view!=ViewKind.UNKNOWN && refs.size<photos.size
-    }.mapValues{average(it.value)}
+    }.mapValues{(_,refs)->
+        val local=RoleShape.fuse(refs)
+        // A single oblique photo must not pull a cheek away from consensus.
+        RoleShape(FloatArray(local.size){i->template[i]+(local[i]-template[i]).coerceIn(-.045f,.045f)})
+    }
     fun score(vector:FloatArray)=photos.maxOf{cosine(it.vector,vector)}
 
     // Mix bounded corrections continuously instead of switching templates when
     // the nearest view changes. Recognition still checks every reference.
-    fun project(p:FloatArray,w:Int,h:Int):FloatArray {
+    fun project(p:FloatArray,w:Int,h:Int,pose:ViewPose=ViewPose.from(p,w,h)):FloatArray {
         val base=shape.project(p,w,h)
         if(views.isEmpty())return base
-        val pose=ViewPose.from(p,w,h)
         val out=base.copyOf()
         var total=1f
         for((kind,template) in views){
@@ -117,10 +119,45 @@ private data class V3(val x:Float,val y:Float,val z:Float){
 }
 
 // MediaPipe reports relative Z in units of image width. Register each view in
-// a common head coordinate system before averaging, never average screen XY.
+// a common head coordinate system before fusion, never average screen XY.
 internal class RoleShape(private val xyz:FloatArray){
     companion object {
         private val anchors=intArrayOf(33,133,362,263,168,6,197,1,4,98,327,127,356,93,323,10,151,116,345)
+        // Limit the influence of repeated poses and outlying coordinates.
+        // Work in eye-span units after removing camera rotation and scale.
+        fun fuse(refs:List<ReferenceFace>):FloatArray {
+            if(refs.size==1)return refs.first().xyz
+            val groups=refs.groupBy{it.view}.values
+            val n=refs.size
+            val samples=FloatArray(n)
+            val weights=refs.map{ref->
+                val q=ref.info?.let{
+                    (.45f+.55f*(it.eyeSpan/110f).coerceAtMost(1f))*(1f-it.missed/18f).coerceAtLeast(.25f)
+                }?:.7f
+                q/refs.count{it.view==ref.view}
+            }
+            fun median(size:Int):Float{
+                samples.sort(0,size)
+                return (samples[size/2]+samples[(size-1)/2])*.5f
+            }
+            val centres=FloatArray(groups.size)
+            return FloatArray(3*MESH_SIZE){i->
+                groups.forEachIndexed{g,group->
+                    group.forEachIndexed{j,ref->samples[j]=ref.xyz[i]}
+                    centres[g]=median(group.size)
+                }
+                centres.copyInto(samples)
+                val centre=median(groups.size)
+                var sum=0f;var norm=0f
+                for(j in refs.indices){
+                    val delta=refs[j].xyz[i]-centre
+                    val weight=weights[j]/(1f+delta*delta/(.06f*.06f))
+                    sum+=weight*delta;norm+=weight
+                }
+                centre+sum/norm
+            }
+        }
+
         fun canonical(xyz:FloatArray):FloatArray {
             fun at(i:Int)=V3(xyz[3*i],xyz[3*i+1],xyz[3*i+2])
             val mid=(at(33)+at(263))*.5f

@@ -193,7 +193,9 @@ class RoleTest {
         val photo=ReferenceFace(vector(0),RoleShape.canonical(model()),ViewKind.DOWN)
         val role=Role("one","甲",byteArrayOf(42),listOf(photo))
         val encoded=RoleCodec.encode(Catalog(listOf(role),role.id))
-        val version3=encoded.copyOf(encoded.size-11).apply{this[3]=3}
+        val version4=encoded.copyOf(encoded.size-1).apply{this[3]=4}
+        assertTrue(RoleCodec.decode(version4).current!!.pairs.isEmpty())
+        val version3=version4.copyOf(version4.size-11).apply{this[3]=3}
         assertEquals(ViewKind.DOWN,RoleCodec.decode(version3).current!!.photos.single().view)
         val version2=version3.copyOf(version3.size-1).apply{this[3]=2}
         val previous=RoleCodec.decode(version2).current!!

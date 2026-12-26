@@ -60,13 +60,25 @@ internal data class RoleTuning(
 
     // Solve relative to the subject's own canonical shape. Bound corrections
     // so a wide lens or expression in a target cannot dictate a new face.
-    fun apply(base:Look,identity:List<ReferenceFace>,targets:List<TargetPhoto>):Look {
-        if(offsets.all{it==0} && (targets.isEmpty() || guidance.all{it==0}))return base
+    fun apply(base:Look,identity:List<ReferenceFace>,targets:List<TargetPhoto>,
+              pairs:List<PhotoPair> = emptyList(),pose:ViewPose=ViewPose(0f,0f)):Look {
+        if(offsets.all{it==0} && ((targets.isEmpty() && pairs.isEmpty()) || guidance.all{it==0}))return base
         val v=base.values()
-        fun add(k:Knob,d:Float){v[k.ordinal]+=d}
+        // Only reduce the role-specific geometry. The common style, the
+        // adaptive renderer and the user's total-strength slider stay intact.
+        val geometry=1f-.55f*pose.side*pose.side-.25f*pose.pitch*pose.pitch
+        fun add(k:Knob,d:Float){
+            val factor=when(k){
+                Knob.SLIM,Knob.JAW,Knob.NOSE,Knob.EYES->geometry
+                else->1f
+            }
+            v[k.ordinal]+=d*factor
+        }
+        val weights=FloatArray(pairs.size){pairs[it].weight(pose)}
+        val confidence=weights.maxOrNull()?:0f
+        val (face,features,skin,light)=guidance.map{it*.01f*(1f-confidence)}
         if(targets.isNotEmpty()){
             val neutral=identity.mapNotNull{Proportions.photo(it.xyz)}
-            val (face,features,skin,light)=guidance.map{it*.01f}
             fun aim(metric:(TargetPhoto)->Float)=targets.map(metric).average().toFloat()
             if(neutral.isNotEmpty()){
                 fun shift(metric:(Proportions)->Float)=neutral.map(metric).average().toFloat()-aim{metric(it.shape)}
@@ -84,6 +96,22 @@ internal data class RoleTuning(
             towards(Knob.CIRCLES,.37f+aim{it.light}*.47f,light)
             if(base.makeup.contour!=ContourStyle.NONE)
                 towards(Knob.CONTOUR,aim{it.contrast}*2.7f,light)
+        }
+        if(confidence>0f){
+            val norm=weights.sum()
+            for(knob in Knob.entries){
+                val group=when(knob){
+                    Knob.SLIM,Knob.JAW->0
+                    Knob.EYES,Knob.NOSE->1
+                    Knob.SMOOTH,Knob.RED->2
+                    Knob.LIGHT->3
+                    Knob.CONTOUR->if(base.makeup.contour==ContourStyle.NONE)continue else 3
+                    else->continue
+                }
+                var delta=0f
+                for(i in weights.indices)delta+=pairs[i].delta[knob.ordinal]*weights[i]
+                add(knob,delta/norm*confidence*guidance[group]*.01f)
+            }
         }
         for((i,knob) in knobs.withIndex())add(knob,offsets[i]*.01f)
         return Look.from(v,base.finish,base.makeup)

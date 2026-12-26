@@ -28,14 +28,18 @@ class RoleActivity:Activity(){
     private var busy=false
     private var pendingId:String?=null
     private var pendingName=""
-    private var pendingTarget=false
+    private enum class Import { PHOTOS, TARGETS, VIDEO, BEFORE, AFTER }
+    private var mode=Import.PHOTOS
+    private var original:Uri?=null
+    private var cancelImport:(()->Unit)?=null
     private val ready get()=!isDestroyed && !isFinishing
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         pendingId=state?.getString("id")
-        pendingTarget=state?.getBoolean("target")?:false
+        mode=Import.entries.getOrNull(state?.getInt("mode")?:0)?:Import.PHOTOS
+        original=state?.getString("original")?.let(Uri::parse)
         pendingName=state?.getString("name").orEmpty()
         root=FrameLayout(this).apply{setBackgroundColor(ink)}
         setContentView(root)
@@ -53,12 +57,16 @@ class RoleActivity:Activity(){
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)
-        out.putBoolean("target",pendingTarget)
+        out.putInt("mode",mode.ordinal)
+        out.putString("original",original?.toString())
         out.putString("id",pendingId);out.putString("name",pendingName)
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){
         super.onConfigurationChanged(newConfig)
         if(!busy)render()
+    }
+    override fun onBackPressed(){
+        cancelImport?.invoke()?:super.onBackPressed()
     }
     override fun onDestroy(){
         RoleStore.unwatch(changed);worker.shutdownNow();super.onDestroy()
@@ -113,7 +121,7 @@ class RoleActivity:Activity(){
         card.put(note(if(selected!=null)"播放器和悬浮美颜只处理选中的角色。未匹配时显示原画。"
             else "选中一个角色后，播放器和悬浮美颜将只处理该角色。"),F)
         card.gap(8)
-        card.put(note("无需目标照也能完整美颜。点「详情」专属调节，或点「•••」添加同一人的美颜目标照。"),F)
+        card.put(note("没有目标照时自动使用通用智能美颜。点「•••」可从视频补图，或用同一画面的原照和美颜照配对学习。"),F)
         list.gap(22)
         val title=list.put(row(),F,36)
         title.put(label("我的角色",16,paper,true));title.gap(8);title.put(label(book.roles.size.toString(),13,dim))
@@ -124,8 +132,8 @@ class RoleActivity:Activity(){
             empty.background=shape(tile,20)
             empty.setPadding(dp(20),dp(23),dp(20),dp(20))
             empty.put(symbol("role","创建角色",accent,42),60,58)
-            empty.put(label("从一张正脸照开始",18,paper,true),F,40)
-            empty.put(note("先选清晰单人照，再补充侧脸、低头或侧躺照。会自动尝试转正，尽量保留双眼、鼻尖和嘴角。"),F)
+            empty.put(label("从照片或视频开始",18,paper,true),F,40)
+            empty.put(note("选择清晰单人照片，或从单人转头视频中自动挑选多个角度。保存前可以检查视频候选。"),F)
             empty.gap(20)
             empty.put(label("创建第一个角色",15,ink,true).tap(accent,24){editName(null)},F,48)
         }
@@ -149,7 +157,7 @@ class RoleActivity:Activity(){
             text.put(label(role.name,16,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},F,30)
             val kinds=role.photos.map{it.view}.distinct().filter{it!=ViewKind.UNKNOWN}
             val views=kinds.joinToString(" · "){it.title}
-            text.put(label("${role.photos.size} 身份 · ${role.targets.size} 目标  $views",12,dim).apply{
+            text.put(label("${role.photos.size} 身份 · ${role.targets.size} 目标 · ${role.pairs.size} 配对  $views",12,dim).apply{
                 gravity=Gravity.CENTER_VERTICAL;ellipsize=android.text.TextUtils.TruncateAt.END
             },F,22)
             select.put(label(if(on)"✓ 已选" else "选用",13,if(on)accent else paper,true),60,40)
@@ -159,19 +167,26 @@ class RoleActivity:Activity(){
             list.gap(10)
         }
         list.gap(16)
-        list.put(note("请只使用本人或已获授权的照片。身份与目标照缩略图、肤质和光影统计、专属调节、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(note("请只使用本人或已获授权的照片和视频。身份照、目标照和配对缩略图、肤质和光影统计、专属调节、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
     }
     private fun manage(role:Role){
         val counts=role.photos.groupingBy{it.view}.eachCount().entries
             .joinToString("、"){"${it.key.title} ${it.value}"}
         AlertDialog.Builder(this).setTitle("${role.name} · $counts")
-            .setItems(arrayOf(if(role.photos.any{it.info==null})"补充参考照或补回旧图" else "补充参考照","添加美颜目标照","重命名","删除角色")){_,choice->
+            .setItems(arrayOf(if(role.photos.any{it.info==null})"补充参考照或补回旧图" else "补充参考照","从视频补充身份照","配对学习 · 原照和美颜照","添加美颜目标照","重命名","删除角色")){_,choice->
                 when(choice){
                     0->pick(role,role.name)
-                    1->AlertDialog.Builder(this).setTitle("美颜目标照 · 可选")
+                    1->pick(role,role.name,Import.VIDEO)
+                    2->{
+                        if(role.pairs.size>=MAX_PAIRS)return@setItems alert("配对已满","请先在详情中移除一组。")
+                        AlertDialog.Builder(this).setTitle("配对学习 · 第一步")
+                            .setMessage("先选一张原照，再选这张原照美颜后的版本。可分别添加正面、侧脸或低头等角度，最多 8 组。两张照片仅用于学习差异。")
+                            .setNegativeButton("取消",null).setPositiveButton("选择原照"){_,_->pick(role,role.name,Import.BEFORE)}.show()
+                    }
+                    3->AlertDialog.Builder(this).setTitle("美颜目标照 · 可选")
                         .setMessage("选同一个人美颜后的清晰正面照，最多 3 张。仅估算脸型、五官、肤质和光影参数，不参与播放识别。")
-                        .setNegativeButton("取消",null).setPositiveButton("选择照片"){_,_->pick(role,role.name,true)}.show()
-                    2->editName(role)
+                        .setNegativeButton("取消",null).setPositiveButton("选择照片"){_,_->pick(role,role.name,Import.TARGETS)}.show()
+                    4->editName(role)
                     else->{
                         val book=RoleStore.book?:return@setItems
                         val hint=if(book.current===role)"\n删除后会恢复为全部人脸。" else ""
@@ -194,36 +209,58 @@ class RoleActivity:Activity(){
         val dialog=AlertDialog.Builder(this).setTitle(if(role==null)"创建角色" else "重命名")
             .setView(box).setNegativeButton("取消",null)
             .setPositiveButton(if(role==null)"选择照片" else "保存",null)
-        if(role==null)dialog.setMessage("可多选 1–${MAX_PHOTOS} 张单人照。第一张有效照片作为头像和匹配参考，推荐正脸。建档成功后自动选用。")
+        if(role==null)dialog.setMessage("可选 1–12 张单人照，或自动筛选单人视频。首张为身份基准，保存后自动选用。")
+            .setNeutralButton("从视频筛选",null)
         val shown=dialog.show()
-        shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+        fun submit(source:Import){
             val name=input.text.toString().trim()
             if(name.isEmpty() || book.roles.any{it!==role && it.name==name}){
-                input.error="请输入不重复的角色名称";return@setOnClickListener
+                input.error="请输入不重复的角色名称";return
             }
             shown.dismiss()
-            if(role==null)pick(null,name)
+            if(role==null)pick(null,name,source)
             else save(book,book.save(role.copy(name=name),false))
         }
+        shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{submit(Import.PHOTOS)}
+        if(role==null)shown.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{submit(Import.VIDEO)}
     }
-    private fun pick(role:Role?,name:String,target:Boolean=false){
-        if(target && role?.targets?.size==MAX_TARGETS)return alert("目标照已满","请先在详情中移除一张。")
-        pendingTarget=target
-        if(!target && role!=null && role.photos.size==MAX_PHOTOS && role.photos.all{it.info!=null}){alert("参考照已满","每个角色最多保存 12 张参考照。");return}
+    private fun pick(role:Role?,name:String,source:Import=Import.PHOTOS){
+        if(source==Import.TARGETS && role?.targets?.size==MAX_TARGETS)return alert("目标照已满","请先在详情中移除一张。")
+        if(role!=null && role.photos.size==MAX_PHOTOS && (source==Import.VIDEO ||
+            source==Import.PHOTOS && role.photos.all{it.info!=null})){
+            alert("参考照已满","每个角色最多保存 12 张身份照。");return
+        }
+        original=null
+        mode=source
         pendingName=name;pendingId=role?.id
+        chooseFile()
+    }
+    private fun chooseFile(){
         try{
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
-                type="image/*";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+                type=if(mode==Import.VIDEO)"video/*" else "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE,mode==Import.PHOTOS || mode==Import.TARGETS)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             },101)
-        }catch(_:ActivityNotFoundException){alert("无法选择照片","请启用系统文件选择器。")}
+        }catch(_:ActivityNotFoundException){alert("无法选择文件","请启用系统文件选择器。")}
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode!=101 || resultCode!=RESULT_OK || data==null || pendingName.isBlank())return
+        if(requestCode!=101 || pendingName.isBlank())return
+        if(resultCode!=RESULT_OK || data==null){original=null;return}
         val uris=linkedSetOf<Uri>()
         data.clipData?.let{clip->repeat(clip.itemCount){clip.getItemAt(it).uri?.let(uris::add)}}
         data.data?.let(uris::add)
+        if(uris.isEmpty())return
+        if(mode==Import.BEFORE){
+            original=uris.first()
+            AlertDialog.Builder(this).setTitle("配对学习 · 第二步")
+                .setMessage("请选择刚才那张原照美颜后的版本，保留相同角度、表情和构图。")
+                .setNegativeButton("取消"){_,_->original=null}
+                .setPositiveButton("选择美颜照"){_,_->mode=Import.AFTER;chooseFile()}.show()
+            return
+        }
         importPhotos(uris.toList())
     }
     private fun importPhotos(uris:List<Uri>){
@@ -234,7 +271,14 @@ class RoleActivity:Activity(){
         }
         val old=book.roles.firstOrNull{it.id==pendingId}
         if(pendingId!=null && old==null)return
-        val target=pendingTarget
+        if(mode==Import.VIDEO || mode==Import.AFTER){
+            val before=original
+            original=null
+            if(mode==Import.AFTER && (before==null || old==null))return alert("请重新选择","未找到对应原照")
+            analyze(book,old,uris.first(),before)
+            return
+        }
+        val target=mode==Import.TARGETS
         val room=if(target)MAX_TARGETS-(old?.targets?.size?:0) else MAX_PHOTOS-(old?.photos?.count{it.info!=null}?:0)
         if(uris.size !in 1..room)return alert("请选择 1 至 ${room} 张照片","每个角色最多 12 张身份照和 3 张目标照。")
         val name=pendingName
@@ -254,6 +298,56 @@ class RoleActivity:Activity(){
                 }
             }
         }
+    }
+    private fun analyze(book:Catalog,old:Role?,uri:Uri,before:Uri?){
+        val name=pendingName
+        val status=loading(if(before==null)"正在读取视频…" else "正在比对原照与美颜照…")
+        val parent=status.parent as LinearLayout
+        fun active()=ready && parent.parent===root
+        fun discard(){cancelImport=null;busy=false;render()}
+        fun review(title:String,hint:String):RoleReview{
+            root.removeAllViews()
+            val page=RoleReview(this,title,hint,::discard)
+            root.addView(page,FrameLayout.LayoutParams(minOf(dp(520),resources.displayMetrics.widthPixels),F,Gravity.CENTER))
+            cancelImport=::discard
+            return page
+        }
+        fun commit(data:Enrollment){
+            cancelImport=null
+            save(book,book.save(data.role,old==null),images=data.images)
+        }
+        val job=worker.submit{
+            try{
+                if(before!=null){
+                    val data=RoleImport.pair(applicationContext,requireNotNull(old),before,uri)
+                    runOnUiThread{if(active()){
+                        review("配对学习 · $name","请核对左侧原照和右侧美颜照。下方为估算的主要变化，实际效果随姿势和参考强度调整。")
+                            .pair(data.role.pairs.last(),data.images){commit(data)}
+                    }}
+                }else{
+                    val choices=RoleImport.video(applicationContext,uri,old){i,n->
+                        runOnUiThread{if(active())status.text="筛选单人画面  $i / $n"}
+                    }
+                    runOnUiThread{if(active()){
+                        val hint=if(old==null)"首张作为身份基准。若选错人物请取消，换用单人片段。"
+                            else "只保留与该角色匹配的清晰角度。"
+                        review("视频选片 · $name",hint+" 可取消勾选，确认后才写入角色库。")
+                            .choices(choices,old==null){selection->
+                                commit(RoleImport.fromChoices(name,old,selection))
+                            }
+                    }}
+                }
+            }catch(_:InterruptedException){ /* Cancel or activity destruction. */ }
+            catch(e:Throwable){
+                runOnUiThread{if(active()){
+                    discard()
+                    alert("未保存",(e as? PhotoProblem)?.message?:"无法分析，请换用本机可读取的文件。")
+                }}
+            }
+        }
+        cancelImport={job.cancel(true);discard()}
+        parent.gap(18)
+        parent.put(label("取消",15,accent,true).tap(plum){cancelImport?.invoke()},120,46)
     }
     private fun loading(message:String):TextView {
         busy=true;root.removeAllViews()

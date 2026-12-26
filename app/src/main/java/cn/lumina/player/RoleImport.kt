@@ -3,6 +3,7 @@ package cn.lumina.player
 import android.content.Context
 import android.graphics.*
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import com.google.mediapipe.framework.image.BitmapImageBuilder
@@ -61,6 +62,80 @@ internal object RoleImport {
         return ByteArrayOutputStream().also{small.compress(Bitmap.CompressFormat.JPEG,87,it)}.toByteArray()
     }
 
+    private class Shot(val ref:ReferenceFace,val pose:ViewPose,val jpeg:ByteArray,val avatar:ByteArray,
+                       val quality:Float,val measured:MeasuredPhoto?)
+
+    private class Scanner(val model:IdentityModel,val detector:FaceLandmarker){
+        private var buffer=direct(0)
+
+        fun analyze(decoded:Bitmap,video:Boolean=false,measure:Boolean=false):Shot {
+            val bmp=if(decoded.config==Bitmap.Config.ARGB_8888)decoded
+                else decoded.copy(Bitmap.Config.ARGB_8888,false)?:throw PhotoProblem("图片无法解码")
+            val w=bmp.width;val h=bmp.height
+            // The MPImage owns its bitmap until close. Keep only small JPEGs
+            // and measurements between frames, and reuse the RGBA scratch area.
+            return BitmapImageBuilder(bmp).build().use{image->
+                fun detect(input:com.google.mediapipe.framework.image.MPImage)=
+                    detector.detect(input).faceLandmarks().map{points->
+                        FloatArray(3*min(MESH_SIZE,points.size)).also{a->
+                            for(i in 0 until a.size/3){
+                                val q=points[i]
+                                a[3*i]=q.x();a[3*i+1]=q.y();a[3*i+2]=q.z()
+                            }
+                        }
+                    }
+                val full=PhotoView(0,0,w,h)
+                val face=if(video){
+                    // Skip ambiguous frames. Never search a single-person
+                    // patch inside a group shot during unattended sampling.
+                    val raw=detect(image).singleOrNull()?:throw PhotoProblem("需要单人画面")
+                    if(raw.size<3*MESH_SIZE)throw PhotoProblem("关键点不完整")
+                    full.project(raw,w,h).also{it.problem(w,h)?.let{problem->throw PhotoProblem(problem)}}
+                }else PhotoSearch.find(w,h){view->
+                    if(view==full)detect(image) else {
+                        val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
+                        val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
+                        BitmapImageBuilder(patch).build().use{detect(it)}
+                    }
+                }
+                val p=face.p
+                if(buffer.capacity()<bmp.byteCount)buffer=direct(bmp.byteCount)
+                buffer.clear()
+                bmp.copyPixelsToBuffer(buffer)
+                if(bmp.rowBytes!=w*4){
+                    val row=ByteArray(w*4)
+                    for(y in 1 until h){
+                        buffer.position(y*bmp.rowBytes);buffer.get(row)
+                        buffer.position(y*w*4);buffer.put(row)
+                    }
+                }
+                buffer.rewind()
+                var quality=1f
+                val vector=model.vector(p,buffer,w,h){rgb->
+                    if(video)quality=VideoSelection.quality(face,rgb)
+                    quality>0f
+                }?:throw PhotoProblem("请换清晰照片")
+                val info=PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.missed)
+                val pose=ViewPose.from(p,w,h)
+                val xyz=try{RoleShape.canonical(face.xyz)}
+                    catch(_:IllegalArgumentException){throw PhotoProblem("三维轮廓不稳定，请换一张清晰照片")}
+                val ref=ReferenceFace(vector,xyz,pose.category,info)
+                val measurement=if(!measure)null else MeasuredPhoto(
+                    TargetPhoto.measure(info,ref.view,ref.xyz,face,bmp::getPixel),vector,pose,
+                    face.distance(13,14)/face.distance(61,291))
+                Shot(ref,pose,preview(bmp),if(measure)byteArrayOf() else cover(bmp,p),quality,measurement)
+            }
+        }
+    }
+
+    private fun <T> scan(ctx:Context,block:(Scanner)->T):T {
+        val options=FaceLandmarker.FaceLandmarkerOptions.builder().setNumFaces(2)
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
+        IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()}).use{model->
+            FaceLandmarker.createFromOptions(ctx,options).use{detector->return block(Scanner(model,detector))}
+        }
+    }
+
     fun enroll(ctx:Context,uris:List<Uri>,old:Role?,name:String,target:Boolean=false,frame:Bitmap?=null,progress:(Int)->Unit):Enrollment {
         val targets=old?.targets?.toMutableList()?:mutableListOf()
         val inputs=if(frame==null)uris else listOf(null)
@@ -69,76 +144,93 @@ internal object RoleImport {
         val photos=old?.photos?.toMutableList()?:mutableListOf()
         var thumb=old?.cover
         val failures=mutableListOf<String>()
-        val options=FaceLandmarker.FaceLandmarkerOptions.builder().setNumFaces(2)
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
-        IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()}).use { model->
-            FaceLandmarker.createFromOptions(ctx,options).use { detector->
-                for((index,uri) in inputs.withIndex()){
-                    if(Thread.interrupted())throw InterruptedException()
-                    progress(index+1)
-                    try{
-                        val decoded=frame?:read(ctx,requireNotNull(uri))
-                        val bmp=if(decoded.config==Bitmap.Config.ARGB_8888)decoded
-                            else decoded.copy(Bitmap.Config.ARGB_8888,false)?:throw PhotoProblem("图片无法解码")
-                        val w=bmp.width;val h=bmp.height
-                        // BitmapImageBuilder owns the bitmap until image.close().
-                        BitmapImageBuilder(bmp).build().use imageBlock@{ image->
-                            fun detect(input:com.google.mediapipe.framework.image.MPImage)=
-                                detector.detect(input).faceLandmarks().map{points->
-                                    FloatArray(3*min(MESH_SIZE,points.size)).also{a->
-                                        for(i in 0 until a.size/3){
-                                            val q=points[i]
-                                            a[3*i]=q.x();a[3*i+1]=q.y();a[3*i+2]=q.z()
-                                        }
-                                    }
-                                }
-                            val face=PhotoSearch.find(w,h){view->
-                                if(view==PhotoView(0,0,w,h))detect(image) else {
-                                    val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
-                                    val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
-                                    BitmapImageBuilder(patch).build().use{detect(it)}
-                                }
-                            }
-                            val p=face.p
-                            // Native ARGB_8888 stores R, G, B, A bytes on all supported
-                            // little-endian Android ABIs. Strip any padded row stride.
-                            val pixels=direct(bmp.byteCount)
-                            bmp.copyPixelsToBuffer(pixels)
-                            if(bmp.rowBytes!=w*4){
-                                val row=ByteArray(w*4)
-                                for(y in 1 until h){
-                                    pixels.position(y*bmp.rowBytes);pixels.get(row)
-                                    pixels.position(y*w*4);pixels.put(row)
-                                }
-                            }
-                            pixels.rewind()
-                            val vector=model.vector(p,pixels,w,h)?:throw PhotoProblem("请换清晰照片")
-                            val info=PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.missed)
-                            val ref=ReferenceFace(vector,RoleShape.canonical(face.xyz),ViewPose.from(p,w,h).category,info)
-                            if(target){
-                                if(cosine(photos.first().vector,vector)<.38f)throw PhotoProblem("目标照与角色不匹配")
-                                if(ref.view!=ViewKind.FRONT || info.missed>4)throw PhotoProblem("请选接近正面、脸部完整的目标照")
-                                val aim=TargetPhoto.measure(info,ref.view,ref.xyz,face,bmp::getPixel)
-                                if(targets.any{it.shape==aim.shape && it.light==aim.light})throw PhotoProblem("重复目标照")
-                                images[info.id]=preview(bmp)
-                                targets.add(aim)
-                                return@imageBlock
-                            }
-                            val slot=photos.importSlot(ref)
-                            val jpeg=preview(bmp)
-                            if(thumb==null)thumb=cover(bmp,p)
-                            images[info.id]=jpeg
-                            if(slot==photos.size)photos.add(ref)
-                            else photos[slot]=photos[slot].copy(info=info,view=ref.view)
-                        }
-                    }catch(e:InterruptedException){throw e}
-                    catch(e:Exception){
-                        failures.add("第 ${index+1} 张 · "+((e as? PhotoProblem)?.message?:"无法读取或识别"))
+        scan(ctx){scanner->
+            for((index,uri) in inputs.withIndex()){
+                if(Thread.interrupted())throw InterruptedException()
+                progress(index+1)
+                try{
+                    val shot=scanner.analyze(frame?:read(ctx,requireNotNull(uri)),measure=target)
+                    val ref=shot.ref
+                    val info=requireNotNull(ref.info)
+                    if(target){
+                        if(cosine(photos.first().vector,ref.vector)<.38f)throw PhotoProblem("目标照与角色不匹配")
+                        if(ref.view!=ViewKind.FRONT || info.missed>4)throw PhotoProblem("请选接近正面、脸部完整的目标照")
+                        val aim=requireNotNull(shot.measured).stats
+                        if(targets.any{it.shape==aim.shape && it.light==aim.light})throw PhotoProblem("重复目标照")
+                        targets.add(aim)
+                    }else{
+                        val slot=photos.importSlot(ref)
+                        if(thumb==null)thumb=shot.avatar
+                        if(slot==photos.size)photos.add(ref)
+                        else photos[slot]=photos[slot].copy(info=info,view=ref.view)
                     }
+                    images[info.id]=shot.jpeg
+                }catch(e:InterruptedException){throw e}
+                catch(e:Exception){
+                    failures.add("第 ${index+1} 张 · "+((e as? PhotoProblem)?.message?:"无法读取或识别"))
                 }
             }
         }
         if(images.isEmpty())throw PhotoProblem(failures.joinToString("\n"))
-        return Enrollment(Role(old?.id?:UUID.randomUUID().toString(),name,thumb!!,photos,old?.tuning?:RoleTuning(),targets),failures,images)
+        val role=old?.copy(photos=photos,targets=targets)?:Role(UUID.randomUUID().toString(),name,thumb!!,photos)
+        return Enrollment(role,failures,images)
+    }
+
+    fun pair(ctx:Context,role:Role,original:Uri,beauty:Uri):Enrollment=scan(ctx){scanner->
+        fun load(uri:Uri,label:String)=try{scanner.analyze(read(ctx,uri),measure=true)}
+            catch(e:PhotoProblem){throw PhotoProblem("$label · ${e.message}")}
+        val a=load(original,"原照")
+        val b=load(beauty,"美颜照")
+        val pair=PhotoPair.learn(role,requireNotNull(a.measured),requireNotNull(b.measured))
+        Enrollment(role.copy(pairs=role.pairs+pair),emptyList(),
+            mapOf(pair.original.info.id to a.jpeg,pair.beauty.info.id to b.jpeg))
+    }
+
+    class Choice(val candidate:VideoCandidate,val jpeg:ByteArray,val avatar:ByteArray)
+
+    fun video(ctx:Context,uri:Uri,role:Role?,progress:(Int,Int)->Unit):List<Choice>{
+        require(uri.scheme=="content")
+        val reader=MediaMetadataRetriever()
+        try{
+            reader.setDataSource(ctx,uri)
+            val times=VideoSelection.times(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)
+            val frames=mutableListOf<Choice>()
+            scan(ctx){scanner->
+                for((i,ms) in times.withIndex()){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                    progress(i+1,times.size)
+                    val frame=try{
+                        if(Build.VERSION.SDK_INT>=27)
+                            reader.getScaledFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST,960,960)
+                        else reader.getFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST)
+                    }catch(_:IllegalArgumentException){null}?:continue
+                    try{
+                        val bmp=if(max(frame.width,frame.height)<=960)frame else {
+                            val scale=960f/max(frame.width,frame.height)
+                            Bitmap.createScaledBitmap(frame,max(1,(frame.width*scale).roundToInt()),
+                                max(1,(frame.height*scale).roundToInt()),true)
+                        }
+                        val shot=scanner.analyze(bmp,video=true)
+                        frames+=Choice(VideoCandidate(ms,shot.ref,shot.pose,shot.quality),shot.jpeg,shot.avatar)
+                    }catch(_:PhotoProblem){ /* Try the next timestamp. */ }
+                    finally{if(!frame.isRecycled)frame.recycle()}
+                }
+            }
+            val selected=VideoSelection.select(frames.map{it.candidate},role?.photos.orEmpty())
+            if(selected.isEmpty())throw PhotoProblem("未找到可用的新角度，请换一段清晰、光线均匀的单人视频")
+            return selected.map{candidate->frames.first{it.candidate===candidate}}
+        }finally{reader.release()}
+    }
+
+    fun fromChoices(name:String,role:Role?,selected:List<Choice>):Enrollment {
+        require(selected.isNotEmpty())
+        val photos=role?.photos.orEmpty().toMutableList()
+        for(choice in selected){
+            val ref=choice.candidate.ref
+            require(photos.importSlot(ref)==photos.size)
+            photos+=ref
+        }
+        val next=role?.copy(photos=photos)?:Role(UUID.randomUUID().toString(),name,selected.first().avatar,photos)
+        return Enrollment(next,emptyList(),selected.associate{requireNotNull(it.candidate.ref.info).id to it.jpeg})
     }
 }

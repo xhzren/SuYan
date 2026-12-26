@@ -11,7 +11,8 @@ import kotlin.math.*
 // A non-null match marks restricted playback. No token means explicitly
 // rejected: the mesh must drop its old track even on a same-position cut.
 class RoleMatch @JvmOverloads internal constructor(internal val token:Any?,
-    internal val captured:FloatArray?=null,internal val score:Float?=null)
+    internal val captured:FloatArray?=null,internal val score:Float?=null,
+    internal val pose:ViewPose?=null)
 internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer){
     fun weightAt(target:Long):Float {
         val age=target-time
@@ -109,6 +110,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
     private var identity:IdentityModel?=null
     @Volatile private var skin:SkinWorker?=null
     private val gate=RoleGate()
+    private val poses=RolePoseFilter()
     private val association=SkinAssociation()
     private var failed=false
     fun matteFor(token:Any?,target:Long)=skin?.results?.forFrame(token,target)
@@ -138,12 +140,13 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
                 if(debug && value!=null && value.isFinite())best=max(value,best?:value)
                 value?:-1f
             }?:return rejected()
-            val projected=selected.project(p,w,h)
+            val pose=poses.observe(gate.token,sample.time,ViewPose.from(p,w,h))
+            val projected=selected.project(p,w,h,pose)
             val worker=skin?:SkinWorker(assets,notify,repaint).also{skin=it}
             worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h)
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null
-            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best))
+            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose))
         }catch(_:Throwable){
             failed=true;gate.clear()
             notify("角色识别不可用，已保留原画")

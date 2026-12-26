@@ -1,0 +1,72 @@
+package cn.lumina.player
+
+import java.nio.FloatBuffer
+import kotlin.math.*
+
+internal data class VideoCandidate(val timeMs:Long,val ref:ReferenceFace,val pose:ViewPose,val quality:Float)
+
+/** Bounded offline scan. No playback frame or identity state is reused. */
+internal object VideoSelection {
+    fun times(durationMs:Long):List<Long>{
+        if(durationMs<=0)throw PhotoProblem("无法读取视频时长，请选择本地视频")
+        val n=(durationMs/350).coerceIn(1,96).toInt()
+        return List(n){i->((i+.5)*durationMs/n).toLong()}
+    }
+
+    // Evaluate the same aligned 112x112 RGB planes used by SFace. Restrict
+    // sharpness to the central face so subtitles and background do not win.
+    fun quality(face:PhotoFace,rgb:FloatBuffer):Float{
+        val span=face.distance(33,263)
+        if(span<42 || face.missed>2)return 0f
+        val eye=min(face.distance(159,145)/face.distance(33,133),
+            face.distance(386,374)/face.distance(362,263))
+        if(eye<.15f || face.distance(13,14)>.52f*face.distance(61,291))return 0f
+        fun luma(i:Int)=.299f*rgb[i]+.587f*rgb[112*112+i]+.114f*rgb[2*112*112+i]
+        var total=0f;var lap=0f;var clipped=0
+        for(y in 34 until 90)for(x in 21 until 91){
+            val i=y*112+x
+            val l=luma(i)
+            total+=l
+            if(l<12 || l>246)clipped++
+            lap+=abs(4*l-luma(i-1)-luma(i+1)-luma(i-112)-luma(i+112)).coerceAtMost(36f)
+        }
+        val count=56*70f
+        val light=total/count
+        val sharp=lap/count
+        if(light !in 40f..224f || sharp<2.1f || clipped/count>.16f)return 0f
+        return .42f*min(1f,sharp/9f)+.24f*min(1f,span/135f)+.16f*min(1f,eye/.34f)+
+            .18f*(1f-abs(light-132f)/132f)-.05f*face.missed
+    }
+
+    fun select(frames:List<VideoCandidate>,known:List<ReferenceFace>):List<VideoCandidate>{
+        val room=MAX_PHOTOS-known.size
+        if(room<=0)return emptyList()
+        val valid=frames.filter{it.quality>0f && it.ref.view!=ViewKind.UNKNOWN}
+        if(valid.isEmpty())return emptyList()
+        fun agrees(a:ReferenceFace,b:ReferenceFace)=cosine(a.vector,b.vector)>=.46f
+        // In a cut video the very first frame need not be the main subject.
+        // Prefer a clear near-frontal anchor with repeated independent support.
+        val anchor=if(known.isEmpty()){
+            val support=valid.map{c->valid.count{agrees(c.ref,it.ref)}}
+            val best=support.max()
+            if(best*2<=valid.size)return emptyList()
+            valid.indices.filter{support[it]>=best*.85f && support[it]*2>valid.size}
+                .map{valid[it]}.maxBy{it.quality-.30f*max(abs(it.pose.side),abs(it.pose.pitch))}
+        }else null
+        val base=anchor?.ref?:known.first()
+        val selected=mutableListOf<VideoCandidate>()
+        if(anchor!=null)selected+=anchor
+        val existing=known.map{it.view}.toSet()
+        for(frame in valid.sortedWith(compareBy<VideoCandidate>{it.ref.view in existing}.thenByDescending{it.quality})){
+            if(selected.size>=room)break
+            if(!agrees(base,frame.ref) || known.any{cosine(it.vector,frame.ref.vector)>.985f})continue
+            if(selected.any{
+                it.ref.view==frame.ref.view || abs(it.timeMs-frame.timeMs)<300 ||
+                    hypot(it.pose.side-frame.pose.side,it.pose.pitch-frame.pose.pitch)<.28f ||
+                    cosine(it.ref.vector,frame.ref.vector)>.985f
+            })continue
+            selected+=frame
+        }
+        return selected
+    }
+}
