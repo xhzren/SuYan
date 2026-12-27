@@ -60,6 +60,11 @@ internal object ClipTime {
 // Presentation time in the video track. Neither a nominal FPS nor a
 // percentage is an unambiguous frame reference on variable-rate sources.
 internal data class FrameOrigin(val source:String,val ptsUs:Long,val digest:String,val quality:Float){
+    fun previewRange(duration:Long):ClipPlan? {
+        if(duration !in 1..Long.MAX_VALUE/1000 || ptsUs>=duration*1000)return null
+        val start=max(0L,ptsUs/1000-1500)
+        return ClipPlan(start,min(duration,ptsUs/1000+1500))
+    }
     init {
         require(source.length==64 && digest.length==64 && ptsUs>=0 && quality in 0f..1f)
     }

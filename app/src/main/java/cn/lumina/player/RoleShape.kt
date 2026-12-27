@@ -73,12 +73,13 @@ internal fun List<ReferenceFace>.importSlot(candidate:ReferenceFace):Int {
     return size
 }
 
-internal data class Role(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>,
+internal data class Role @JvmOverloads constructor(val id:String,val name:String,val cover:ByteArray,val photos:List<ReferenceFace>,
                          val tuning:RoleTuning=RoleTuning(),val targets:List<TargetPhoto> = emptyList(),
-                         val pairs:List<PhotoPair> = emptyList()){
+                         val pairs:List<PhotoPair> = emptyList(),val plans:RolePlans=RolePlans()){
     init{require(photos.size in 1..MAX_PHOTOS && targets.size<=MAX_TARGETS && pairs.size<=MAX_PAIRS)}
     private val guide=if(targets.isEmpty())null else TargetGuide(photos,targets)
-    fun personalize(base:Look,pose:ViewPose=ViewPose(0f,0f))=tuning.apply(base,guide,pairs,pose)
+    fun personalize(base:Look,pose:ViewPose=ViewPose(0f,0f))=
+        tuning.apply(plans.active?.look?:base,guide,pairs,pose)
     private val template=RoleShape.fuse(photos)
     private val shape=RoleShape(template)
     private val views=photos.groupBy{it.view}.filter{(view,refs)->

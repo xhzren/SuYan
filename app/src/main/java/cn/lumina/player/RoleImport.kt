@@ -15,7 +15,7 @@ import kotlin.math.*
 internal data class Enrollment(val role:Role,val errors:List<String>,val images:Map<UUID,ByteArray>)
 
 internal object RoleImport {
-    private fun preview(bitmap:Bitmap):ByteArray {
+    internal fun preview(bitmap:Bitmap):ByteArray {
         val scale=min(1f,640f/max(bitmap.width,bitmap.height))
         val small=Bitmap.createScaledBitmap(bitmap,max(1,(bitmap.width*scale).roundToInt()),
             max(1,(bitmap.height*scale).roundToInt()),true)
@@ -68,10 +68,83 @@ internal object RoleImport {
     private class Shot(val ref:ReferenceFace,val pose:ViewPose,val jpeg:ByteArray,val avatar:ByteArray,
                        val quality:Float,val measured:MeasuredPhoto?,val crop:FaceRegion?)
 
+    private fun locate(bmp:Bitmap,detector:FaceLandmarker,video:VideoFaceSearch?,
+                       image:com.google.mediapipe.framework.image.MPImage):PhotoFace{
+        val w=bmp.width;val h=bmp.height
+        fun detect(input:com.google.mediapipe.framework.image.MPImage)=
+            detector.detect(input).faceLandmarks().map{points->
+                FloatArray(3*min(MESH_SIZE,points.size)).also{a->
+                    for(i in 0 until a.size/3){
+                        val q=points[i]
+                        a[3*i]=q.x();a[3*i+1]=q.y();a[3*i+2]=q.z()
+                    }
+                }
+            }
+        val full=PhotoView(0,0,w,h)
+        fun scanView(view:PhotoView):List<FloatArray>{
+            if(view==full)return detect(image)
+            val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
+            val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
+            return BitmapImageBuilder(patch).build().use{detect(it)}
+        }
+        return if(video!=null)video.find(w,h,::scanView) else PhotoSearch.find(w,h,::scanView)
+    }
+
+    private fun detector(ctx:Context):FaceLandmarker {
+        val options=FaceLandmarker.FaceLandmarkerOptions.builder().setNumFaces(2)
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
+        return FaceLandmarker.createFromOptions(ctx,options)
+    }
+
+    // Run only on demand, one private preview at a time. Reuse the same
+    // landmarks and rotation search for legacy, gallery and video photos.
+    fun plans(ctx:Context,role:Role,progress:(Int)->Unit):PlanAnalysis {
+        val samples=MutableList<SkinSample?>(role.photos.size){null}
+        val scanner=runCatching{openScanner(ctx)}.getOrNull()
+        scanner?.use{
+            role.photos.forEachIndexed{i,ref->
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                progress(i+1)
+                val info=ref.info?:return@forEachIndexed
+                try{
+                    val bmp=RoleStore.readPreview(info)?:return@forEachIndexed
+                    try{
+                        BitmapImageBuilder(bmp).build().use{image->
+                            val face=locate(bmp,scanner.detector,null,image)
+                            // A second detection on a smaller JPEG can pick a
+                            // different person. Check against this exact photo.
+                            val vector=scanner.embedding(bmp,face)?:return@forEachIndexed
+                            if(ref.acceptsSkin(vector))
+                                samples[i]=SkinSample.measure(face,bmp.width,bmp.height,bmp::getPixel)
+                        }
+                    }finally{if(!bmp.isRecycled)bmp.recycle()}
+                }catch(e:InterruptedException){throw e}
+                catch(_:Exception){ /* Missing or unusable photo: keep its geometry only. */ }
+            }
+        }
+        return PlanAnalysis.generate(role.photos,samples)
+    }
+
     private class Scanner(val model:IdentityModel,val detector:FaceLandmarker):AutoCloseable{
         override fun close(){try{detector.close()}finally{model.close()}}
         private var buffer=direct(0)
         private val videoSearch=VideoFaceSearch()
+
+        fun embedding(bmp:Bitmap,face:PhotoFace,accept:((java.nio.FloatBuffer)->Boolean)?=null):FloatArray? {
+            val w=bmp.width;val h=bmp.height
+            if(buffer.capacity()<bmp.byteCount)buffer=direct(bmp.byteCount)
+            buffer.clear()
+            bmp.copyPixelsToBuffer(buffer)
+            if(bmp.rowBytes!=w*4){
+                val row=ByteArray(w*4)
+                for(y in 1 until h){
+                    buffer.position(y*bmp.rowBytes);buffer.get(row)
+                    buffer.position(y*w*4);buffer.put(row)
+                }
+            }
+            buffer.rewind()
+            return model.vector(face.p,buffer,w,h,accept)
+        }
 
         fun analyze(decoded:Bitmap,video:Boolean=false,measure:Boolean=false,jpeg:ByteArray?=null):Shot {
             val bmp=if(decoded.config==Bitmap.Config.ARGB_8888)decoded
@@ -80,37 +153,10 @@ internal object RoleImport {
             // The MPImage owns its bitmap until close. Keep only small JPEGs
             // and measurements between frames, and reuse the RGBA scratch area.
             return BitmapImageBuilder(bmp).build().use{image->
-                fun detect(input:com.google.mediapipe.framework.image.MPImage)=
-                    detector.detect(input).faceLandmarks().map{points->
-                        FloatArray(3*min(MESH_SIZE,points.size)).also{a->
-                            for(i in 0 until a.size/3){
-                                val q=points[i]
-                                a[3*i]=q.x();a[3*i+1]=q.y();a[3*i+2]=q.z()
-                            }
-                        }
-                    }
-                val full=PhotoView(0,0,w,h)
-                fun scanView(view:PhotoView):List<FloatArray>{
-                    if(view==full)return detect(image)
-                    val matrix=Matrix().apply{setRotate(view.angle.toFloat())}
-                    val patch=Bitmap.createBitmap(bmp,view.left,view.top,view.width,view.height,matrix,false)
-                    return BitmapImageBuilder(patch).build().use{detect(it)}
-                }
-                val face=if(video)videoSearch.find(w,h,::scanView) else PhotoSearch.find(w,h,::scanView)
+                val face=locate(bmp,detector,if(video)videoSearch else null,image)
                 val p=face.p
-                if(buffer.capacity()<bmp.byteCount)buffer=direct(bmp.byteCount)
-                buffer.clear()
-                bmp.copyPixelsToBuffer(buffer)
-                if(bmp.rowBytes!=w*4){
-                    val row=ByteArray(w*4)
-                    for(y in 1 until h){
-                        buffer.position(y*bmp.rowBytes);buffer.get(row)
-                        buffer.position(y*w*4);buffer.put(row)
-                    }
-                }
-                buffer.rewind()
                 var quality=1f
-                val vector=model.vector(p,buffer,w,h){rgb->
+                val vector=embedding(bmp,face){rgb->
                     if(video)quality=VideoSelection.quality(face,rgb)
                     quality>0f
                 }?:throw PhotoProblem(if(video)"画面质量不足" else "请换清晰照片")
@@ -136,10 +182,8 @@ internal object RoleImport {
 
     private fun <T> scan(ctx:Context,block:(Scanner)->T):T=openScanner(ctx).use(block)
     private fun openScanner(ctx:Context):Scanner {
-        val options=FaceLandmarker.FaceLandmarkerOptions.builder().setNumFaces(2)
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
         val model=IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()})
-        return try{Scanner(model,FaceLandmarker.createFromOptions(ctx,options))}
+        return try{Scanner(model,detector(ctx))}
         catch(error:Throwable){model.close();throw error}
     }
 

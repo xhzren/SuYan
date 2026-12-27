@@ -48,6 +48,7 @@ public class VideoStream {
             out.flush();
             VideoFaceSearch search=new VideoFaceSearch();
             List<VideoCandidate> good = new ArrayList<>();
+            Map<UUID,SkinSample> skin = new HashMap<>();
             for (long request : times) {
                 long time = in.readLong();
                 if (time < 0) continue;
@@ -84,11 +85,13 @@ public class VideoStream {
                 FrameOrigin origin=compare ? null : new FrameOrigin(id,time*1000,ScanHistoryKt.digest(pixels),quality);
                 ReferenceFace ref = new ReferenceFace(vector,RoleShape.Companion.canonical(face.getXyz()),pose.getCategory(),info,origin);
                 good.add(new VideoCandidate(time,ref,pose,quality));
+                kotlin.jvm.functions.Function2<Integer,Integer,Integer> rgb=(x,y)->{
+                    int i=(y*w+x)*4;
+                    return (pixels[i]&255)<<16 | (pixels[i+1]&255)<<8 | (pixels[i+2]&255);
+                };
+                if (!compare) skin.put(info.getId(),SkinSample.Companion.measure(face,w,h,rgb));
                 if (compare) {
-                    TargetPhoto stats = TargetPhoto.Companion.measure(info,ref.getView(),ref.getXyz(),face,(x,y)->{
-                        int i=(y*w+x)*4;
-                        return (pixels[i]&255)<<16 | (pixels[i+1]&255)<<8 | (pixels[i+2]&255);
-                    });
+                    TargetPhoto stats = TargetPhoto.Companion.measure(info,ref.getView(),ref.getXyz(),face,rgb);
                     pair.add(new MeasuredPhoto(stats,vector,pose,face.distance(13,14)/face.distance(61,291)));
                 }
             }
@@ -97,6 +100,14 @@ public class VideoStream {
                 if (picked.size()!=1) throw new IllegalArgumentException("Expected one valid face in "+source);
                 if (first.isEmpty()) first.add(picked.get(0).getRef());
                 continue;
+            }
+            if (!picked.isEmpty()) {
+                List<ReferenceFace> refs = picked.stream().map(VideoCandidate::getRef).toList();
+                PlanAnalysis result=PlanAnalysis.Companion.generate(refs,
+                    refs.stream().map(ref->skin.get(ref.getInfo().getId())).toList());
+                long distinct=result.getPlans().stream().map(BeautyPlan::getLook).distinct().count();
+                if (distinct!=6) throw new AssertionError("Expected six distinct plans");
+                System.err.printf("%s: skin samples=%d, distinct plans=%d%n",source,result.getSkinCount(),distinct);
             }
             StringJoiner views = new StringJoiner(", ");
             for (VideoCandidate c : picked) views.add(c.getRef().getView()+"@"+c.getTimeMs());
@@ -109,7 +120,7 @@ public class VideoStream {
         if (compare) {
             Role role=new Role("sample","sample",new byte[]{1},first,new RoleTuning(),List.of(),List.of());
             PhotoPair learned=PhotoPair.Companion.learn(role,pair.get(0),pair.get(1));
-            Role next=role.copy(role.getId(),role.getName(),role.getCover(),first,role.getTuning(),List.of(),List.of(learned));
+            Role next=role.copy(role.getId(),role.getName(),role.getCover(),first,role.getTuning(),List.of(),List.of(learned),role.getPlans());
             Catalog book=new Catalog(List.of(next),next.getId());
             Role restored=RoleCodec.INSTANCE.decode(RoleCodec.INSTANCE.encode(book)).getCurrent();
             Look base=new Look();

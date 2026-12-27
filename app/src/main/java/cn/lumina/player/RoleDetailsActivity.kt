@@ -2,6 +2,7 @@ package cn.lumina.player
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
@@ -95,6 +96,19 @@ class RoleDetailsActivity:Activity(){
 
         val body=row(true).apply{setPadding(dp(16),dp(10),dp(16),dp(24))}
         page.put(ScrollView(this).apply{addView(body,F,W)},F,0,1f)
+        val plans=body.put(row().tap(plum,18){
+            startActivity(Intent(this,PlanActivity::class.java).setData(intent.data)
+                .putExtra("id",role.id).putExtra("index",if(ref!=null)index else 0))
+        },F,54)
+        plans.gap(14)
+        plans.put(symbol("beauty","",accent,20),22,32)
+        plans.gap(7)
+        plans.put(label("智能美颜方案",15,paper,true))
+        plans.gap()
+        plans.put(label(role.plans.active?.style?.title?:"生成与对比",13,accent),84,40)
+        plans.put(symbol("next","查看方案",accent,16),24,40)
+        plans.gap(6)
+        body.gap(12)
         val photo=FrameLayout(this).apply{background=shape(tile,20);clipToOutline=true}
         val legacy=info==null
         body.put(photo,F,if(legacy)156 else (resources.configuration.screenHeightDp*0.43f).toInt().coerceIn(200,440))
@@ -168,6 +182,7 @@ class RoleDetailsActivity:Activity(){
             val angles=role.photos.map{it.view}.distinct().count{it!=ViewKind.UNKNOWN}
             stat("脸型模板",if(angles==0)"旧参考" else "${role.photos.size} 张 · $angles 个角度")
             stat("美颜参考",when{
+                role.plans.enabled->requireNotNull(role.plans.selected).style.title
                 role.tuning.guidance.all{it==0}->"通用智能"
                 role.pairs.isNotEmpty()->"随姿势匹配 · ${role.pairs.size} 组"
                 role.targets.isNotEmpty()->"目标照 · ${role.targets.size} 张"
@@ -189,7 +204,7 @@ class RoleDetailsActivity:Activity(){
         val note=if(pair!=null)"配对只学习同一画面的变化，不参与身份识别。"
             else if(ref!=null)"首张身份照为匹配基准。相似度不代表识别成功率。"
             else "目标照仅用于估算美颜参数，亮度和纹理受光线、压缩影响。"
-        body.put(label(note+if(role.targets.isEmpty() && role.pairs.isEmpty())" 当前使用通用智能美颜和手动调节。" else " 点上方编号可切换类别。",13,dim).apply{
+        body.put(label(note+if(role.plans.active!=null)" 正在使用专属方案。" else if(role.targets.isEmpty() && role.pairs.isEmpty())" 当前使用通用智能美颜和手动调节。" else " 点上方编号可切换类别。",13,dim).apply{
             setSingleLine(false);gravity=Gravity.START;setLineSpacing(dp(4).toFloat(),1f)
         },F)
         if(index>0){
@@ -239,7 +254,7 @@ class RoleDetailsActivity:Activity(){
             }
             bars.add(bar);line.put(bar,0,42,1f);line.put(value,36,36)
         }
-        group("在当前风格上加减，仅对本角色生效。")
+        group("在当前风格或已选方案上加减，仅对本角色生效。")
         RoleTuning.knobs.forEachIndexed{i,k->slider(k.label,role.tuning.offsets[i],-50)}
         panel.gap(10)
         group("参考强度 · ${role.targets.size} 张目标照 · ${role.pairs.size} 组配对。按姿势自动调整，全部设为 0 可停用参考。")

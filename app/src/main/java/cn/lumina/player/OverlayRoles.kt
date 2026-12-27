@@ -57,7 +57,7 @@ internal class OverlayRoles(private val ctx:Context) {
         }
         fun choice(role:Role?){
             val current=role===book.current
-            val title=role?.name?:"不使用角色 · 全部人脸"
+            val title=role?.let{it.name+(it.plans.active?.let{p->" · "+p.style.title}?:"")}?:"不使用角色 · 全部人脸"
             val item=list.put(ctx.row(),F,50)
             item.gap(10)
             item.put(ctx.label(title,14,if(current)accent else paper,current)

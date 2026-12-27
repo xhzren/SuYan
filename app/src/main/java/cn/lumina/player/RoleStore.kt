@@ -80,11 +80,21 @@ internal object RoleCodec {
         }
         return ReferenceFace(vector,shape,view,info,origin)
     }
+    private fun DataOutputStream.plan(plan:BeautyPlan){
+        writeUTF(plan.style.name)
+        plan.levels.forEach{writeByte(it)}
+    }
+    private fun DataInputStream.plan()=BeautyPlan(PlanStyle.valueOf(readUTF()),
+        List(BeautyPlan.keys.size){readUnsignedByte()})
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
-            // Keep the previous format until there is actual video metadata.
-            val version=if(book.roles.any{r->r.photos.any{it.origin!=null}})6 else 5
+            // Opening the editor and previewing never migrates a library.
+            val version=when{
+                book.roles.any{!it.plans.empty}->7
+                book.roles.any{r->r.photos.any{it.origin!=null}}->6
+                else->5
+            }
             d.writeInt(version);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
             for(role in book.roles){
                 d.writeUTF(role.id);d.writeUTF(role.name)
@@ -100,13 +110,19 @@ internal object RoleCodec {
                     d.measurement(pair.original);d.measurement(pair.beauty)
                     d.writeFloat(pair.pose.side);d.writeFloat(pair.pose.pitch)
                 }
+                if(version>=7){
+                    d.writeByte(when{role.plans.enabled->1;role.plans.selected!=null->2;else->0})
+                    role.plans.selected?.let{d.plan(it)}
+                    d.writeByte(role.plans.favorites.size)
+                    role.plans.favorites.forEach{d.plan(it)}
+                }
             }
         }
         return bytes.toByteArray()
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
         val version=d.readInt()
-        require(version in 1..6)
+        require(version in 1..7)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -122,7 +138,12 @@ internal object RoleCodec {
                 val pairs=if(version<5)emptyList() else List(d.readUnsignedByte().also{require(it<=MAX_PAIRS)}){
                     PhotoPair(d.measurement(),d.measurement(),ViewPose(d.readFloat(),d.readFloat()))
                 }
-                Role(id,name,cover,photos,tuning,targets,pairs)
+                val plans=if(version<7)RolePlans() else {
+                    val state=d.readUnsignedByte().also{require(it in 0..2)}
+                    val stored=if(state==0)null else d.plan()
+                    RolePlans(stored,List(d.readUnsignedByte().also{require(it<=RolePlans.LIMIT)}){d.plan()},state==1)
+                }
+                Role(id,name,cover,photos,tuning,targets,pairs,plans)
             }
         }
         require(d.available()==0)
@@ -176,12 +197,13 @@ internal object RoleStore {
     }
     // A missing image must never disable recognition. Keep JPEGs out of the
     // hot catalog and decode just the requested reference on the I/O thread.
+    internal fun readPreview(info:PhotoInfo):android.graphics.Bitmap? {
+        val bytes=decrypt(picture(info.id))
+        return android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+    }
     fun preview(info:PhotoInfo,done:(android.graphics.Bitmap?)->Unit){
         io.execute{
-            val bitmap=runCatching{
-                val bytes=decrypt(picture(info.id))
-                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)
-            }.getOrNull()
+            val bitmap=runCatching{readPreview(info)}.getOrNull()
             main.post{done(bitmap)}
         }
     }

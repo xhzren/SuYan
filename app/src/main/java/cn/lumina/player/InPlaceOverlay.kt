@@ -22,7 +22,7 @@ internal class InPlaceOverlay(
     private val saved=if(prefs.contains("preset"))prefs.all else ctx.getSharedPreferences("looks",Context.MODE_PRIVATE).all
     private val restored=Look.restore(saved)
     private var style=restored.first
-    private var controls=Controls(restored.second,amount=(saved["amount"] as? Int ?: 100).coerceIn(1,100))
+    private var controls=Controls(restored.second,amount=(saved["amount"] as? Int ?: 100).coerceIn(0,100))
     private val levels=MakeupLevels(saved)
     private val ball=ctx.symbol("beauty","轻触切换预览与原应用，长按设置",ink,24)
     private val d=ctx.dp(46)
@@ -232,7 +232,29 @@ internal class InPlaceOverlay(
             menu=page
         }
         option("结束共享",stop)
-        for((key,look) in Look.looks){
+        val book=RoleStore.book
+        val role=book?.current
+        val plan=role?.plans?.active
+        if(plan!=null){
+            line.put(ctx.label("✓  "+plan.style.title,14,accent,true),F,45)
+            val amount=line.put(ctx.row(),F,45)
+            val value=ctx.label("强度 "+controls.amount,12,paper,true)
+            fun step(delta:Int){
+                controls=controls.copy(amount=(controls.amount+delta).coerceIn(0,100))
+                prefs.saveLook(style,controls,levels)
+                film.configure(controls)
+                value.text="强度 "+controls.amount
+            }
+            amount.put(ctx.label("−",18,accent,true).tap{step(-10)},40,44)
+            amount.put(value,0,44,1f)
+            amount.put(ctx.label("＋",17,accent,true).tap{step(10)},40,44)
+            option("跟随播放器风格"){
+                val updated=role.copy(plans=role.plans.pause())
+                RoleStore.update(book,book.save(updated,false)){ok->
+                    if(!ok)toast("保存失败，请重试")
+                }
+            }
+        }else for((key,look) in Look.looks){
             option(if(key==style)"✓  $key" else key){
                 style=key
                 controls=Controls(look)

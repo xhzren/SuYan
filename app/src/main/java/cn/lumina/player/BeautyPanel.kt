@@ -34,6 +34,18 @@ class BeautyPanel(
     private val number=ctx.label("",14,accent,true)
     private val slider=StrengthBar(ctx)
     private val look get()=current().look
+    private val reset=ctx.symbol("reset","恢复高级设置",dim,18)
+    private val roleChanged:()->Unit={open(page.tab,page.key)}
+
+    override fun onAttachedToWindow(){
+        super.onAttachedToWindow()
+        RoleStore.watch(context,roleChanged)
+        roleChanged()
+    }
+    override fun onDetachedFromWindow(){
+        RoleStore.unwatch(roleChanged)
+        super.onDetachedFromWindow()
+    }
 
     init {
         orientation=VERTICAL
@@ -42,7 +54,7 @@ class BeautyPanel(
         rail.put(title,70,44)
         rail.put(slider,0,46,1f)
         rail.put(number,34,44)
-        rail.put(ctx.symbol("reset","恢复高级设置",dim,18).tap {
+        rail.put(reset.tap {
             applyPreset(Look.defaultName)
             open("风格")
         },40,44)
@@ -91,7 +103,12 @@ class BeautyPanel(
         save()
     }
 
-    private fun open(tab:String,key:Knob?=null){
+    private fun open(requested:String,key:Knob?=null){
+        val book=RoleStore.book
+        val role=book?.current
+        val plan=role?.plans?.active
+        val tab=if(plan!=null && requested!="智能")"风格" else requested
+        reset.visibility=if(plan==null)VISIBLE else INVISIBLE
         page.tab=tab
         val module=slot
         page.key=when{
@@ -100,6 +117,8 @@ class BeautyPanel(
             else -> key ?: Knob.sections.getValue(tab).first()
         }
         tabs.forEach{(name,text)->
+            text.visibility=if(plan==null || name=="风格" || name=="智能")VISIBLE else GONE
+            text.text=if(plan!=null && name=="风格")"方案" else name
             val selected=name==tab
             text.isSelected=selected
             text.setTextColor(if(selected)accent else dim)
@@ -117,6 +136,17 @@ class BeautyPanel(
         options.removeAllViews()
         when{
             tab=="智能"->options.addView(EnhancementPanel(context),F,F)
+            plan!=null->{
+                val line=context.row(true)
+                line.put(context.label(role.name+" · "+plan.style.title+"  ·  在角色详情微调",13,paper,true),F,40)
+                line.put(context.label("停用方案，跟随播放器风格",13,accent,true).tap(plum,18){
+                    val updated=role.copy(plans=role.plans.pause())
+                    RoleStore.update(book,book.save(updated,false)){ok->
+                        if(!ok)Toast.makeText(context,"保存失败，请重试",Toast.LENGTH_SHORT).show()
+                    }
+                },220,40)
+                options.addView(line,F,F)
+            }
             tab=="风格" || module!=null->tiles(module)
             else->grid(tab)
         }
@@ -203,7 +233,7 @@ class BeautyPanel(
 
 // Use the platform SeekBar for taps, dragging, keys and accessibility. Draw a
 // zero-centred fill for signed controls without changing the touch mapping.
-private class StrengthBar(ctx:Context):SeekBar(ctx){
+internal class StrengthBar(ctx:Context):SeekBar(ctx){
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{strokeCap=Paint.Cap.ROUND}
     init {
         background=null

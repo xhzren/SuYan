@@ -1,0 +1,176 @@
+package cn.lumina.player
+
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+
+class BeautyPlanTest {
+    private fun face(width:Float=.72f)=FloatArray(956){.5f}.apply{
+        fun point(i:Int,x:Float,y:Float){this[2*i]=x;this[2*i+1]=y}
+        point(234,.5f-width/2,.5f);point(454,.5f+width/2,.5f)
+        point(10,.5f,.05f);point(152,.5f,.95f)
+        point(172,.22f,.72f);point(397,.78f,.72f)
+        point(33,.26f,.38f);point(133,.39f,.38f)
+        point(362,.61f,.38f);point(263,.74f,.38f)
+        point(1,.5f,.55f);point(98,.42f,.55f);point(327,.58f,.55f)
+        point(61,.39f,.67f);point(291,.61f,.67f)
+        point(151,.5f,.18f);point(50,.24f,.48f);point(280,.76f,.48f)
+        point(205,.27f,.56f);point(425,.73f,.56f)
+    }
+    private fun xyz(p:FloatArray)=FloatArray(MESH_SIZE*3){i->if(i%3==2)0f else p[i/3*2+i%3]*400}
+    private fun info()=PhotoInfo(UUID.randomUUID(),400,400,192f,0)
+    private fun ref(kind:ViewKind=ViewKind.FRONT,w:Float=.72f)=ReferenceFace(
+        FloatArray(VECTOR_SIZE){if(it==0)1f else 0f},RoleShape.canonical(xyz(face(w))),kind,info())
+    private val skin=SkinSample(.60f,.008f,.09f,.01f,.08f,1f)
+    private val photos=listOf(ref(),ref(ViewKind.LEFT),ref(ViewKind.RIGHT),ref(ViewKind.UP),ref(ViewKind.DOWN))
+    private fun generate(refs:List<ReferenceFace> = photos,sample:SkinSample?=skin)=
+        PlanAnalysis.generate(refs,List(refs.size){sample})
+    private val choices=generate().plans
+    private val origin=FrameOrigin("a".repeat(64),2_012_789,"b".repeat(64),.83f)
+    private val role=Role("1","甲",byteArrayOf(1),photos)
+    private val base=Look()
+
+    @Test fun producesSixDistinctBoundedRecipesFromOrdinaryPhotos(){
+        val result=generate()
+        assertEquals(5,result.angles)
+        assertEquals(5,result.skinCount)
+        assertEquals(PlanStyle.entries,choices.map{it.style})
+        assertEquals(6,choices.map{it.look}.distinct().size)
+        assertTrue(choices[1].look.strength(Knob.CIRCLES)>choices[0].look.strength(Knob.CIRCLES))
+        assertTrue(choices[3].look.eyes>choices[2].look.eyes)
+        assertTrue(choices[4].look.detail>choices[1].look.detail)
+        assertTrue(choices[5].look.smooth>choices[4].look.smooth)
+        val changed=generate(photos.map{ref(it.view,.82f)},skin.copy(texture=.024f,light=.32f)).plans
+        for((a,b) in choices.zip(changed)){
+            assertTrue(a.look.light<b.look.light)
+            assertTrue(a.look.smooth<b.look.smooth)
+            assertTrue(a.look.slim<b.look.slim)
+            assertTrue(a.look.detail>b.look.detail)
+            assertEquals(b.style.contour,b.look.makeup.contour)
+            assertTrue(b.look.strength(Knob.CONTOUR)>0f)
+        }
+    }
+    @Test fun duplicatedSideViewDoesNotDominateAndBadFramingScalesDown(){
+        val left=ref(ViewKind.LEFT,.82f)
+        val few=generate(listOf(photos.first(),left))
+        assertEquals(few.plans,generate(List(10){left}+photos.first()).plans)
+        val side=generate(listOf(left))
+        val cropped=generate(listOf(left.copy(info=info().copy(missed=11,eyeSpan=40f))))
+        assertTrue(side.shapeConfidence<few.shapeConfidence)
+        assertTrue(side.shapeConfidence>cropped.shapeConfidence)
+        assertTrue(side.plans.first().look.slim>cropped.plans.first().look.slim)
+        assertTrue(generate(photos.reversed()).plans==choices)
+    }
+    @Test fun missingOrDarkPreviewNeverRequiresATargetOrInvalidatesIdentity(){
+        val f=PhotoFace(face(),xyz(face()))
+        assertNull(SkinSample.measure(f,400,400){_,_->0})
+        val result=generate(listOf(ref(ViewKind.UNKNOWN).copy(info=null)),null)
+        assertEquals(0,result.skinCount)
+        assertEquals(0,result.angles)
+        result.plans.forEach{assertEquals(it.style.baseline.take(6),it.levels.take(6))}
+        val bad=generate(listOf(ref().copy(xyz=FloatArray(MESH_SIZE*3))),null)
+        assertEquals(0f,bad.shapeConfidence,0f)
+        assertSame(base,role.personalize(base))
+    }
+    @Test fun reanalysisRequiresTheSameFaceAsThatReference(){
+        val a=photos.first()
+        assertTrue(a.acceptsSkin(a.vector))
+        assertFalse(a.acceptsSkin(FloatArray(VECTOR_SIZE){if(it==1)1f else 0f}))
+        assertFalse(a.acceptsSkin(FloatArray(VECTOR_SIZE){Float.NaN}))
+        assertFalse(a.acceptsSkin(floatArrayOf(1f)))
+    }
+    @Test fun foreheadAndCheeksContributeToLuminanceTextureAndColorSpread(){
+        val f=PhotoFace(face(),xyz(face()))
+        val flat=SkinSample.measure(f,400,400){_,_->0xffb18d79.toInt()}!!
+        val mixed=SkinSample.measure(f,400,400){x,y->
+            if(y<120)0xff625046.toInt()
+            else if((x+y)%2==0)0xffbd907c.toInt() else 0xffb18873.toInt()
+        }!!
+        assertTrue(mixed.texture>flat.texture)
+        assertTrue(mixed.spread>flat.spread)
+        assertTrue(mixed.contrast>flat.contrast)
+        assertTrue(mixed.confidence<flat.confidence)
+    }
+    @Test fun encryptedPayloadRoundTripRetainsSelectionFavoritesAndIndependentEdits(){
+        val original=choices[1]
+        val edited=original.edit(0,37)
+        val collection=RolePlans(edited).toggle(original).toggle(edited)
+        val enriched=role.copy(plans=collection,photos=photos+ref().copy(origin=origin))
+        val book=Catalog(listOf(enriched,role.copy(id="2")),role.id)
+        val bytes=RoleCodec.encode(book)
+        assertEquals(7,bytes[3].toInt())
+        val loaded=RoleCodec.decode(bytes)
+        assertEquals(collection,loaded.current!!.plans)
+        assertEquals(origin,loaded.current!!.photos.last().origin)
+        assertEquals(edited.look,loaded.current!!.personalize(base))
+        assertEquals(collection,loaded.current!!.copy(photos=photos).plans)
+        assertEquals(book.pictures,loaded.pictures)
+        assertTrue(loaded.roles.last().plans.empty)
+        assertNull(loaded.copy(selected=null).current)
+        assertEquals(original,collection.toggle(edited).favorites.single())
+        assertEquals(edited,collection.toggle(edited).active)
+        assertSame(base,role.copy(plans=collection.pause()).personalize(base))
+        assertEquals(6,RoleCodec.encode(book.save(enriched.copy(plans=RolePlans()),false))[3].toInt())
+        assertEquals(5,RoleCodec.encode(Catalog(listOf(role)))[3].toInt())
+    }
+    @Test fun pausingRestoresGeneralStyleAndRetainsTheLastEditedPlan(){
+        val prior=choices[1].edit(0,38)
+        val paused=role.copy(plans=RolePlans().use(prior).pause())
+        val restored=RoleCodec.decode(RoleCodec.encode(Catalog(listOf(paused),paused.id))).current!!
+        assertNull(restored.plans.active)
+        assertSame(base,restored.personalize(base))
+        assertEquals(prior,restored.plans.selected)
+        assertEquals(prior,restored.plans.use(prior).active)
+    }
+    @Test fun corruptOrExcessiveValuesAreRejected(){
+        val p=choices.first()
+        assertThrows(IllegalArgumentException::class.java){p.edit(0,101)}
+        assertThrows(IllegalArgumentException::class.java){p.edit(6,-1)}
+        assertThrows(IllegalArgumentException::class.java){RolePlans(null,listOf(p,p))}
+        assertThrows(IllegalArgumentException::class.java){RolePlans(null,List(13){p.edit(0,it)})}
+        val bytes=RoleCodec.encode(Catalog(listOf(role.copy(plans=RolePlans().toggle(p)))))
+        bytes[bytes.lastIndex]=127
+        assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(bytes)}
+    }
+    @Test fun storedPlanStillRespectsPairsTargetsOffsetsAndZeroStrength(){
+        val selected=choices.first()
+        val t=TargetPhoto(info(),ViewKind.FRONT,Proportions(.78f,.78f,.19f,.21f),.61f,.01f,.1f,.2f)
+        val pair=PhotoPair(t,t.copy(info=info(),light=.8f),ViewPose(0f,0f))
+        val tuning=RoleTuning(listOf(0,0,0,0,0,8))
+        val custom=role.copy(plans=RolePlans(selected),tuning=tuning,targets=listOf(t),pairs=listOf(pair))
+        val actual=custom.personalize(base)
+        assertEquals(tuning.apply(selected.look,photos,listOf(t),listOf(pair)),actual)
+        assertTrue(actual.light>selected.look.light)
+        assertTrue(actual.smooth>selected.look.smooth)
+        assertEquals(.08f,actual.detail-selected.look.detail,.00001f)
+        assertTrue(Controls(actual,amount=0).effective.values().all{it==0f})
+    }
+    @Test fun planDoesNotAmplifyAdaptiveFitOrChangeTrackingInSplitView(){
+        val a=choices.first().look
+        val mesh=FaceMesh()
+        val s=Sample(1,0,listOf(face()))
+        assertTrue(mesh.update(s,0,400,400,a))
+        assertTrue(mesh.adaptive[0]>1f)
+        assertTrue(mesh.update(s,0,400,400,a,null,true))
+        assertEquals(1f,mesh.adaptive[0],0f)
+        val pose=mesh.pose.copyOf()
+        val track=mesh.visibleTracks.first()
+        mesh.setStrengths(choices.last().look)
+        assertTrue(mesh.pose[6]>pose[6])
+        mesh.setStrengths(a)
+        assertArrayEquals(pose,mesh.pose,0f)
+        assertSame(track,mesh.visibleTracks.first())
+        assertTrue(mesh.update(s,0,400,400,a))
+        assertTrue(mesh.adaptive[0]>1f)
+    }
+    @Test fun clipRangeIncludesTheSelectedFrameAndStaysInsideTheVideo(){
+        for(ms in listOf(0L,300L,5000L,9999L)){
+            val f=origin.copy(ptsUs=ms*1000+999)
+            val range=f.previewRange(10000)!!
+            assertTrue(range.accepts(f.ptsUs))
+            assertTrue(range.end<=10000 && range.span<=3000)
+        }
+        assertNull(origin.previewRange(1000))
+        assertNull(origin.previewRange(Long.MAX_VALUE))
+    }
+}

@@ -26,6 +26,8 @@ class RoleActivity:Activity(){
         }else if(!busy)render()
     }
     private var picker:VideoPicker?=null
+    // Use the temporary picker grant only while this gallery is alive.
+    private var recentVideo:VideoSource?=null
     private var busy=false
     private var pendingId:String?=null
     private var pendingName=""
@@ -121,13 +123,13 @@ class RoleActivity:Activity(){
         line.gap(7)
         line.put(label("美颜范围",13,accent,true));line.gap()
         if(selected!=null)line.put(label("恢复全部",13,pop,true).tap{save(book,book.copy(selected=null))},76,32)
-        card.put(label(selected?.let{"仅  "+it.name}?:"全部人脸",23,paper,true)
+        card.put(label(selected?.let{"仅  "+it.name+(it.plans.active?.let{p->" · "+p.style.title}?:"")}?:"全部人脸",23,paper,true)
             .apply{gravity=Gravity.CENTER_VERTICAL},F,42)
         card.gap(4)
         card.put(note(if(selected!=null)"播放器和悬浮美颜只处理选中的角色。未匹配时显示原画。"
             else "选中一个角色后，播放器和悬浮美颜将只处理该角色。"),F)
         card.gap(8)
-        card.put(note("没有目标照时自动使用通用智能美颜。点「•••」可从视频补图，或用同一画面的原照和美颜照配对学习。"),F)
+        card.put(note("点头像或「详情」生成智能美颜方案，普通身份照即可。点「•••」可补图或配对学习。"),F)
         list.gap(22)
         val title=list.put(row(),F,36)
         title.put(label("我的角色",16,paper,true));title.gap(8);title.put(label(book.roles.size.toString(),13,dim))
@@ -150,7 +152,9 @@ class RoleActivity:Activity(){
             item.gap(12)
             val select=item.put(row(),0,72,1f)
             fun details(){
-                startActivity(Intent(this,RoleDetailsActivity::class.java).putExtra("id",role.id))
+                startActivity(Intent(this,RoleDetailsActivity::class.java).putExtra("id",role.id).apply{
+                    recentVideo?.let{video->if(role.photos.any{it.origin?.source==video.id})data=video.uri}
+                })
             }
             select.put(ImageView(this).apply{
                 contentDescription="查看"+role.name+"的参考照"
@@ -173,7 +177,7 @@ class RoleActivity:Activity(){
             list.gap(10)
         }
         list.gap(16)
-        list.put(note("请只使用本人或已获授权的照片和视频。身份照、目标照和配对缩略图、肤质和光影统计、专属调节、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(note("请只使用本人或已获授权的照片和视频。身份照、目标照和配对缩略图、肤质和光影统计、专属调节、已存方案、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
         list.put(label("清除视频筛选记录",14,accent,true).tap{
             AlertDialog.Builder(this).setTitle("清除本机视频筛选记录？")
                 .setMessage("移除所有临时人脸分析和上次选择的片段。已确认的角色和参考图将保留。")
@@ -355,7 +359,11 @@ class RoleActivity:Activity(){
                                 else "只保留与该角色匹配的清晰角度。"
                             review("视频选片 · $name",hint+" 点头像查看整帧，勾选后确认保存。",::showPicker)
                                 .choices(draft){selection->
-                                    try{commit(RoleImport.fromChoices(name,old,selection))}
+                                    try{
+                                        val data=RoleImport.fromChoices(name,old,selection)
+                                        recentVideo=source
+                                        commit(data)
+                                    }
                                     catch(e:PhotoProblem){alert("请调整勾选",e.message?:"参考照不匹配")}
                                 }
                         }

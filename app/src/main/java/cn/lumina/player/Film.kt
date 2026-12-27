@@ -14,6 +14,10 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
 
+// Editor-only snapshot. Its catalog selects the edited role without
+// changing the player selection. A null photo means a decoder is attached.
+internal class PlanTrial(val book:Catalog,val photo:Bitmap?,val controls:Controls,val left:Look?)
+
 class Film(context:Context, private val attach:(Surface)->Unit, private val notice:(String)->Unit,
            private val failed:()->Unit, private val inPlace:Boolean=false,
            private val priority:Boolean=false):GLSurfaceView(context), GLSurfaceView.Renderer {
@@ -22,6 +26,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile var running=false
     @Volatile var speed=1f
     @Volatile var strength=Controls(Look())
+    @Volatile internal var trial:PlanTrial?=null
+        set(value){field=value;requestRender()}
+    private var lastPhoto:Bitmap?=null
+    private var shownLeft:Look?=null
     @Volatile var sourceSize=Pair(0,0)
     @Volatile var count=-1
     @Volatile var boosting=false
@@ -118,7 +126,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         requestedDebug=context.debugOptions()
         if(!closed)requestRender()
     }
-    private var debug=DebugOptions()
+    private val noDiagnostics=DebugOptions()
+    private var debug=noDiagnostics
     private var diagnostics:DebugRenderer?=null
     private var debugFailed=false
     private var debugRefresh=false
@@ -403,7 +412,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         if(screenW<=0 || screenH<=0)return
         val area=window.fit(screenW,max(1,screenH-panelInset),w,h,fillScreen)
         glViewport(area.left,screenH-area.top-area.height,area.width,area.height)
-        val c=strength
+        val c=trial?.controls?:strength
         // After a seek the cached beauty buffer may outlive its source texture.
         val paired=displayed>=0 && shownRaw!=0
         if(intermediate && c.interpolate){
@@ -413,11 +422,11 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }else{
             present.begin()
             present.sampler("uFrame",0,if(c.original && paired)shownRaw else out[shownIdx].tex)
-            present.sampler("uOriginal",1,shownRaw)
+            present.sampler("uOriginal",1,if(shownLeft!=null && c.compare)out[1-shownIdx].tex else shownRaw)
             present.sampler("uFaceMask",2,matte.tex)
             // Avoid alternating detail between interpolated and decoded frames.
             val scale=area.width/(w*area.du)
-            val superRes=Enhancement.UPSCALE.enabled(face.enhancements) && c.on && !c.original &&
+            val superRes=shownLeft==null && Enhancement.UPSCALE.enabled(face.enhancements) && c.on && !c.original &&
                 paired && shownFaces>0 && !c.interpolate
             present.f("uUpscale",if(superRes)((scale-1f)*1.6f).coerceIn(0f,1f)*c.amount*.008f else 0f)
             glUniform4f(present["uWindow"],area.u,area.v,area.du,area.dv)
@@ -514,10 +523,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private fun render(){
         val t=st?:return
         val clock=SystemClock.uptimeMillis()
-        val book=RoleStore.book
-        val id=epoch;val c=strength;val playerRunning=running
+        val preview=trial
+        val photo=preview?.photo
+        val book=preview?.book?:RoleStore.book
+        val id=epoch;val c=preview?.controls?:strength;val playerRunning=running
         val live=capture
-        val next=requestedDebug
+        val next=if(preview==null)requestedDebug else noDiagnostics
         val timing=Diagnostic.TIMING in next
         val started=if(timing)SystemClock.elapsedRealtimeNanos() else 0L
         val debugChanged=next!=debug
@@ -540,9 +551,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             requestedSkin=segmentNow
         }
         val analyze=c.on || debug.needsFaces
-        if(lastEpoch!=id){
+        if(lastEpoch!=id || lastPhoto!==photo){
+            lastPhoto=photo
             lastEpoch=id;hasImage=false;resetTracking()
-            if(live!=null)outputValid=false
+            if(live!=null || preview!=null)outputValid=false
         }
         if(roleBook!==book){
             roleBook=book
@@ -555,8 +567,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val reader=legacy
         val incoming=pending.getAndSet(false)
         val pixelsIn=if(incoming)reader?.take() else null
-        val fresh=if(reader==null)incoming else pixelsIn!=null
-        if(pixelsIn!=null)hasImage=true
+        val fresh=if(photo!=null)!hasImage else if(reader==null)incoming else pixelsIn!=null
+        if(photo!=null || pixelsIn!=null)hasImage=true
         else if(fresh){
             t.updateTexImage();t.getTransformMatrix(transform);hasImage=true
         }
@@ -566,15 +578,15 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             return
         }
         val size=sourceSize
-        val sx=live?.videoW ?: size.first
-        val sy=live?.videoH ?: size.second
+        val sx=photo?.width ?: live?.videoW ?: size.first
+        val sy=photo?.height ?: live?.videoH ?: size.second
         if(!hasImage || sx<=0 || sy<=0){keepDisplayed();return}
         val ratio=if(inPlace)1f else min(1f,1920f/max(sx,sy))
         val nw=max(1,(sx*ratio).roundToInt());val nh=max(1,(sy*ratio).roundToInt())
         val changed=nw!=w || nh!=h
         if(changed){resize(nw,nh);resetTracking()}
         val decoded=(fresh || changed || frames.latest<0) &&
-            frames.append(if(reader==null)t.timestamp else 0L,clock,playerRunning || inPlace)
+            frames.append(if(reader==null && photo==null)t.timestamp else 0L,clock,playerRunning || inPlace)
         if(decoded){
             serial++
             if(inPlace || debug.active)sampleRate.frame(clock)
@@ -584,7 +596,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             }
             shots.append();olderGuide=guide;guide=null
             val swap=previous;previous=raw;raw=swap
-            if(pixelsIn!=null){
+            if(photo!=null){
+                glBindTexture(GL_TEXTURE_2D,raw.tex)
+                android.opengl.GLUtils.texSubImage2D(GL_TEXTURE_2D,0,0,0,photo)
+            }else if(pixelsIn!=null){
                 glBindTexture(GL_TEXTURE_2D,raw.tex)
                 glTexSubImage2D(GL_TEXTURE_2D,0,0,0,nw,nh,GL_RGBA,GL_UNSIGNED_BYTE,pixelsIn)
             }else decodeVideo(raw,live)
@@ -658,13 +673,14 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         fun general(i:Int)=if(segment && data?.match==null)
             face.visibleTracks[i]?.slot?.at(target) else null
         val adjusted=controls(c,book?.current,data?.match?.pose)
+        val left=preview?.left
         val last=shownControls
         val smartChanged=flags!=face.enhancements
         face.enhancements=flags
         if(smartChanged){pairValid=false;model?.reset()}
         if(!smartChanged && !debugChanged && !moving && outputValid && (roleSkin?:general(0))===uploaded &&
            general(1)===uploadedExtra && data===shownData && last!=null &&
-           last.look==adjusted.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
+           shownLeft==left && last.look==adjusted.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
         val targetGuide=if(frames.usePrevious)olderGuide else guide
@@ -674,12 +690,24 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             (!inPlace || data.faces.isNotEmpty()) &&
             data.guide.sameStill(targetGuide)
         val valid=analyze && data!=null && face.update(data,if(unchanged)data.time else target,
-            w,h,adjusted.effective,if(unchanged)data.guide else targetGuide)
+            w,h,adjusted.effective,if(unchanged)data.guide else targetGuide,
+            preview!=null || book?.current?.plans?.active!=null)
         count=if(!finder.ready)-1 else if(valid)face.nf else 0
         val interval=if(displayed<0)0 else target-displayed
         if(moving && out.size>1)shownIdx=1-shownIdx
         // Resolve masks after track sorting, not in detector output order.
         val skin=roleSkin?:general(0)
+        shownLeft=left
+        if(left!=null){
+            // Interpolation is off in the editor. Use its spare output for
+            // the pinned plan, keeping the decoded texture for long press.
+            val pose=data?.match?.pose
+            val other=if(pose==null)left else book?.current?.personalize(left,pose)?:left
+            val before=c.copy(look=other)
+            if(valid)face.setStrengths(before.effective)
+            paint(out[1-shownIdx],before,valid,input,skin,null,target)
+            if(valid)face.setStrengths(adjusted.effective)
+        }
         paint(out[shownIdx],adjusted,valid,input,skin,general(1),target)
         // GL thread elapsed time through submission of the beauty pass.
         // Do not force a GPU flush, or include interpolation and the HUD.

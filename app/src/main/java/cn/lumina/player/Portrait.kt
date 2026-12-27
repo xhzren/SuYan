@@ -183,8 +183,19 @@ class FaceMesh(requireFace:Boolean=false) {
     internal val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
     internal val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))
     internal val mouth=intArrayOf(61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185)
+    private val eyeGain=FloatArray(2)
+    // Both plans use the very same track and matte. These are the only
+    // three plan strengths baked into the mesh's shader parameters.
+    internal fun setStrengths(p:Look){
+        for(i in 0 until nf){
+            val base=i*16
+            pose[base+6]=p.slim*pose[base+14]
+            pose[base+7]=p.nose*pose[base+14]
+            pose[base+12]=p.eyes*eyeGain[i]
+        }
+    }
     @JvmOverloads
-    fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide):Boolean {
+    fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide,planned:Boolean=false):Boolean {
         val match=s.match
         if(token!==match?.token){
             token=match?.token
@@ -264,15 +275,16 @@ class FaceMesh(requireFace:Boolean=false) {
             val profile=((asymmetry-.46f)/.30f).coerceIn(0f,1f)
             pose[base+4]=width+profile*max(0f,.63f*height-width)
             pose[base+5]=max(.40f*height,(y(152)*h-cy)*ex-(x(152)*w-cx)*ey)
-            pose[base+6]=p.slim*f*front;pose[base+7]=p.nose*f*front
             pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
             pose[base+10]=(x(13)+x(14))*.5f*w;pose[base+11]=(y(13)+y(14))*.5f*h
-            pose[base+12]=p.eyes*f*detail*shape;pose[base+13]=f
+            eyeGain[nf]=f*detail*shape;pose[base+13]=f
             pose[base+14]=f*front;pose[base+15]=max(1f,d(61,291))
             val feat=nf*8
             val memo=if(Enhancement.MEMORY.enabled(enhancements))t.template else null
             val template=memo?:FaceTemplate.observe(a,w,h,t.seen,null,content)
-            val gains=template.shape?.gains(Enhancement.FIT.enabled(enhancements),
+            // Reference proportions already drive the plan. Preserve the
+            // live overprocessing guard, pose and occlusion attenuation.
+            val gains=template.shape?.gains(!planned && Enhancement.FIT.enabled(enhancements),
                 Enhancement.GUARD.enabled(enhancements))
             for(i in 0..3)adaptive[feat+i]=gains?.get(i)?:1f
             adaptive[feat+4]=template.pose.side
@@ -314,6 +326,7 @@ class FaceMesh(requireFace:Boolean=false) {
             visibleTracks[nf]=t
             nf++
         }
+        setStrengths(p)
         fill.flip();cut.flip();lips.flip()
         return fill.hasRemaining()
     }
