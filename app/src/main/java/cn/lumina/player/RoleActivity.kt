@@ -325,7 +325,7 @@ class RoleActivity:Activity(){
         fun showPicker(){
             root.removeAllViews()
             root.addView(requireNotNull(picker),FrameLayout.LayoutParams(dp(540).coerceAtMost(resources.displayMetrics.widthPixels),F,Gravity.CENTER))
-            cancelImport=::discard
+            cancelImport=requireNotNull(picker)::requestExit
         }
         fun review(title:String,hint:String,back:()->Unit=::discard):RoleReview{
             root.removeAllViews()
@@ -350,11 +350,14 @@ class RoleActivity:Activity(){
                     val source=VideoSource.open(applicationContext,uri)
                     val plan=if(source.reusable)ScanHistory(noBackupFilesDir,source.id).last(source.duration) else null
                     runOnUiThread{if(active()){
-                        picker=VideoPicker(this,source,plan,old,book,worker,::discard){items->
-                            val hint=if(old==null)"首张作为身份基准。若选错人物请返回调整片段。"
+                        picker=VideoPicker(this,source,plan,old,book,worker,::discard){draft->
+                            val hint=if(old==null)"最先勾选的照片是基准。换人物时请先清空勾选。"
                                 else "只保留与该角色匹配的清晰角度。"
                             review("视频选片 · $name",hint+" 点头像查看整帧，勾选后确认保存。",::showPicker)
-                                .choices(items,old==null){selection->commit(RoleImport.fromChoices(name,old,selection))}
+                                .choices(draft){selection->
+                                    try{commit(RoleImport.fromChoices(name,old,selection))}
+                                    catch(e:PhotoProblem){alert("请调整勾选",e.message?:"参考照不匹配")}
+                                }
                         }
                         showPicker()
                     }}

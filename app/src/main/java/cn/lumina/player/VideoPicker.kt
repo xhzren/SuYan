@@ -15,13 +15,14 @@ import kotlin.math.roundToInt
  * actual frames returned to the detector and release the playback decoder. */
 internal class VideoPicker(private val ctx:Activity,private val source:VideoSource,initial:ClipPlan?,
     private val role:Role?,private val book:Catalog,private val worker:ExecutorService,
-    cancel:()->Unit,private val review:(List<RoleImport.Choice>)->Unit):LinearLayout(ctx){
+    private val cancel:()->Unit,private val review:(VideoDraft)->Unit):LinearLayout(ctx){
     private var plan=initial?:ClipPlan(0,source.duration)
     private var at=plan.start
     private var player:ExoPlayer?=null
     private var job:Future<*>?=null
     private var generation=0
-    private var choices=listOf<RoleImport.Choice>()
+    private val draft=VideoDraft(role?.photos.orEmpty())
+    private var shortlist=listOf<RoleImport.Choice>()
     private val texture=TextureView(ctx)
     private val photo=ImageView(ctx)
     private val message=ctx.label("",13,paper)
@@ -32,7 +33,8 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
         private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=accent}
         override fun onDraw(canvas:Canvas){
             val span=width-seek.paddingLeft-seek.paddingRight
-            for(item in choices){
+            for(item in draft.items.asSequence()+draft.pending.asSequence()){
+                if(!plan.accepts(requireNotNull(item.candidate.ref.origin).ptsUs))continue
                 val x=seek.paddingLeft+plan.tick(item.candidate.timeMs)*span/100000f
                 canvas.drawCircle(x,height/2f,ctx.dp(3).toFloat(),pen)
             }
@@ -51,6 +53,7 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
     private val counts=ctx.label("",13,dim).apply{isSingleLine=false}
     private val summary=ctx.label("",14,accent,true).apply{isSingleLine=false}
     private val strip=ctx.row()
+    private val gallery=HorizontalScrollView(ctx).apply{addView(strip)}
     private val actions=ctx.row()
     private val scroll=ScrollView(ctx)
     private val gate=Object()
@@ -63,7 +66,7 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
         setBackgroundColor(ink)
         setPadding(ctx.dp(14),0,ctx.dp(14),ctx.dp(12))
         val bar=put(ctx.row(),F,54)
-        bar.put(ctx.symbol("back","取消选片").tap{cancel()},44,44)
+        bar.put(ctx.symbol("back","取消选片").tap{requestExit()},44,44)
         bar.put(ctx.label("视频选片",19,paper,true));bar.gap()
         bar.put(ctx.label("全长  "+ClipTime.text(source.duration),13,dim))
         val body=ctx.row(true)
@@ -97,7 +100,7 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
         body.put(results,F)
         results.put(summary,F)
         results.gap(6)
-        results.put(HorizontalScrollView(ctx).apply{addView(strip)},F)
+        results.put(gallery,F)
         results.put(counts,F)
         results.gap(8)
         body.put(options,F)
@@ -179,7 +182,9 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
         val next=ClipPlan(a,b,depth)
         if(next==plan)return
         plan=next
-        choices=emptyList();strip.removeAllViews();marks.invalidate();summary.text=""
+        marks.invalidate()
+        counts.text=""
+        summary.text=if(draft.items.isEmpty())"" else "已保留 ${draft.items.size} 张 · 继续筛选可追加"
         redraw()
         go(at.coerceIn(a,b-1))
     }
@@ -235,8 +240,9 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
             action(if(paused)"继续筛选" else "暂停筛选",true){hold(!paused)}
             action("提前结束",false){finishScan("已停止")}
         }else{
-            action(if(choices.isEmpty())"开始筛选" else "重新筛选",choices.isEmpty()){scan()}
-            if(choices.isNotEmpty())action("检查 ${choices.size} 张",true){release();review(choices)}
+            val size=draft.items.size
+            action(if(size==0)"开始筛选" else "继续筛选",size==0){scan()}
+            if(size>0)action("检查全部 $size 张",true){release();review(draft)}
         }
     }
     private fun hold(value:Boolean){
@@ -252,6 +258,17 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
         generation++;job?.cancel(true);job=null;deferred=null
         synchronized(gate){paused=false;gate.notifyAll()}
     }
+    fun requestExit(){
+        val size=draft.items.size+draft.pending.size
+        if(size==0)return cancel()
+        pausePlayback()
+        val resume=running && !paused
+        if(resume)hold(true)
+        AlertDialog.Builder(ctx).setTitle("退出选片？")
+            .setMessage("本次累计的 $size 张候选尚未保存，退出后将清空。")
+            .setNegativeButton("留下",null).setPositiveButton("退出"){_,_->cancel()}
+            .setOnDismissListener{if(resume && running)hold(false)}.show()
+    }
     fun close(){stop();release()}
     private fun display(bytes:ByteArray?,line:String){
         photo.visibility=VISIBLE
@@ -261,8 +278,13 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
     private fun inspect(choice:RoleImport.Choice){
         if(running)hold(true)
         release()
-        clock(choice.candidate.timeMs)
-        display(choice.jpeg,"入选  ·  "+stamp.text+"  ·  "+choice.candidate.ref.view.title)
+        val frame=choice.candidate
+        // Looking at another segment must not move either boundary or clamp
+        // that frame's timestamp to the active segment.
+        val inside=plan.accepts(requireNotNull(frame.ref.origin).ptsUs)
+        if(inside)clock(frame.timeMs)
+        val title=if(inside)"入选" else "其他片段"
+        display(choice.jpeg,"$title  ·  "+ClipTime.text(frame.timeMs,true)+"  ·  "+frame.ref.view.title)
     }
     private fun show(state:ScanUpdate){
         clock(state.at)
@@ -270,15 +292,23 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
         val tag=if(state.preview==null && bytes!=null)"候选预览  ·  "+ClipTime.text(state.choices.first().candidate.timeMs,true)
             else ClipTime.text(state.at,true)+"  ·  "+state.status
         display(bytes,tag)
-        summary.text="正在筛选  ${state.done} / ${state.total}    ·    暂选 ${state.choices.size} 张"
+        if(state.choices!==shortlist){
+            shortlist=state.choices
+            draft.preview(shortlist)
+            renderPending()
+        }
+        summary.text="筛选 ${state.done} / ${state.total}  ·  暂增 ${draft.pending.size} 张  ·  已保留 ${draft.items.size} 张"
         counts.text="新分析 ${state.analyzed} 帧  ·  复用 ${state.reused} 帧\n"+
             "跳过重复 ${state.duplicates}  ·  淘汰 ${state.rejected}  ·  读取失败 ${state.unreadable}"+
             if(!state.historyOk)"\n无法保存筛选记录，本次仍可选片。" else ""
-        if(state.choices===choices)return
-        choices=state.choices
+    }
+    private fun renderPending(){
         marks.invalidate()
-        strip.removeAllViews()
-        for(item in choices){
+        // One card and one spacer per choice. Preserve the existing thumbnails
+        // while the scanner updates only the current round.
+        val keep=draft.items.size*2
+        strip.removeViews(keep,strip.childCount-keep)
+        for(item in draft.pending){
             val frame=item.candidate
             val card=strip.put(ctx.row(true).tap(tile,12){inspect(item)},104,110)
             val thumb=card.put(ImageView(ctx),62,62)
@@ -288,20 +318,28 @@ internal class VideoPicker(private val ctx:Activity,private val source:VideoSour
             card.put(ctx.label(frame.ref.view.title+" · "+(frame.quality*100).roundToInt()+" 分",12,dim),F,18)
             strip.gap(6)
         }
+        if(draft.pending.isNotEmpty()){
+            val offset=ctx.dp(110*draft.items.size)
+            gallery.post{gallery.scrollTo(offset,0)}
+        }
     }
     private fun finishScan(reason:String){
         stop()
-        summary.text=reason+if(choices.isEmpty())" · 暂无新候选，可调整时段或精度" else " · 入选 ${choices.size} 张，点缩略图查看"
+        val first=draft.pending.firstOrNull()
+        val added=draft.finish()
+        summary.text=reason+if(draft.items.isEmpty())" · 暂无新候选，可调整时段或精度"
+            else " · 新增 $added 张 · 累计 ${draft.items.size} 张"
         footer()
-        choices.firstOrNull()?.let{inspect(it)}
+        first?.let(::inspect)
     }
     private fun scan(){
         release()
         val token=++generation
         val scope=plan
         val history=if(reuse.isChecked)ScanHistory(ctx.noBackupFilesDir,source.id) else null
-        choices=emptyList();strip.removeAllViews();marks.invalidate();summary.text=""
-        summary.text="正在读取视频轨道…";counts.text=""
+        shortlist=emptyList()
+        summary.text=if(draft.items.isEmpty())"正在读取视频轨道…" else "正在读取视频轨道 · 已保留 ${draft.items.size} 张"
+        counts.text=""
         display(null,"准备筛选");clock(plan.start);scroll.scrollTo(0,0)
         job=worker.submit{
             try{
