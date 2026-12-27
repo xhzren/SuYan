@@ -6,7 +6,8 @@ import java.nio.ByteOrder
 import kotlin.math.*
 
 // Proposals in the existing detector image. A box is never itself a track.
-data class FaceHint(val x:Float,val y:Float,val width:Float,val height:Float,val score:Float)
+data class FaceHint @JvmOverloads constructor(val x:Float,val y:Float,val width:Float,val height:Float,
+                                             val score:Float,val keypoints:FloatArray?=null)
 
 class DistantDetector(model:ByteArray):AutoCloseable {
     private val env=OrtEnvironment.getEnvironment()
@@ -41,13 +42,18 @@ class DistantDetector(model:ByteArray):AutoCloseable {
                 for(stride in intArrayOf(8,16,32)){
                     fun field(key:String)=(result.get("${key}_$stride").get() as OnnxTensor).floatBuffer
                     val cls=field("cls");val obj=field("obj");val box=field("bbox")
+                    val points=field("kps")
                     val nx=cols/stride
                     for(i in 0 until nx*(rows/stride)){
                         val product=cls[i]*obj[i]
                         if(product<.50f*.50f)continue
                         val x=(i%nx+box[i*4])*stride
                         val y=(i/nx+box[i*4+1])*stride
-                        boxes.add(FaceHint(x,y,exp(box[i*4+2])*stride,exp(box[i*4+3])*stride,sqrt(product)))
+                        // YuNet regresses five points relative to the grid cell, not the box.
+                        val kps=if(product<.70f*.70f)null else FloatArray(10){j->
+                            ((if(j%2==0)i%nx else i/nx)+points[i*10+j])*stride
+                        }
+                        boxes.add(FaceHint(x,y,exp(box[i*4+2])*stride,exp(box[i*4+3])*stride,sqrt(product),kps))
                     }
                 }
             }

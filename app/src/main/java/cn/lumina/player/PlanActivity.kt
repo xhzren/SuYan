@@ -47,6 +47,8 @@ class PlanActivity:Activity(){
     private lateinit var comparison:TextView
     private val modes=mutableListOf<TextView>()
     private val changed:()->Unit={sync()}
+    private val preferences by lazy { getSharedPreferences("plan_preview",MODE_PRIVATE) }
+    private fun preferred()=PlanStyle.entries.find{it.name==preferences.getString("first",null)}
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
@@ -106,11 +108,18 @@ class PlanActivity:Activity(){
                 generating=false
                 root.removeView(progress)
                 analysis=result
-                previous.clear();drafts.clear();drafts.addAll(result.plans)
+                val first=viewer==null
+                val prior=drafts.getOrNull(selected)
+                // The active draft takes precedence over another draft of
+                // the same style when regenerating from a loaded favorite.
+                val retained=drafts.take(result.plans.size).associateBy{it.style}.toMutableMap()
+                if(prior!=null)retained[prior.style]=prior
+                previous.clear();drafts.clear()
+                drafts.addAll(result.plans.map{fresh->retained[fresh.style]?.regenerate(fresh)?:fresh})
                 selected=0;pinned=null;split=false
-                val initial=if(viewer==null)role.plans.active else null
-                if(viewer==null)build()
-                if(initial==null)choose(0) else load(initial)
+                if(first)build()
+                if(first)load(role.plans.initial(drafts,preferred()?.name))
+                else choose(drafts.indexOfFirst{it.style==prior?.style}.coerceAtLeast(0))
                 photo(index)
             }
         }
@@ -180,6 +189,32 @@ class PlanActivity:Activity(){
                 if(pinned==current)choose((selected+1)%analysis.plans.size) else refresh()
             }.show()
     }
+    private fun chooseDefault(){
+        val options=listOf<PlanStyle?>(null)+PlanStyle.entries
+        val names=options.map{it?.title?:"跟随默认顺序"}.toTypedArray()
+        AlertDialog.Builder(this).setTitle("未选用方案时优先预览")
+            .setSingleChoiceItems(names,options.indexOf(preferred())){dialog,i->
+                preferences.edit().putString("first",options[i]?.name).apply()
+                dialog.dismiss()
+                toast("下次打开生效，已选方案保持不变")
+            }.setNegativeButton("取消",null).show()
+    }
+    private fun locks(){
+        val plan=current
+        val names=BeautyPlan.keys.mapIndexed{k,key->plan.look.label(key)+"   "+plan.levels[k]}.toTypedArray()
+        val checked=BooleanArray(names.size){plan.locked(it)}
+        AlertDialog.Builder(this).setTitle("锁定参数 · "+plan.style.title)
+            .setMultiChoiceItems(names,checked){_,i,on->checked[i]=on}
+            .setPositiveButton("确定"){_,_->
+                var mask=0
+                checked.forEachIndexed{i,value->if(value)mask=mask or (1 shl i)}
+                if(mask!=plan.locks){
+                    drafts[selected]=plan.copy(locks=mask)
+                    previous.remove(selected)
+                    choose(selected)
+                }
+            }.setNegativeButton("取消",null).show()
+    }
     private fun library(){
         val plans=role.plans
         val actions=mutableListOf<Pair<String,()->Unit>>()
@@ -189,9 +224,10 @@ class PlanActivity:Activity(){
             if(plans.enabled)actions+="停用专属方案，跟随播放器风格" to {save(plans.pause(),false)}
         }
         plans.favorites.forEachIndexed{i,p->actions+=("收藏 ${i+1} · "+p.style.title) to {load(p)}}
+        actions+=("优先预览 · "+(preferred()?.title?:"默认顺序")) to {chooseDefault()}
         actions+="重新生成六套方案" to {
             AlertDialog.Builder(this).setTitle("重新分析身份照？")
-                .setMessage("仅重置本页草稿。已选方案和收藏保持不变。")
+                .setMessage("保留六套草稿中的锁定值，同风格以当前草稿为准。已选方案和收藏保持不变。")
                 .setNegativeButton("取消",null).setPositiveButton("重新生成"){_,_->generate()}.show()
             Unit
         }
@@ -236,6 +272,10 @@ class PlanActivity:Activity(){
         if(tuning!=null || saving || generating || !active)return
         val snapshot=role
         val base=current
+        if(base.levels.indices.all{base.locked(it)}){
+            toast("所有参数均已锁定，请先解锁需要试调的参数")
+            return
+        }
         val at=index
         val slot=selected
         val source=role.photos[at].origin?.source
@@ -292,6 +332,9 @@ class PlanActivity:Activity(){
         }
         val actions=fields.put(row(),F,48)
         actions.put(label("自动调参",14,accent,true).tap(plum,14){optimize()},0,40,1f)
+        actions.gap(8)
+        val lockTitle=if(current.locks==0)"锁定参数" else "已锁 "+current.locks.countOneBits()+" 项"
+        actions.put(label(lockTitle,13,paper).tap(tile,14){locks()},0,40,1f)
         previous[i]?.let{old->
             actions.gap(8)
             actions.put(label("撤销试调",13,paper).tap(tile,14){
@@ -307,7 +350,7 @@ class PlanActivity:Activity(){
         summary.put(label("重置",13,dim).tap{
             if(pinned!=null && pinned==previous[i]){pinned=null;split=false}
             previous.remove(i)
-            drafts[i]=analysis.plans.first{it.style==current.style}
+            drafts[i]=current.regenerate(analysis.plans.first{it.style==current.style})
             choose(i)
         },52,40)
         fun note(s:String){
@@ -320,13 +363,15 @@ class PlanActivity:Activity(){
             (if(analysis.skinCount==0)"\n肤质采样不足，使用基础肤质参数。" else ""))
         fields.gap(10)
         note("预览强度为 100，已计入目标照和配对学习的影响。选用后替代该角色的基础风格，播放时仍可调总强度。")
+        if(current.locks!=0)note("标有「锁」的参数仅可手动修改。收藏或选用时一并保存锁定状态。")
         for((k,key) in BeautyPlan.keys.withIndex()){
             val line=fields.put(row(),F,48)
-            line.put(label(current.look.label(key),13,paper),72,40)
+            val title=current.look.label(key)
+            line.put(if(current.locked(k))label("锁 "+title,12,accent,true) else label(title,13,paper),78,40)
             val value=label(current.levels[k].toString(),13,accent,true)
             val slider=StrengthBar(this).apply{
                 max=BeautyPlan.limits[k];progress=current.levels[k]
-                contentDescription=key.label
+                contentDescription=if(current.locked(k))title+"，已锁定自动调整" else title
                 setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
                     override fun onStartTrackingTouch(bar:SeekBar){}
                     override fun onStopTrackingTouch(bar:SeekBar){}

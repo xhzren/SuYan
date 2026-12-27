@@ -133,4 +133,18 @@ class PlanOptimizerTest{
         assertTrue(unchanged.report().contains("未验证动态稳定性"))
         assertEquals(base,unchanged.initial.plan)
     }
+
+    @Test fun bothSearchesRespectLockedSlidersIncludingNonzeroLevels(){
+        val locked=base.copy(locks=(1 shl 0) or (1 shl 5) or (1 shl 11))
+        var trial=0
+        PlanOptimizer.search(locked){candidate,_->
+            for(i in listOf(0,5,11))assertEquals(locked.levels[i],candidate.levels[i])
+            assertEquals(locked.locks,candidate.locks)
+            trial++
+            score(good)
+        }
+        assertTrue(trial>1)
+        val frozen=base.copy(locks=4095)
+        assertEquals(frozen,PlanOptimizer.adjust(frozen,doubleArrayOf(1.0,-1.0,1.0)))
+    }
 }

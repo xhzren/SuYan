@@ -126,3 +126,20 @@ assert np.array_equal(render(0, occlusion=left), render(0))
 assert np.array_equal(render(64, 0, occlusion=left), image)
 assert np.array_equal(straight, render(64))
 print("Local occlusion, opposite cheek and guard reset checks passed")
+
+# Five-point profiles have no valid geometry. Even stale warp values must
+# be ignored. Only the permitted skin pixels may change.
+def profile(light, warp=0., masked=True):
+    look = np.zeros(32, np.float32)
+    look[1] = light
+    pose = np.float32([128, 72, 1, 0, 128, 124, warp, warp, 0, 0, 0, 0,
+                       warp, .72, warp, -1])
+    return replay.paint(image, look, 124, parts if masked else [parts[1]]*3, eyes,
+                        pose, bounds, features, lids, 0, 0, 0, 0, adaptive=adaptive, enhance=895)
+
+
+assert np.any(profile(.6) != image)
+assert np.array_equal(profile(.6, 1), profile(.6))
+assert np.array_equal(profile(0., 1), image)
+assert np.array_equal(profile(.6, masked=False), image)
+print("Profile skin mask, disabled warps and zero strength passed")

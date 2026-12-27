@@ -156,6 +156,9 @@ void main(){
     // For each pixel use the closest face in normalized portrait coordinates.
     // Faces that overlap must never apply the same deformation twice.
     float relief=0.,glint=0.;
+    // A negative mouth width marks an isolated five-point skin mask.
+    // Do not estimate makeup, facial lighting or an inverse warp from it.
+    bool profileSkin=uFaceCount==1 && uPose[3].w<0.;
     int owner=0;
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
@@ -172,6 +175,10 @@ void main(){
     for(int i=0;i<2;i++){
         if(i>=uFaceCount)break;
         vec4 origin=uPose[4*i], b=uPose[4*i+1], centres=uPose[4*i+2], power=uPose[4*i+3];
+        if(profileSkin){
+            size=b.x;zone=power.y;
+            break;
+        }
         vec2 axis=origin.zw;
         mat2 rot=mat2(axis,vec2(-axis.y,axis.x));
         vec2 q=(p-origin.xy)*rot/b.xy;
@@ -390,6 +397,7 @@ void main(){
     // Gate both smoothing and tone, including when AI masks are unavailable.
     float browSkin=smoothstep(.10,.57,min(skin,skinProb(src)));
     visible*=mix(1.,browSkin,forehead);
+    if(profileSkin)visible*=browSkin*smoothstep(.02,.65,mask.r);
     // An eyeglass rim or a pupil spans as few samples as a blemish
     // in a distant face. Retain measured contrast in the source pixel,
     // including frames where the low-resolution eye cut-out misses it.

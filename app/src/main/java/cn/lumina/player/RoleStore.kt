@@ -80,17 +80,19 @@ internal object RoleCodec {
         }
         return ReferenceFace(vector,shape,view,info,origin)
     }
-    private fun DataOutputStream.plan(plan:BeautyPlan){
+    private fun DataOutputStream.plan(plan:BeautyPlan,version:Int){
         writeUTF(plan.style.name)
         plan.levels.forEach{writeByte(it)}
+        if(version>=8)writeShort(plan.locks)
     }
-    private fun DataInputStream.plan()=BeautyPlan(PlanStyle.valueOf(readUTF()),
-        List(BeautyPlan.keys.size){readUnsignedByte()})
+    private fun DataInputStream.plan(version:Int)=BeautyPlan(PlanStyle.valueOf(readUTF()),
+        List(BeautyPlan.keys.size){readUnsignedByte()},if(version>=8)readUnsignedShort() else 0)
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
             // Opening the editor and previewing never migrates a library.
             val version=when{
+                book.roles.any{it.plans.hasLocks}->8
                 book.roles.any{!it.plans.empty}->7
                 book.roles.any{r->r.photos.any{it.origin!=null}}->6
                 else->5
@@ -112,9 +114,9 @@ internal object RoleCodec {
                 }
                 if(version>=7){
                     d.writeByte(when{role.plans.enabled->1;role.plans.selected!=null->2;else->0})
-                    role.plans.selected?.let{d.plan(it)}
+                    role.plans.selected?.let{d.plan(it,version)}
                     d.writeByte(role.plans.favorites.size)
-                    role.plans.favorites.forEach{d.plan(it)}
+                    role.plans.favorites.forEach{d.plan(it,version)}
                 }
             }
         }
@@ -122,7 +124,7 @@ internal object RoleCodec {
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
         val version=d.readInt()
-        require(version in 1..7)
+        require(version in 1..8)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -142,8 +144,8 @@ internal object RoleCodec {
                 }
                 val plans=if(version<7)RolePlans() else {
                     val state=d.readUnsignedByte().also{require(it in 0..2)}
-                    val stored=if(state==0)null else d.plan()
-                    RolePlans(stored,List(d.readUnsignedByte().also{require(it<=RolePlans.LIMIT)}){d.plan()},state==1)
+                    val stored=if(state==0)null else d.plan(version)
+                    RolePlans(stored,List(d.readUnsignedByte().also{require(it<=RolePlans.LIMIT)}){d.plan(version)},state==1)
                 }
                 Role(id,name,cover,photos,targets,pairs,plans)
             }

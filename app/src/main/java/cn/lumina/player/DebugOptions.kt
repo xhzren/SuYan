@@ -77,6 +77,7 @@ internal class DebugReport(
                 !ready->"检测未就绪"
                 sample==null->"等待检测"
                 count>0 && !beauty->"原画"
+                count>0 && faces.skinOnly->"侧脸肤质"
                 count>0->"美颜"
                 selected->"等待角色"
                 else->"无人脸"

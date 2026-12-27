@@ -100,19 +100,25 @@ public class MeshStream {
       Sample previous=s;
       // A cut may reserve a detector slot even on a skipped sample.
       if(n>=0 || cut){
-        List<float[]> faces=search.locate(sw,sh,epoch,pts,()->{
+        var content=PortraitKt.contentRect(image,sw,sh);
+        var observed=search.analyze(sw,sh,epoch,pts,guide,content,role==null && n==0,()->{
           if(detector!=null)return detector.propose(image,sw,sh);
           try {
             out.writeInt(-3);out.flush();
             var hints=new ArrayList<FaceHint>();
-            for(int count=input.readInt();count>0;count--)
-              hints.add(new FaceHint(input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat()));
+            for(int count=input.readInt();count>0;count--){
+              float x=input.readFloat(),y=input.readFloat(),width=input.readFloat(),height=input.readFloat();
+              float score=input.readFloat();
+              float[] keypoints=new float[10];
+              for(int k=0;k<10;k++)keypoints[k]=input.readFloat();
+              hints.add(new FaceHint(x,y,width,height,score,keypoints));
+            }
             return hints;
           }catch(IOException e){throw new UncheckedIOException(e);}
         },tile->detect(input,tile));
+        List<float[]> faces=observed.getFaces();
         if(n==1 || n==-2)faces=Collections.emptyList();
         out.writeInt(0);out.writeInt(faces.size());out.flush();
-        var content=PortraitKt.contentRect(image,sw,sh);
         RoleMatch match=null;
         if(role!=null){
           var face=gate.select(faces,guide,pts,epoch,p->{
@@ -123,7 +129,7 @@ public class MeshStream {
           match=new RoleMatch(face==null?null:gate.getToken(),null,null,pose,role.getId());
           faces=face==null?List.of():List.of(role.project(face,sw,sh,pose,content));
         }
-        s=new Sample(epoch,pts,faces,content,guide,match);
+        s=role==null && n==0 ? observed : new Sample(epoch,pts,faces,content,guide,match);
       }
       Sample available=delayed && previous!=null ? previous : s;
       boolean valid=available!=null && available.getEpoch()==epoch &&

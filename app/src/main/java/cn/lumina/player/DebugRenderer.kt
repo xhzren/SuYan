@@ -176,7 +176,7 @@ internal class DebugRenderer(assets:AssetManager,private val density:Float){
                 val scale=minOf(density/2,(screenW-2f*margin)/image.width,(room-gap-margin).toFloat()/image.height)
                 val w=max(1,(image.width*scale).roundToInt());val h=max(1,(image.height*scale).roundToInt())
                 if(o.corner==0 && r.count>0){
-                    val bounds=List(r.count){FaceBounds.from(r.faces.visibleTracks[it]!!.p)}
+                    val bounds=(0 until r.count).mapNotNull{r.faces.visibleTracks[it]?.let{t->FaceBounds.from(t.p)}}
                     automaticCorner=clearCorner(automaticCorner,screenW,room,w,h,margin,gap,area,bounds)
                 }
                 val corner=if(o.corner==0)automaticCorner else o.corner-1

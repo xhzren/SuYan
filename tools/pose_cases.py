@@ -73,7 +73,8 @@ def summary(log):
         if a["faces"] == b["faces"] == "1" and b["cut"] == "0":
             jump.append(100 * abs(float(b["width_px"]) / float(a["width_px"]) - 1))
     values = [round(v, 3) for v in np.percentile(jump, [95, 100])] if jump else ["", ""]
-    return [len(rows), sum(r["faces"] == "0" for r in rows), len(jump), *values]
+    skin = sum(int(r.get("skin_only", "0")) for r in rows)
+    return [len(rows), sum(r["faces"] == "0" for r in rows) - skin, len(jump), *values, skin]
 
 
 def main():
@@ -99,7 +100,7 @@ def main():
     args.run.mkdir(parents=True, exist_ok=False)
     with (args.run / "summary.csv").open("w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["mode", "clip", "frames", "original", "pairs", "p95_percent", "max_percent"])
+        writer.writerow(["mode", "clip", "frames", "original", "pairs", "p95_percent", "max_percent", "skin_only"])
         for mode, flags in [("player", ["--track-only"]),
                             ("hd", ["--check-layer", "--capture-filter", "--delay-one-frame"])]:
             for name in args.clips:

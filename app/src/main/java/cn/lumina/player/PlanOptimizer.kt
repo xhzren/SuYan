@@ -21,7 +21,7 @@ internal object PlanOptimizer{
         return base.copy(levels=base.levels.mapIndexed{i,n->
             // Absolute deltas alone can almost erase a subtle look or
             // amplify a one-point manual correction into a visible warp.
-            val limit=n/2
+            val limit=if(base.locked(i))0 else n/2
             (n+delta[i].roundToInt().coerceIn(-limit,limit)).coerceAtMost(BeautyPlan.limits[i])
         })
     }

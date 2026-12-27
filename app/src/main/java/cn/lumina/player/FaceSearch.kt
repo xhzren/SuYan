@@ -69,6 +69,34 @@ data class Tile(val left:Int, val top:Int, val side:Int, val turn:Int=0, val mir
 // Use an independent, stateless local detector: neither a tighter retry nor a
 // shift of the tile should reuse landmarks in the wrong coordinate system.
 class FaceSearch {
+    private val profiles=ProfileSearch()
+    private var disputed=false
+    // Share a single YuNet result with the distant-face search. A profile
+    // may request a fresh observation only after a plausible first hit.
+    fun analyze(w:Int,h:Int,id:Int,pts:Long,guide:Guide,content:FloatArray,allowProfile:Boolean,
+                propose:()->List<FaceHint>,scan:(Tile?)->List<FloatArray>):Sample {
+        var hints:List<FaceHint>?=null
+        fun once()=hints?:propose().also{hints=it}
+        val faces=locate(w,h,id,pts,::once,scan)
+        val pending=profiles.pending(id,pts)
+        if(allowProfile && (faces.isEmpty() || (pending && !disputed && faces.size==1))){
+            if(pending)once()
+            val region=profiles.confirm(id,pts,guide,hints?.let{ProfileSkin.from(it,w,h,content)})
+            // A single tiny crop on the fringe can take over a long profile.
+            // Defer only a conflicting first observation, only while a fresh
+            // five-point measurement AND the tracked texture still agree.
+            val face=faces.singleOrNull()
+            val conflict=face!=null && region!=null && region.strength>=.65f &&
+                abs(face[8]-region.x)<.85f*region.width && abs(face[9]-region.y)<.70f*region.height &&
+                (face[8]-region.x)*region.side<.10f*region.width
+            disputed=conflict
+            if(faces.isEmpty() || conflict)return Sample(id,pts,emptyList(),content,guide,profile=region)
+        }
+        disputed=false
+        profiles.clear()
+        return Sample(id,pts,faces,content,guide)
+    }
+
     private val pose=PoseSearch()
     private val distant=DistantFaces()
     private var epoch=-1

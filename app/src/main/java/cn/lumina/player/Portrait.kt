@@ -13,7 +13,8 @@ import kotlin.math.*
 
 data class Sample @JvmOverloads constructor(val epoch:Int,val time:Long,val faces:List<FloatArray>,
                   val content:FloatArray=floatArrayOf(0f,0f,1f,1f), val guide:Guide?=null,val match:RoleMatch?=null,
-                  val candidateCount:Int=faces.size,val analysisMs:Long=-1L,val slots:List<SkinSlot> = emptyList())
+                  val candidateCount:Int=faces.size,val analysisMs:Long=-1L,val slots:List<SkinSlot> = emptyList(),
+                  val profile:ProfileSkin?=null)
 
 // Estimate solid bars in the analysis buffer. Require a hard transition on both sides
 // so a dark background on just one side doesn't get mistaken for a video boundary.
@@ -119,8 +120,10 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 // including a detection that was still running during a seek.
                 // MediaPipe needs a strictly monotonic clock even after a backward seek.
                 lastTime=max(SystemClock.elapsedRealtime(),lastTime+1)
-                val faces=if(localDisabled)detect(pixels,w,h,null) else
-                    search.locate(w,h,id,pts,{proposals(pixels,w,h)}){ tile ->
+                val content=contentRect(pixels,w,h)
+                val result=if(localDisabled)Sample(id,pts,detect(pixels,w,h,null),content,guide) else
+                    search.analyze(w,h,id,pts,guide,content,book!=null && book.current==null,
+                        {proposals(pixels,w,h)}){ tile ->
                         if(tile==null)detect(pixels,w,h,null)
                         else if(localDisabled)emptyList()
                         else try {detect(pixels,w,h,tile)}
@@ -132,7 +135,6 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                             emptyList()
                         }
                     }
-                val result=Sample(id,pts,faces,contentRect(pixels,w,h),guide)
                 val selected=roles.filter(result,book,pixels,w,h,debug,segment)
                 val timed=if(debug)selected.copy(analysisMs=SystemClock.elapsedRealtime()-start) else selected
                 results=Results(timed,results?.newest)
@@ -196,6 +198,8 @@ class FaceMesh(requireFace:Boolean=false) {
     val adaptive=FloatArray(2*8)
     var enhancements=Enhancement.DEFAULT
     var nf=0
+    var skinOnly=false
+        private set
     var content=floatArrayOf(0f,0f,1f,1f)
     var faceHeight=0f
     private val ordinary=Tracking(requireFace)
@@ -248,9 +252,13 @@ class FaceMesh(requireFace:Boolean=false) {
         content=tracking.rect
         fill.clear();cut.clear();lips.clear();nf=0;faceHeight=0f
         visibleTracks.fill(null)
+        skinOnly=false
         for(t in points) {
             val a=t.p
             val f=if(returnedAt<0L)t.strength else min(t.strength,.30f+(pts-returnedAt)*.0055f)
+            // Reacquisition must not brighten the warp, lips or eye makeup.
+            // Only the skin rings may keep the previous profile's coverage.
+            val skin=if(t.seen==s.time && pts-t.seen<100 && match==null)max(f,t.skinFloor) else f
             val detail=t.detail
             fun x(i:Int)=a[i*2]
             fun y(i:Int)=a[i*2+1]
@@ -278,8 +286,8 @@ class FaceMesh(requireFace:Boolean=false) {
                     buf.put(cx+ox+(x(i)-cx+upX*lift)*scale)
                         .put(cy+oy+(y(i)-cy+upY*lift)*scale)
                     when(kind){
-                        0->buf.put(f*t).put(0f).put(0f)
-                        1->buf.put(0f).put(f*t).put(0f)
+                        0->buf.put(skin*t).put(0f).put(0f)
+                        1->buf.put(0f).put(skin*t).put(0f)
                         2->buf.put(1f-t).put(1f).put(1f)
                         else->buf.put(0f).put(0f).put(f*t*detail)
                     }
@@ -366,6 +374,24 @@ class FaceMesh(requireFace:Boolean=false) {
             ring(cut,mouth,.90f,1.20f,2);ring(lips,mouth,.76f,1.02f,3)
             visibleTracks[nf]=t
             nf++
+        }
+        // Always prefer a confirmed mesh, including verified optical motion.
+        // A five-point region is never an identity or a replacement track.
+        if(nf==0 && match==null && s.faces.isEmpty() && s.profile!=null &&
+            s.guide!=null && target!=null && pts-s.time in 0L..140L){
+            val region=s.profile.follow(s.guide,target)
+            if(region!=null){
+                skinOnly=true
+                nf=1
+                faceHeight=region.height*h
+                pose.fill(0f);eyes.fill(0f);features.fill(0f);lids.fill(0f);adaptive.fill(0f)
+                pose[0]=region.x*w;pose[1]=region.y*h
+                pose[2]=1f;pose[4]=region.width*w;pose[5]=faceHeight
+                pose[13]=region.strength
+                pose[15]=-1f // no mouth width, skin pass only
+                eyeGain[0]=0f
+                region.mask(fill,cut)
+            }
         }
         roleWidth.update(match?.roleId,s.epoch,pts,visibleTracks[0]?.identity,pose)
         setStrengths(p)

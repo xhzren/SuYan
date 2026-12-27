@@ -12,7 +12,7 @@ internal data class Track(
     val identity:Any=Any(), val reliableScale:Boolean=true,
     val anchor:ProfileAnchor?=null, val detail:Float=1f,
     val template:FaceTemplate?=null, val vx:Float=0f, val vy:Float=0f,
-    val slot:SkinSlot?=null, val ax:Float=0f, val ay:Float=0f
+    val slot:SkinSlot?=null, val ax:Float=0f, val ay:Float=0f, val skinFloor:Float=0f
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -189,7 +189,15 @@ internal class Tracking(private val requireFace:Boolean=false) {
                      span(projected.points,w,h)/size in .86f..1.16f &&
                      Registration.support(t.p,projected.points,t.guide,s.guide)>.45f))
             if(t==null || t.p.size!=a.size || (!fast && dist(a,t.p,w,h)>.32f*size)){
-                next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f,slot=slot))
+                // If this same subject already had a skin pass, carry its
+                // colour through reacquisition. Keep detailed warps gradual.
+                val skin=old?.profile?.takeIf{region->
+                    returning && s.match==null && s.faces.size==1 && s.time-old.time<=140 &&
+                        abs(a[8]-region.x)<.70f*region.width && abs(a[9]-region.y)<.50f*region.height &&
+                        size/(region.height*h) in .64f..1.34f
+                }
+                next.add(Track(a,s.time,s.guide,front,if(returning).30f else 1f,
+                    slot=slot,skinFloor=skin?.strength?:0f))
                 continue
             }
             previous.remove(t)
@@ -255,7 +263,8 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val ay=if(steady)(vy-t.vy)/dt else 0f
             next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity,
                 anchor=anchor,detail=min(1f,t.detail+dt/220f),template=t.template,
-                vx=vx,vy=vy,slot=slot,ax=ax,ay=ay))
+                vx=vx,vy=vy,slot=slot,ax=ax,ay=ay,
+                skinFloor=if(t.seen==previousTime && dt<140)(t.skinFloor-dt*.001f).coerceAtLeast(0f) else 0f))
         }
         // A selected role produces at most one mesh. Do not composite the
         // previous location as a second face after a sudden movement.

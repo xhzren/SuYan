@@ -22,13 +22,22 @@ internal enum class PlanStyle(val title:String,val hint:String,val finish:Finish
         listOf(64,44,16,24,56,41,40,27,36,32,16,43))
 }
 
-internal data class BeautyPlan(val style:PlanStyle,val levels:List<Int>){
+internal data class BeautyPlan(val style:PlanStyle,val levels:List<Int>,val locks:Int=0){
     companion object {
         val keys=listOf(Knob.SMOOTH,Knob.LIGHT,Knob.RED,Knob.DETAIL,Knob.CIRCLES,Knob.FOLD,
             Knob.SLIM,Knob.JAW,Knob.EYES,Knob.NOSE,Knob.BRIDGE,Knob.CONTOUR)
         val limits=listOf(82,65,42,52,85,70,56,44,53,46,32,62)
     }
-    init{require(levels.size==keys.size && levels.indices.all{levels[it] in 0..limits[it]})}
+    init{
+        require(levels.size==keys.size && levels.indices.all{levels[it] in 0..limits[it]})
+        require(locks in 0 until (1 shl keys.size))
+    }
+    fun locked(i:Int)=locks and (1 shl i)!=0
+    // Locks guard automatic edits, never the user's own slider movements.
+    fun regenerate(fresh:BeautyPlan):BeautyPlan{
+        require(style==fresh.style)
+        return copy(levels=levels.mapIndexed{i,n->if(locked(i))n else fresh.levels[i]})
+    }
     val look=Look.from(FloatArray(Knob.entries.size).apply{
         for((i,k) in keys.withIndex())this[k.ordinal]=levels[i]/100f
     },style.finish,Makeup(contour=style.contour))
@@ -47,6 +56,9 @@ internal data class RolePlans(val selected:BeautyPlan?=null,val favorites:List<B
     fun pause()=copy(enabled=false)
     fun toggle(plan:BeautyPlan)=copy(favorites=if(plan in favorites)favorites-plan else favorites+plan)
     val empty get()=selected==null && favorites.isEmpty()
+    val hasLocks get()=(selected?.locks?:0)!=0 || favorites.any{it.locks!=0}
+    fun initial(choices:List<BeautyPlan>,preferred:String?):BeautyPlan =
+        active ?: choices.firstOrNull{it.style.name==preferred} ?: choices.first()
 }
 
 internal fun ReferenceFace.acceptsSkin(embedding:FloatArray)=

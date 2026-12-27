@@ -200,4 +200,30 @@ class BeautyPlanTest {
         assertNull(origin.previewRange(1000))
         assertNull(origin.previewRange(Long.MAX_VALUE))
     }
+
+    @Test fun manualPreviewPreferenceCannotReplaceAnEnabledChoice(){
+        val saved=RolePlans(choices[3])
+        assertEquals(choices[3],saved.initial(choices,PlanStyle.CAMERA.name))
+        assertEquals(choices[5],saved.pause().initial(choices,PlanStyle.CAMERA.name))
+        assertEquals(choices[0],RolePlans().initial(choices,null))
+        assertEquals(choices[0],RolePlans().initial(choices,"removed"))
+    }
+
+    @Test fun lockedPlansRoundTripAndRegenerationRespectsOnlyTheLockedFields(){
+        val plan=choices[1].edit(0,27).edit(1,7).edit(11,14).copy(locks=2049)
+        val fresh=choices[1].edit(1,22)
+        val regenerated=plan.regenerate(fresh)
+        assertEquals(fresh.edit(0,27).edit(11,14).copy(locks=2049),regenerated)
+        val saved=RolePlans(plan).toggle(choices[0]).toggle(regenerated)
+        val book=Catalog(listOf(role.copy(plans=saved),role.copy(id="other")),role.id)
+        val encoded=RoleCodec.encode(book)
+        assertEquals(8,encoded[3].toInt())
+        assertEquals(saved,RoleCodec.decode(encoded).current!!.plans)
+        val favorites=role.copy(plans=RolePlans().toggle(plan))
+        val bits=RoleCodec.encode(Catalog(listOf(favorites),role.id))
+        assertEquals(8,bits[3].toInt())
+        bits[bits.lastIndex-1]=16
+        assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(bits)}
+        assertThrows(IllegalArgumentException::class.java){plan.regenerate(choices[2])}
+    }
 }

@@ -272,7 +272,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             "caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.0.21/*/kotlin-stdlib-2.0.21.jar"
         )
     )
-    cp = os.pathsep.join([str(root / "app/build/tmp/kotlin-classes/debug"), str(lib)])
+    cp = os.pathsep.join([os.environ.get("PLAN_CLASSES", str(root / "app/build/tmp/kotlin-classes/debug")), str(lib)])
     model_path = folder.parent / "yunet.onnx"
     ort = os.environ.get("LUMINA_ORT_JAR")
     if ort:
@@ -347,7 +347,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         def arr():
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
-        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y\n")
+        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y,skin_only\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
         if role_frames:
@@ -396,7 +396,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                         j.stdin.write(struct.pack(">i", len(boxes)))
                         for box in boxes:
                             bx, by, bw, bh = box[:4]
-                            j.stdin.write(struct.pack(">5f", bx+bw/2, by+bh/2, bw, bh, box[-1]))
+                            j.stdin.write(struct.pack(">15f", bx+bw/2, by+bh/2, bw, bh, box[-1], *box[4:14]))
                         j.stdin.flush()
                         continue
                     if side > 0:
@@ -437,16 +437,17 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
+                skin_only = int(pose[15] < 0)
                 if not track_only:
-                    masks = face_skin(model, sample, pose, features, textures) if skin else ()
+                    masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
                     im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
                                *styles, adaptive=adaptive, skin_masks=masks,
                                role_scale=features[7] if role_frames else 0.,
                                role_skin=masks[0] if role_frames and masks else None)
                 second = f"{pose[16]},{pose[17]}" if len(pose) > 16 else ","
-                log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)},{second}\n")
+                log.write(f"{t},{detection_ms},{len(pose)//16-skin_only},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)},{second},{skin_only}\n")
             else:
-                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)},,\n")
+                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)},,,0\n")
             if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1
