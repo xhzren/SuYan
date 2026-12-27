@@ -55,8 +55,8 @@ internal data class PhotoInfo(val id:java.util.UUID,val width:Int,val height:Int
     }
 }
 
-internal data class ReferenceFace(val vector:FloatArray,val xyz:FloatArray,val view:ViewKind=ViewKind.UNKNOWN,
-                                  val info:PhotoInfo?=null)
+internal data class ReferenceFace @JvmOverloads constructor(val vector:FloatArray,val xyz:FloatArray,val view:ViewKind=ViewKind.UNKNOWN,
+                                  val info:PhotoInfo?=null,val origin:FrameOrigin?=null)
 
 // Re-importing an old reference may supply its missing preview. A similar
 // identity alone is insufficient to associate a picture with a record.

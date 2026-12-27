@@ -5,7 +5,7 @@ import android.app.AlertDialog
 import android.graphics.BitmapFactory
 import android.view.*
 import android.widget.*
-import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Activity-owned confirmation screen. No persistence until the bottom
  * action is pressed. Both long lists and a landscape phone keep the actions. */
@@ -56,8 +56,10 @@ internal class RoleReview(ctx:Context,title:String,hint:String,cancel:()->Unit):
             val name=frame.ref.view.title+if(anchor)" · 基准" else ""
             data.put(context.label(name,15,if(anchor)accent else paper,true).apply{gravity=Gravity.START},F)
             data.gap(6)
-            val stamp=String.format(Locale.ROOT,"%02d:%02d.%d",frame.timeMs/60000,frame.timeMs/1000%60,frame.timeMs/100%10)
+            val stamp=ClipTime.text(frame.timeMs,true)
             data.put(context.label(stamp,13,dim).apply{gravity=Gravity.START},F)
+            data.gap(4)
+            data.put(context.label("质量 ${(frame.quality*100).roundToInt()} / 100",12,dim).apply{gravity=Gravity.START},F)
             thumb.contentDescription="查看整帧 $name $stamp"
             thumb.setOnClickListener{
                 val dialog=AlertDialog.Builder(context)

@@ -32,14 +32,25 @@ public class VideoStream {
         boolean compare = args[0].equals("--pair");
         List<MeasuredPhoto> pair = new ArrayList<>();
         for (int file=compare?1:0; file<args.length; file++) {
-            String source = args[file];
-            List<Long> times = picker.times(in.readLong());
+            String source = new File(args[file]).getName();
+            String id=ScanHistoryKt.digest(new File(args[file]).getCanonicalPath().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            long duration = in.readLong();
+            String left = System.getProperty("start"), right = System.getProperty("end");
+            long start = left == null ? 0 : Objects.requireNonNull(ClipTime.INSTANCE.parse(left));
+            long end = right == null ? duration : Objects.requireNonNull(ClipTime.INSTANCE.parse(right));
+            if (end > duration) throw new IllegalArgumentException("End exceeds video duration");
+            ClipPlan plan = new ClipPlan(start,end,ScanDepth.valueOf(System.getProperty("depth","QUICK")));
+            List<Long> times = plan.times();
+            out.writeLong(start);
+            out.writeLong(end);
             out.writeInt(times.size());
             for (long time : times) out.writeLong(time);
             out.flush();
             VideoFaceSearch search=new VideoFaceSearch();
             List<VideoCandidate> good = new ArrayList<>();
-            for (long time : times) {
+            for (long request : times) {
+                long time = in.readLong();
+                if (time < 0) continue;
                 int w = in.readInt();
                 int h = in.readInt();
                 PhotoFace face;
@@ -70,7 +81,8 @@ public class VideoStream {
                 for (int i=0; i<vector.length; i++) vector[i]=in.readFloat();
                 ViewPose pose = ViewPose.Companion.from(face.getP(),w,h);
                 PhotoInfo info = new PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.getMissed());
-                ReferenceFace ref = new ReferenceFace(vector,RoleShape.Companion.canonical(face.getXyz()),pose.getCategory(),info);
+                FrameOrigin origin=compare ? null : new FrameOrigin(id,time*1000,ScanHistoryKt.digest(pixels),quality);
+                ReferenceFace ref = new ReferenceFace(vector,RoleShape.Companion.canonical(face.getXyz()),pose.getCategory(),info,origin);
                 good.add(new VideoCandidate(time,ref,pose,quality));
                 if (compare) {
                     TargetPhoto stats = TargetPhoto.Companion.measure(info,ref.getView(),ref.getXyz(),face,(x,y)->{
@@ -88,7 +100,9 @@ public class VideoStream {
             }
             StringJoiner views = new StringJoiner(", ");
             for (VideoCandidate c : picked) views.add(c.getRef().getView()+"@"+c.getTimeMs());
-            String other = first.isEmpty() ? "" : ", additions to first role="+picker.select(good,first).size();
+            SavedFrames saved = new SavedFrames(first,id);
+            List<VideoCandidate> fresh=good.stream().filter(c->!saved.redundant(c.getRef())).toList();
+            String other = first.isEmpty() ? "" : ", additions to first role="+picker.select(fresh,first).size();
             System.err.println(source+": quality="+good.size()+", selected="+picked.size()+" ["+views+"]"+other);
             if (first.isEmpty()) for (VideoCandidate c : picked) first.add(c.getRef());
         }

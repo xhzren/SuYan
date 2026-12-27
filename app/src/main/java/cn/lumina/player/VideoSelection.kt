@@ -9,8 +9,7 @@ internal data class VideoCandidate(val timeMs:Long,val ref:ReferenceFace,val pos
 internal object VideoSelection {
     fun times(durationMs:Long):List<Long>{
         if(durationMs<=0)throw PhotoProblem("无法读取视频时长，请选择本地视频")
-        val n=(durationMs/350).coerceIn(1,96).toInt()
-        return List(n){i->((i+.5)*durationMs/n).toLong()}
+        return ClipPlan(0,durationMs).times()
     }
 
     // Evaluate the same aligned 112x112 RGB planes used by SFace. Restrict
@@ -39,15 +38,37 @@ internal object VideoSelection {
     }
 
     fun select(frames:List<VideoCandidate>,known:List<ReferenceFace>):List<VideoCandidate>{
+        val pool=VideoPool(known)
+        frames.forEach(pool::add)
+        return pool.best()
+    }
+}
+
+// Accumulate majority support once per pair. Provisional results use the
+// same anchor and view rules as final confirmation, without cubic rescans.
+internal class VideoPool(private val known:List<ReferenceFace>){
+    private val valid=ArrayList<VideoCandidate>()
+    private val support=ArrayList<Int>()
+    private val stamps=hashSetOf<Long>()
+    private val digests=hashSetOf<String>()
+    private fun agrees(a:ReferenceFace,b:ReferenceFace)=cosine(a.vector,b.vector)>=.46f
+    fun add(c:VideoCandidate):Boolean{
+        if(c.quality<=0f || c.ref.view==ViewKind.UNKNOWN)return false
+        val origin=c.ref.origin
+        if(origin!=null && (!stamps.add(origin.ptsUs) || !digests.add(origin.digest)))return false
+        if(known.isNotEmpty() && (!agrees(known.first(),c.ref) ||
+            known.any{cosine(it.vector,c.ref.vector)>.985f}))return false
+        var votes=1
+        if(known.isEmpty())for(i in valid.indices){
+            if(agrees(c.ref,valid[i].ref)){support[i]++;votes++}
+        }
+        valid.add(c);support.add(votes)
+        return true
+    }
+    fun best():List<VideoCandidate>{
         val room=MAX_PHOTOS-known.size
-        if(room<=0)return emptyList()
-        val valid=frames.filter{it.quality>0f && it.ref.view!=ViewKind.UNKNOWN}
-        if(valid.isEmpty())return emptyList()
-        fun agrees(a:ReferenceFace,b:ReferenceFace)=cosine(a.vector,b.vector)>=.46f
-        // In a cut video the very first frame need not be the main subject.
-        // Prefer a clear near-frontal anchor with repeated independent support.
+        if(room<=0 || valid.isEmpty())return emptyList()
         val anchor=if(known.isEmpty()){
-            val support=valid.map{c->valid.count{agrees(c.ref,it.ref)}}
             val best=support.max()
             if(best*2<=valid.size)return emptyList()
             valid.indices.filter{support[it]>=best*.85f && support[it]*2>valid.size}
@@ -59,7 +80,7 @@ internal object VideoSelection {
         val existing=known.map{it.view}.toSet()
         for(frame in valid.sortedWith(compareBy<VideoCandidate>{it.ref.view in existing}.thenByDescending{it.quality})){
             if(selected.size>=room)break
-            if(!agrees(base,frame.ref) || known.any{cosine(it.vector,frame.ref.vector)>.985f})continue
+            if(!agrees(base,frame.ref))continue
             if(selected.any{
                 it.ref.view==frame.ref.view || abs(it.timeMs-frame.timeMs)<300 ||
                     hypot(it.pose.side-frame.pose.side,it.pose.pitch-frame.pose.pitch)<.28f ||

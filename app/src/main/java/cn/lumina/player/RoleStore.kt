@@ -46,22 +46,51 @@ internal object RoleCodec {
     }
     private fun DataInputStream.measurement()=TargetPhoto(photo(),view(),
         Proportions(readFloat(),readFloat(),readFloat(),readFloat()),readFloat(),readFloat(),readFloat(),readFloat())
+    fun writeReference(d:DataOutputStream,ref:ReferenceFace,version:Int=6){
+        ref.vector.forEach{d.writeFloat(it)}
+        ref.xyz.forEach{d.writeFloat(it)}
+        d.writeByte(ref.view.code)
+        val info=ref.info
+        d.writeBoolean(info!=null)
+        if(info!=null){
+            d.photo(info)
+            if(version<6)return
+            val frame=ref.origin
+            d.writeBoolean(frame!=null)
+            if(frame!=null){
+                d.writeUTF(frame.source);d.writeLong(frame.ptsUs)
+                d.writeUTF(frame.digest);d.writeFloat(frame.quality)
+            }
+        }
+    }
+    fun readReference(d:DataInputStream,version:Int=6):ReferenceFace {
+        val vector=FloatArray(VECTOR_SIZE){d.readFloat()}
+        val shape=FloatArray(MESH_SIZE*3){d.readFloat()}
+        require(abs(cosine(vector,vector)-1f)<.01f && shape.all{it.isFinite() && abs(it)<4f})
+        val view=if(version==1)ViewKind.UNKNOWN else d.view()
+        val info=if(version<3)null else when(d.readUnsignedByte()){
+            0->null
+            1->d.photo()
+            else->throw IllegalArgumentException("Invalid photo record")
+        }
+        val origin=if(version<6 || info==null)null else when(d.readUnsignedByte()){
+            0->null
+            1->FrameOrigin(d.readUTF(),d.readLong(),d.readUTF(),d.readFloat())
+            else->throw IllegalArgumentException("Invalid frame record")
+        }
+        return ReferenceFace(vector,shape,view,info,origin)
+    }
     fun encode(book:Catalog):ByteArray {
         val bytes=ByteArrayOutputStream()
         DataOutputStream(bytes).use { d->
-            d.writeInt(5);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
+            // Keep the previous format until there is actual video metadata.
+            val version=if(book.roles.any{r->r.photos.any{it.origin!=null}})6 else 5
+            d.writeInt(version);d.writeUTF(book.selected.orEmpty());d.writeInt(book.roles.size)
             for(role in book.roles){
                 d.writeUTF(role.id);d.writeUTF(role.name)
                 d.writeInt(role.cover.size);d.write(role.cover)
                 d.writeInt(role.photos.size)
-                for(ref in role.photos){
-                    ref.vector.forEach{d.writeFloat(it)}
-                    ref.xyz.forEach{d.writeFloat(it)}
-                    d.writeByte(ref.view.code)
-                    val info=ref.info
-                    d.writeBoolean(info!=null)
-                    if(info!=null)d.photo(info)
-                }
+                role.photos.forEach{writeReference(d,it,version)}
                 role.tuning.offsets.forEach{d.writeByte(it)}
                 role.tuning.guidance.forEach{d.writeByte(it)}
                 d.writeByte(role.targets.size)
@@ -77,7 +106,7 @@ internal object RoleCodec {
     }
     fun decode(bytes:ByteArray):Catalog=DataInputStream(bytes.inputStream()).use { d->
         val version=d.readInt()
-        require(version in 1..5)
+        require(version in 1..6)
         val selected=d.readUTF().ifEmpty{null}
         val roles=List(d.readInt().also{require(it in 0..100)}){
             val id=d.readUTF();val name=d.readUTF()
@@ -85,16 +114,7 @@ internal object RoleCodec {
             val cover=ByteArray(d.readInt().also{require(it in 1..65536)})
             d.readFully(cover)
             val photos=List(d.readInt().also{require(it in 1..MAX_PHOTOS)}){
-                val vector=FloatArray(VECTOR_SIZE){d.readFloat()}
-                val shape=FloatArray(MESH_SIZE*3){d.readFloat()}
-                require(abs(cosine(vector,vector)-1f)<.01f && shape.all{it.isFinite() && abs(it)<4f})
-                val view=if(version==1)ViewKind.UNKNOWN else d.view()
-                val info=if(version<3)null else when(d.readUnsignedByte()){
-                    0->null
-                    1->d.photo()
-                    else->throw IllegalArgumentException("Invalid photo record")
-                }
-                ReferenceFace(vector,shape,view,info)
+                readReference(d,version)
             }
             if(version<=3)Role(id,name,cover,photos) else {
                 val tuning=RoleTuning(List(6){d.readByte().toInt()},List(4){d.readUnsignedByte()})
@@ -124,12 +144,12 @@ internal object RoleStore {
         private set
     var failed=false
         private set
-    private fun key(create:Boolean):SecretKey{
+    @Synchronized internal fun key(create:Boolean,alias:String=ALIAS):SecretKey{
         val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
-        (store.getKey(ALIAS,null) as? SecretKey)?.let{return it}
+        (store.getKey(alias,null) as? SecretKey)?.let{return it}
         check(create)
         return KeyGenerator.getInstance("AES","AndroidKeyStore").run{
-            init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
             generateKey()
@@ -139,13 +159,13 @@ internal object RoleStore {
         if(!file.baseFile.exists() && !File(file.baseFile.path+".bak").exists())return Catalog()
         return RoleCodec.decode(decrypt(file))
     }
-    private fun decrypt(source:AtomicFile):ByteArray {
+    internal fun decrypt(source:AtomicFile,secret:SecretKey=key(false)):ByteArray {
         val bytes=source.readFully()
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes,0,12))
+        cipher.init(Cipher.DECRYPT_MODE,secret,GCMParameterSpec(128,bytes,0,12))
         return cipher.doFinal(bytes,12,bytes.size-12)
     }
-    private fun encrypt(file:AtomicFile,plain:ByteArray,secret:SecretKey){
+    internal fun encrypt(file:AtomicFile,plain:ByteArray,secret:SecretKey){
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE,secret)
         val data=cipher.doFinal(plain)
@@ -183,6 +203,7 @@ internal object RoleStore {
             images.keys.forEach{picture(it).delete()}
             throw e
         }
+        if(base==null || base.pictures.any{it !in next.pictures})ScanHistory.clear(file.baseFile.parentFile!!)
         if(base==null || base.pictures!=next.pictures)runCatching{prune(next)}
     }
     fun watch(ctx:Context,listener:()->Unit){

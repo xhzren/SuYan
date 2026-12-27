@@ -25,6 +25,7 @@ class RoleActivity:Activity(){
             if(RoleStore.book!=null)importPhotos(pending)
         }else if(!busy)render()
     }
+    private var picker:VideoPicker?=null
     private var busy=false
     private var pendingId:String?=null
     private var pendingName=""
@@ -68,7 +69,12 @@ class RoleActivity:Activity(){
     override fun onBackPressed(){
         cancelImport?.invoke()?:super.onBackPressed()
     }
+    override fun onStop(){
+        picker?.background()
+        super.onStop()
+    }
     override fun onDestroy(){
+        picker?.close()
         RoleStore.unwatch(changed);worker.shutdownNow();super.onDestroy()
     }
     private fun alert(title:String,message:String){
@@ -168,6 +174,16 @@ class RoleActivity:Activity(){
         }
         list.gap(16)
         list.put(note("请只使用本人或已获授权的照片和视频。身份照、目标照和配对缩略图、肤质和光影统计、专属调节、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(label("清除视频筛选记录",14,accent,true).tap{
+            AlertDialog.Builder(this).setTitle("清除本机视频筛选记录？")
+                .setMessage("移除所有临时人脸分析和上次选择的片段。已确认的角色和参考图将保留。")
+                .setNegativeButton("取消",null).setPositiveButton("清除"){_,_->
+                    worker.execute{
+                        val ok=ScanHistory.clear(noBackupFilesDir)
+                        runOnUiThread{if(ready)Toast.makeText(this,if(ok)"已清除" else "清除失败，请重试",Toast.LENGTH_SHORT).show()}
+                    }
+                }.show()
+        },F,48)
     }
     private fun manage(role:Role){
         val counts=role.photos.groupingBy{it.view}.eachCount().entries
@@ -304,16 +320,22 @@ class RoleActivity:Activity(){
         val status=loading(if(before==null)"正在读取视频…" else "正在比对原照与美颜照…")
         val parent=status.parent as LinearLayout
         fun active()=ready && parent.parent===root
-        fun discard(){cancelImport=null;busy=false;render()}
-        fun review(title:String,hint:String):RoleReview{
+        fun closePicker(){picker?.close();picker=null;cancelImport=null}
+        fun discard(){closePicker();busy=false;render()}
+        fun showPicker(){
             root.removeAllViews()
-            val page=RoleReview(this,title,hint,::discard)
-            root.addView(page,FrameLayout.LayoutParams(minOf(dp(520),resources.displayMetrics.widthPixels),F,Gravity.CENTER))
+            root.addView(requireNotNull(picker),FrameLayout.LayoutParams(dp(540).coerceAtMost(resources.displayMetrics.widthPixels),F,Gravity.CENTER))
             cancelImport=::discard
+        }
+        fun review(title:String,hint:String,back:()->Unit=::discard):RoleReview{
+            root.removeAllViews()
+            val page=RoleReview(this,title,hint,back)
+            root.addView(page,FrameLayout.LayoutParams(minOf(dp(520),resources.displayMetrics.widthPixels),F,Gravity.CENTER))
+            cancelImport=back
             return page
         }
         fun commit(data:Enrollment){
-            cancelImport=null
+            closePicker()
             save(book,book.save(data.role,old==null),images=data.images)
         }
         val job=worker.submit{
@@ -325,16 +347,16 @@ class RoleActivity:Activity(){
                             .pair(data.role.pairs.last(),data.images){commit(data)}
                     }}
                 }else{
-                    val choices=RoleImport.video(applicationContext,uri,old){i,n->
-                        runOnUiThread{if(active())status.text="筛选单人画面  $i / $n"}
-                    }
+                    val source=VideoSource.open(applicationContext,uri)
+                    val plan=if(source.reusable)ScanHistory(noBackupFilesDir,source.id).last(source.duration) else null
                     runOnUiThread{if(active()){
-                        val hint=if(old==null)"首张作为身份基准。若选错人物请取消，换用单人片段。"
-                            else "只保留与该角色匹配的清晰角度。"
-                        review("视频选片 · $name",hint+" 点头像查看整帧，勾选后确认保存。")
-                            .choices(choices,old==null){selection->
-                                commit(RoleImport.fromChoices(name,old,selection))
-                            }
+                        picker=VideoPicker(this,source,plan,old,book,worker,::discard){items->
+                            val hint=if(old==null)"首张作为身份基准。若选错人物请返回调整片段。"
+                                else "只保留与该角色匹配的清晰角度。"
+                            review("视频选片 · $name",hint+" 点头像查看整帧，勾选后确认保存。",::showPicker)
+                                .choices(items,old==null){selection->commit(RoleImport.fromChoices(name,old,selection))}
+                        }
+                        showPicker()
                     }}
                 }
             }catch(_:InterruptedException){ /* Cancel or activity destruction. */ }

@@ -152,6 +152,11 @@ class RoleDetailsActivity:Activity(){
         }
         val view=ref?.view?:target?.view?:requireNotNull(pair).pose.category
         stat("姿态分类",if(view==ViewKind.UNKNOWN)"旧版未记录" else view.title)
+        ref?.origin?.let{origin->
+            stat("视频时间",ClipTime.text(origin.ptsUs/1000,true))
+            stat("选片质量","${(origin.quality*100).roundToInt()} / 100")
+            stat("视频标识",origin.source.take(10))
+        }
         if(ref!=null)stat("与首张的余弦相似度",if(index==0)"首张基准" else
             String.format(Locale.ROOT,"%.3f",cosine(ref.vector,role.photos.first().vector)))
         if(info!=null && pair==null){

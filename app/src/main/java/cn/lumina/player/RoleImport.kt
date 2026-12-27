@@ -3,7 +3,6 @@ package cn.lumina.player
 import android.content.Context
 import android.graphics.*
 import android.media.ExifInterface
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import com.google.mediapipe.framework.image.BitmapImageBuilder
@@ -55,21 +54,26 @@ internal object RoleImport {
     private fun cover(bitmap:Bitmap,p:FloatArray):ByteArray {
         val w=bitmap.width;val h=bitmap.height
         val size=min(min(w,h),(hypot((p[20]-p[304])*w,(p[21]-p[305])*h)*1.42f).roundToInt()).coerceAtLeast(1)
-        val x=(p[8]*w-size/2).roundToInt().coerceIn(0,w-size)
-        val y=(p[9]*h-size/2).roundToInt().coerceIn(0,h-size)
+        return cover(bitmap,p[8],p[9],size)
+    }
+    private fun cover(bitmap:Bitmap,noseX:Float,noseY:Float,size:Int):ByteArray {
+        val w=bitmap.width;val h=bitmap.height
+        val x=(noseX*w-size/2).roundToInt().coerceIn(0,w-size)
+        val y=(noseY*h-size/2).roundToInt().coerceIn(0,h-size)
         val small=Bitmap.createBitmap(144,144,Bitmap.Config.ARGB_8888)
         Canvas(small).drawBitmap(bitmap,Rect(x,y,x+size,y+size),Rect(0,0,144,144),Paint(Paint.FILTER_BITMAP_FLAG))
         return ByteArrayOutputStream().also{small.compress(Bitmap.CompressFormat.JPEG,87,it)}.toByteArray()
     }
 
     private class Shot(val ref:ReferenceFace,val pose:ViewPose,val jpeg:ByteArray,val avatar:ByteArray,
-                       val quality:Float,val measured:MeasuredPhoto?)
+                       val quality:Float,val measured:MeasuredPhoto?,val crop:FaceRegion?)
 
-    private class Scanner(val model:IdentityModel,val detector:FaceLandmarker){
+    private class Scanner(val model:IdentityModel,val detector:FaceLandmarker):AutoCloseable{
+        override fun close(){try{detector.close()}finally{model.close()}}
         private var buffer=direct(0)
         private val videoSearch=VideoFaceSearch()
 
-        fun analyze(decoded:Bitmap,video:Boolean=false,measure:Boolean=false):Shot {
+        fun analyze(decoded:Bitmap,video:Boolean=false,measure:Boolean=false,jpeg:ByteArray?=null):Shot {
             val bmp=if(decoded.config==Bitmap.Config.ARGB_8888)decoded
                 else decoded.copy(Bitmap.Config.ARGB_8888,false)?:throw PhotoProblem("图片无法解码")
             val w=bmp.width;val h=bmp.height
@@ -109,26 +113,34 @@ internal object RoleImport {
                 val vector=model.vector(p,buffer,w,h){rgb->
                     if(video)quality=VideoSelection.quality(face,rgb)
                     quality>0f
-                }?:throw PhotoProblem("请换清晰照片")
+                }?:throw PhotoProblem(if(video)"画面质量不足" else "请换清晰照片")
                 val info=PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.missed)
                 val pose=ViewPose.from(p,w,h)
                 val xyz=try{RoleShape.canonical(face.xyz)}
-                    catch(_:IllegalArgumentException){throw PhotoProblem("三维轮廓不稳定，请换一张清晰照片")}
+                    catch(_:IllegalArgumentException){throw PhotoProblem(if(video)"轮廓不稳定" else "三维轮廓不稳定，请换一张清晰照片")}
                 val ref=ReferenceFace(vector,xyz,pose.category,info)
                 val measurement=if(!measure)null else MeasuredPhoto(
                     TargetPhoto.measure(info,ref.view,ref.xyz,face,bmp::getPixel),vector,pose,
                     face.distance(13,14)/face.distance(61,291))
-                Shot(ref,pose,preview(bmp),if(measure)byteArrayOf() else cover(bmp,p),quality,measurement)
+                val crop=if(video)FaceRegion(p[8].coerceIn(0f,1f),p[9].coerceIn(0f,1f),
+                    (face.distance(10,152)*1.42f).roundToInt().coerceIn(1,min(w,h))) else null
+                val avatar=when{
+                    measure->byteArrayOf()
+                    crop!=null->cover(bmp,crop.x,crop.y,crop.side)
+                    else->cover(bmp,p)
+                }
+                Shot(ref,pose,jpeg?:preview(bmp),avatar,quality,measurement,crop)
             }
         }
     }
 
-    private fun <T> scan(ctx:Context,block:(Scanner)->T):T {
+    private fun <T> scan(ctx:Context,block:(Scanner)->T):T=openScanner(ctx).use(block)
+    private fun openScanner(ctx:Context):Scanner {
         val options=FaceLandmarker.FaceLandmarkerOptions.builder().setNumFaces(2)
             .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
-        IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()}).use{model->
-            FaceLandmarker.createFromOptions(ctx,options).use{detector->return block(Scanner(model,detector))}
-        }
+        val model=IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()})
+        return try{Scanner(model,FaceLandmarker.createFromOptions(ctx,options))}
+        catch(error:Throwable){model.close();throw error}
     }
 
     fun enroll(ctx:Context,uris:List<Uri>,old:Role?,name:String,target:Boolean=false,frame:Bitmap?=null,progress:(Int)->Unit):Enrollment {
@@ -183,38 +195,134 @@ internal object RoleImport {
 
     class Choice(val candidate:VideoCandidate,val jpeg:ByteArray,val avatar:ByteArray)
 
-    fun video(ctx:Context,uri:Uri,role:Role?,progress:(Int,Int)->Unit):List<Choice>{
-        require(uri.scheme=="content")
-        val reader=MediaMetadataRetriever()
+    fun video(ctx:Context,video:VideoSource,plan:ClipPlan,role:Role?,book:Catalog,history:ScanHistory?,
+              progress:(ScanUpdate)->Unit):ScanUpdate {
+        require(plan.end<=video.duration)
+        val saved=SavedFrames(book.roles.flatMap{it.photos},video.id)
+        val pool=VideoPool(role?.photos.orEmpty())
+        val times=plan.times()
+        val visited=hashSetOf<Long>()
+        val seenImages=hashSetOf<String>()
+        val crops=mutableMapOf<Long,FaceRegion>()
+        val pictures=object:LinkedHashMap<Long,Choice>(10,.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Long,Choice>)=size>10
+        }
+        var scanner:Scanner?=null
+        var analyzed=0;var reused=0;var duplicate=0;var rejected=0;var unreadable=0
+        var last=0L
+        var choices=emptyList<Choice>()
+        var latest:ScanUpdate?=null
+        var changed=false
+        history?.remember(plan)
         try{
-            reader.setDataSource(ctx,uri)
-            val times=VideoSelection.times(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)
-            val frames=mutableListOf<Choice>()
-            scan(ctx){scanner->
-                for((i,ms) in times.withIndex()){
-                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                    progress(i+1,times.size)
-                    val frame=try{
-                        if(Build.VERSION.SDK_INT>=27)
-                            reader.getScaledFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST,960,960)
-                        else reader.getFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST)
-                    }catch(_:IllegalArgumentException){null}?:continue
+            ClipReader().use{reader->
+                reader.open(ctx,video)
+                fun checkStop(){if(Thread.currentThread().isInterrupted)throw InterruptedException()}
+                fun materialize(c:VideoCandidate):Choice?{
+                    val origin=requireNotNull(c.ref.origin)
+                    val us=origin.ptsUs
+                    pictures[us]?.let{return it}
+                    checkStop()
+                    val frame=reader.read(us)?:return null
                     try{
-                        val bmp=if(max(frame.width,frame.height)<=960)frame else {
-                            val scale=960f/max(frame.width,frame.height)
-                            Bitmap.createScaledBitmap(frame,max(1,(frame.width*scale).roundToInt()),
-                                max(1,(frame.height*scale).roundToInt()),true)
+                        val jpeg=preview(frame)
+                        // Never pair old biometrics with a new picture after
+                        // a provider replaced the underlying media in place.
+                        if(digest(jpeg)!=origin.digest){
+                            history?.invalidate(us)
+                            return null
                         }
-                        val shot=scanner.analyze(bmp,video=true)
-                        frames+=Choice(VideoCandidate(ms,shot.ref,shot.pose,shot.quality),shot.jpeg,shot.avatar)
-                    }catch(_:PhotoProblem){ /* Try the next timestamp. */ }
-                    finally{if(!frame.isRecycled)frame.recycle()}
+                        val crop=crops.getValue(us)
+                        return Choice(c,jpeg,cover(frame,crop.x,crop.y,crop.side)).also{pictures[us]=it}
+                    }finally{frame.recycle()}
+                }
+                for((i,ms) in times.withIndex()){
+                    checkStop()
+                    val us=reader.resolve(plan,ms)
+                    var image:ByteArray?=null
+                    var status="未取到画面"
+                    var recent:Choice?=null
+                    var accepted=false
+                    fun inspect(time:Long):FrameAnalysis?{
+                        val cached=history?.find(time)
+                        if(cached!=null){
+                            reused++
+                            status="已复用 · 未入选"
+                            val hit=cached.getOrThrow()
+                            if(hit==null)rejected++ else seenImages.add(requireNotNull(hit.candidate.ref.origin).digest)
+                            return hit
+                        }
+                        val frame=reader.read(time)
+                        if(frame==null){unreadable++;return null}
+                        try{
+                            checkStop()
+                            val jpeg=preview(frame)
+                            val hash=digest(jpeg)
+                            if(saved.savedImage(hash) || !seenImages.add(hash)){
+                                duplicate++;status="跳过相同画面"
+                                return null
+                            }
+                            image=jpeg
+                            val analyzer=scanner?:openScanner(ctx).also{scanner=it}
+                            analyzed++
+                            val shot=try{analyzer.analyze(frame,video=true,jpeg=jpeg)}
+                            catch(e:PhotoProblem){
+                                rejected++
+                                status="已跳过 · "+(e.message?:"未入选")
+                                history?.record(time,null)
+                                return null
+                            }
+                            val origin=FrameOrigin(video.id,time,hash,shot.quality)
+                            val c=VideoCandidate(time/1000,shot.ref.copy(origin=origin),shot.pose,shot.quality)
+                            recent=Choice(c,jpeg,shot.avatar)
+                            val result=FrameAnalysis(c,requireNotNull(shot.crop))
+                            history?.record(time,result)
+                            return result
+                        }finally{if(!frame.isRecycled)frame.recycle()}
+                    }
+                    if(us==null)unreadable++
+                    else if(!visited.add(us) || saved.saved(us)){
+                        duplicate++;status="跳过重复帧"
+                    }else{
+                        val result=inspect(us)
+                        if(result!=null){
+                            val candidate=result.candidate
+                            if(saved.redundant(candidate.ref)){
+                                duplicate++;status="已在角色库"
+                            }else if(pool.add(candidate)){
+                                recent?.let{pictures[us]=it}
+                                crops[us]=result.crop
+                                accepted=true
+                                changed=true
+                                status=(if(recent==null)"复用 · " else "")+candidate.ref.view.title
+                            }else{
+                                rejected++;status="相似或不匹配"
+                            }
+                        }
+                    }
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(i==0 || i==times.lastIndex || now-last>=175){
+                        checkStop()
+                        if(changed){
+                            val best=pool.best()
+                            val rebuilt=best.mapNotNull(::materialize)
+                            // Do not silently substitute another face for a
+                            // missing majority anchor.
+                            choices=if(rebuilt.size==best.size)rebuilt else emptyList()
+                            if(rebuilt.size!=best.size){unreadable++;status="回读失败，请重新筛选"}
+                            changed=false
+                        }
+                        if(accepted && choices.any{it.candidate.ref.origin?.ptsUs==us})status="已入选 · $status"
+                        val state=ScanUpdate(i+1,times.size,us?.div(1000)?:ms,analyzed,reused,duplicate,rejected,
+                            unreadable,choices,image,status,history?.available!=false)
+                        latest=state
+                        progress(state)
+                        last=now
+                    }
                 }
             }
-            val selected=VideoSelection.select(frames.map{it.candidate},role?.photos.orEmpty())
-            if(selected.isEmpty())throw PhotoProblem("未找到可用的新角度，请换一段清晰、光线均匀的单人视频")
-            return selected.map{candidate->frames.first{it.candidate===candidate}}
-        }finally{reader.release()}
+        }finally{scanner?.close()}
+        return requireNotNull(latest)
     }
 
     fun fromChoices(name:String,role:Role?,selected:List<Choice>):Enrollment {

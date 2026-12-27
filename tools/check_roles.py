@@ -1,9 +1,10 @@
 """Exercise Kotlin video sampling/quality/selection with the bundled models, without saving images."""
+import argparse
+import math
 import os
 from pathlib import Path
 import struct
 import subprocess
-import sys
 
 import cv2
 import mediapipe as mp
@@ -25,15 +26,24 @@ def check(path, bridge, model, net, photo):
         send, read = bridge.stdin.write, bridge.stdout.read
         send(struct.pack(">q", 1 if photo else round(1000*count/fps)))
         bridge.stdin.flush()
-        n, = struct.unpack(">i", read(4))
+        start, end, n = struct.unpack(">qqi", read(20))
+        # CFR desktop fixture equivalent of resolving a sample in [start, end).
+        low, high = math.ceil(start*fps/1000), min(count-1, math.ceil(end*fps/1000)-1)
+        seen = set()
         times = struct.unpack(f">{n}q", read(n*8))
         single = multiple = retries = recovered = 0
         for ms in times:
+            idx = max(low, min(high, round(ms*fps/1000)))
+            if idx in seen or low > high:
+                send(struct.pack(">q", -1))
+                continue
+            seen.add(idx)
+            send(struct.pack(">q", round(1000*idx/fps)))
             if photo:
                 frame = cv2.imread(str(path))
                 ok = frame is not None
             else:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, min(count-1, round(ms*fps/1000)))
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
                 ok, frame = cap.read()
             if not ok:
                 raise ValueError(f"Frame at {ms}ms not readable")
@@ -74,26 +84,32 @@ def check(path, bridge, model, net, photo):
                 vec = net.forward().ravel()
                 send((vec/np.linalg.norm(vec)).astype(">f").tobytes())
         bridge.stdin.flush()
-        print(f"{path.name}: sampled={n}, single={single}, multiple={multiple}, retries={retries}, recovered={recovered}", flush=True)
+        print(f"{path.name}: requested={n}, sampled={len(seen)}, single={single}, multiple={multiple}, retries={retries}, recovered={recovered}", flush=True)
     finally:
         cap.release()
 
 
 if __name__ == "__main__":
-    photos = sys.argv[1:2] == ["--pair"]
-    paths = list(map(Path, sys.argv[2:] if photos else sys.argv[1:]))
-    if photos and len(paths)!=2:
-        raise SystemExit("usage: python tools/check_roles.py --pair original.jpg beauty.jpg")
-    if not paths:
-        raise SystemExit("usage: python tools/check_roles.py input.mp4 [other.mp4 ...]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pair", action="store_true")
+    parser.add_argument("--range", nargs=2, metavar=("START", "END"))
+    parser.add_argument("--depth", choices=["quick", "normal", "fine"], default="quick")
+    parser.add_argument("paths", type=Path, nargs="+")
+    args = parser.parse_args()
+    photos, paths = args.pair, args.paths
+    if photos and (len(paths)!=2 or args.range or args.depth != "quick"):
+        parser.error("--pair expects only two photos")
     cv2.setNumThreads(2)
     cache = Path(os.environ.get("GRADLE_USER_HOME", Path.home()/".gradle"))
     lib = next(cache.glob("caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.0.21/*/kotlin-stdlib-2.0.21.jar"))
     cp = os.pathsep.join((str(ROOT/"app/build/tmp/kotlin-classes/debug"), str(lib)))
-    command = ["java", "-cp", cp, str(ROOT/"tools/VideoStream.java")]
+    command = ["java", "-Ddepth="+args.depth.upper()]
+    if args.range:
+        command.extend(["-Dstart="+args.range[0], "-Dend="+args.range[1]])
+    command.extend(["-cp", cp, str(ROOT/"tools/VideoStream.java")])
     if photos:
         command.append("--pair")
-    command.extend(s.name for s in paths)
+    command.extend(str(s) for s in paths)
     net = cv2.dnn.readNetFromONNX(str(ASSETS/"sface.onnx"))
     options = vision.FaceLandmarkerOptions(num_faces=2, base_options=mp.tasks.BaseOptions(
         model_asset_path=str(ASSETS/"face_landmarker.task")))
