@@ -248,6 +248,15 @@ internal class Tracking(private val requireFace:Boolean=false) {
         // A selected role produces at most one mesh. Do not composite the
         // previous location as a second face after a sudden movement.
         if(s.match!=null)previous.clear()
+        // Between sparse samples a squatting or running subject can move
+        // more than a face height. A weak match on the old shirt or hair
+        // must not create a second face. Keep the normal multi-person hold.
+        if(single!=null && s.faces.size==1 && next.size==1 && single.guide!=null &&
+            span(single.p,single.guide.w,single.guide.h)<16f &&
+            single.seen<s.time){
+            val radius=if(s.time-single.seen>110)2.5f else 1.05f
+            if(dist(single.p,next[0].p,w,h)<radius*span(single.p,w,h))previous.clear()
+        }
         for(t in previous){
             if(next.size==2)break
             if(next.none{

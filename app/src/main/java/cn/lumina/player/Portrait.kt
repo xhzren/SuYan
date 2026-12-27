@@ -59,6 +59,20 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     internal val roles=RoleProcessor(ctx.assets,notify,repaint)
     private var local:FaceLandmarker?=null
     private var localDisabled=false
+    private var distant:DistantDetector?=null
+    private var distantDisabled=false
+    private fun proposals(pixels:ByteBuffer,w:Int,h:Int):List<FaceHint>{
+        if(distantDisabled)return emptyList()
+        return try{
+            val detector=distant?:DistantDetector(ctx.assets.open("yunet.onnx").use{it.readBytes()}).also{distant=it}
+            detector.propose(pixels,w,h)
+        }catch(e:Throwable){
+            if(e !is Exception && e !is LinkageError)throw e
+            distantDisabled=true
+            Log.w("Lumina","Distant search unavailable, continuing with tiles",e)
+            emptyList()
+        }
+    }
     private var patch:ByteBuffer?=null
     private var lastTime=0L
     private var errors=0
@@ -106,7 +120,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 // MediaPipe needs a strictly monotonic clock even after a backward seek.
                 lastTime=max(SystemClock.elapsedRealtime(),lastTime+1)
                 val faces=if(localDisabled)detect(pixels,w,h,null) else
-                    search.locate(w,h,id,pts){ tile ->
+                    search.locate(w,h,id,pts,{proposals(pixels,w,h)}){ tile ->
                         if(tile==null)detect(pixels,w,h,null)
                         else if(localDisabled)emptyList()
                         else try {detect(pixels,w,h,tile)}
@@ -132,7 +146,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     @Synchronized fun close(){
         if(queue.isShutdown)return
         ready=false
-        queue.execute {roles.close();local?.close();local=null;engine?.close();engine=null}
+        queue.execute {roles.close();distant?.close();distant=null;local?.close();local=null;engine?.close();engine=null}
         queue.shutdown()
     }
 }
@@ -192,11 +206,25 @@ class FaceMesh(requireFace:Boolean=false) {
             val width=d(234,454);val height=d(10,152)
             if(width<14||height<14) continue
             faceHeight=max(faceHeight,height)
+            // Extend just the skin rings along the tracked head axis. The
+            // real contour still owns tracking, makeup, scale and warps.
+            // Taper towards the temples and on foreshortened profiles.
+            val rise=.125f*(width/height/.68f).coerceIn(.35f,1f)
+            val upX=(x(10)-x(152))*rise;val upY=(y(10)-y(152))*rise
             fun ring(buf:FloatBuffer,loop:IntArray,inside:Float,outside:Float,kind:Int,ox:Float=0f,oy:Float=0f){
                 var cx=0f;var cy=0f
                 loop.forEach{cx+=x(it);cy+=y(it)};cx/=loop.size;cy/=loop.size
                 fun emit(i:Int,scale:Float,t:Float) {
-                    buf.put(cx+ox+(x(i)-cx)*scale).put(cy+oy+(y(i)-cy)*scale)
+                    val lift=if(kind<=1 && ox==0f && oy==0f)when(i){
+                        10->1f
+                        109,338->.94f
+                        67,297->.74f
+                        103,332->.40f
+                        54,284->.10f
+                        else->0f
+                    }else 0f
+                    buf.put(cx+ox+(x(i)-cx+upX*lift)*scale)
+                        .put(cy+oy+(y(i)-cy+upY*lift)*scale)
                     when(kind){
                         0->buf.put(f*t).put(0f).put(0f)
                         1->buf.put(0f).put(f*t).put(0f)
@@ -214,7 +242,12 @@ class FaceMesh(requireFace:Boolean=false) {
             ring(fill,contour,.91f,1.045f,0)
             ring(fill,contour,.95f,1.12f,1)
             ring(fill,contour,.52f,1.0f,1,(x(152)-x(10))*.41f,(y(152)-y(10))*.41f)
-            val front=t.angleGain*detail
+            // At 10-20 detector pixels, a single pixel of landmark noise
+            // can move the entire jaw. Preserve colour and damp only shape.
+            val size=width*min(1f,480f/max(w,h))
+            val weight=((size-10f)/35f).coerceIn(0f,1f)
+            val shape=.20f+.80f*weight*weight*(3f-2f*weight)
+            val front=t.angleGain*detail*shape
             val base=nf*16
             val eyeSpan=max(1f,d(33,263))
             if(match!=null)roleScale=3.2f*eyeSpan
@@ -234,7 +267,7 @@ class FaceMesh(requireFace:Boolean=false) {
             pose[base+6]=p.slim*f*front;pose[base+7]=p.nose*f*front
             pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
             pose[base+10]=(x(13)+x(14))*.5f*w;pose[base+11]=(y(13)+y(14))*.5f*h
-            pose[base+12]=p.eyes*f*detail;pose[base+13]=f
+            pose[base+12]=p.eyes*f*detail*shape;pose[base+13]=f
             pose[base+14]=f*front;pose[base+15]=max(1f,d(61,291))
             val feat=nf*8
             val memo=if(Enhancement.MEMORY.enabled(enhancements))t.template else null

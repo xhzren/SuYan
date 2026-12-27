@@ -182,7 +182,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Fine=tmp,
         RoleSkin=first if first is not None else matte,
         ExtraSkin=second if second is not None else matte,
-        Skin=(features[7] if skin_masks else 0., float(bool(skin_masks)),
+        Skin=(features[7] if skin_masks else 0., float(bool(skin_masks) and first is not None),
               features[15] if second else 0., float(second is not None)),
         Role=(role_scale, 1.0 if role_skin is not None else 0.0),
         Content=tuple(bounds),
@@ -232,6 +232,10 @@ def face_skin(model, sample, pose, features, textures):
         scale = features[8*i+7] / 256
         if scale <= 0:
             raise RuntimeError("Rebuild Kotlin classes for 0.12 first")
+        # Same minimum outer-eye span as the unselected Android SkinWorker.
+        if scale * 256 / 3.2 * np.hypot(ex*x/w, ey*y/h) < 18:
+            masks.append(None)
+            continue
         a, b = ex*scale, ey*scale
         m = np.float32([[a, -b, cx - 128*a + 104*b], [b, a, cy - 128*b - 104*a]])
         m[0] *= x/w
@@ -258,7 +262,14 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         )
     )
     cp = os.pathsep.join([str(root / "app/build/tmp/kotlin-classes/debug"), str(lib)])
+    model_path = folder.parent / "yunet.onnx"
+    ort = os.environ.get("LUMINA_ORT_JAR")
+    if ort:
+        cp += os.pathsep + ort
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
+    if ort:
+        args.insert(1, f"-Dlumina.distant={model_path}")
+    proposal_detector = None
     if check_layer:
         args.insert(1, "-Dlumina.checkLayer=true")
     if delay_one_frame:
@@ -320,7 +331,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         def arr():
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
-        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut\n")
+        log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
         while True:
@@ -343,6 +354,19 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 last = t
                 j.stdin.flush()
                 while (side := get(">i")) != 0:
+                    if side == -3:
+                        # Optional fallback for machines without the desktop ORT jar.
+                        if proposal_detector is None:
+                            proposal_detector = cv2.FaceDetectorYN.create(str(model_path), "", (x, y), .50, .3, 40)
+                        boxes = proposal_detector.detect(sample)[1]
+                        if boxes is None:
+                            boxes = []
+                        j.stdin.write(struct.pack(">i", len(boxes)))
+                        for box in boxes:
+                            bx, by, bw, bh = box[:4]
+                            j.stdin.write(struct.pack(">5f", bx+bw/2, by+bh/2, bw, bh, box[-1]))
+                        j.stdin.flush()
+                        continue
                     if side > 0:
                         left, top = get(">i"), get(">i")
                         turn, mirror, profile = get(">i"), get(">?"), get(">?")
@@ -385,9 +409,10 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                     masks = face_skin(model, sample, pose, features, textures) if skin else ()
                     im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
                                *styles, adaptive=adaptive, skin_masks=masks)
-                log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)}\n")
+                second = f"{pose[16]},{pose[17]}" if len(pose) > 16 else ","
+                log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)},{second}\n")
             else:
-                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)}\n")
+                log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)},,\n")
             if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1

@@ -53,6 +53,8 @@ public class MeshStream {
     FaceMesh mesh=new FaceMesh(live);
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
+    String model=System.getProperty("lumina.distant");
+    DistantDetector detector=model==null?null:new DistantDetector(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(model)));
     // Fault injection happens after FaceSearch so both runs receive the
     // same model input and crop history. Always register to the current image.
     boolean delayed=Boolean.getBoolean("lumina.delayOneFrame");
@@ -66,7 +68,7 @@ public class MeshStream {
       if (w==0)break;
       int h=input.readInt(),pts=input.readInt(),sw=input.readInt(),sh=input.readInt(),n=input.readInt();
       ByteBuffer image=ByteBuffer.wrap(input.readNBytes(sw*sh*4));
-      Guide guide=Guide.Companion.from(image,sw,sh);
+      Guide guide=Guide.Companion.video(image,sw,sh);
       boolean cut=SceneBoundary.changed(lastGuide,guide);
       lastGuide=guide;
       if(cut)epoch++;
@@ -74,7 +76,16 @@ public class MeshStream {
       Sample previous=s;
       // A cut may reserve a detector slot even on a skipped sample.
       if(n>=0 || cut){
-        List<float[]> faces=search.locate(sw,sh,epoch,pts,tile->detect(input,tile));
+        List<float[]> faces=search.locate(sw,sh,epoch,pts,()->{
+          if(detector!=null)return detector.propose(image,sw,sh);
+          try {
+            out.writeInt(-3);out.flush();
+            var hints=new ArrayList<FaceHint>();
+            for(int count=input.readInt();count>0;count--)
+              hints.add(new FaceHint(input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat()));
+            return hints;
+          }catch(IOException e){throw new UncheckedIOException(e);}
+        },tile->detect(input,tile));
         if(n==1 || n==-2)faces=Collections.emptyList();
         out.writeInt(0);out.writeInt(faces.size());out.flush();
         s=new Sample(epoch,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
@@ -102,6 +113,7 @@ public class MeshStream {
       }
       out.flush();
     }
+    if(detector!=null)detector.close();
     if(live)System.err.printf(Locale.ROOT,
         "Full frame: treated=%d original=%d max width change=%.2f%% max slim change=%.4f%n",
         treated,original,100*maxWidthJump,maxSlimJump);

@@ -611,7 +611,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                     else {copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()}
                     small.read(pixels)
                 }
-                val snapshot=guide?:Guide.from(pixels,small.w,small.h)
+                val snapshot=guide?:Guide.video(pixels,small.w,small.h)
                 // A cut belongs to the newly decoded texture, not the
                 // previous one being shown during this render pass.
                 if(guide==null && SceneBoundary.changed(olderGuide,snapshot)){

@@ -158,7 +158,7 @@ void main(){
     int owner=0;
     float best=4.,eye=0.,under=0.,nose=0.,zone=0.,size=1.,cheek=0.;
     vec2 delta=vec2(0.);
-    float blushZone=0.,contour=0.,visible=1.;
+    float blushZone=0.,contour=0.,visible=1.,forehead=0.;
     float fold=0.,ridge=0.,shadow=0.,teeth=0.;
     vec4 shape=uAdjust[0], head=uAdjust[1], eyesNose=uAdjust[2], lips=uAdjust[3], tint=uAdjust[4];
     vec2 makeup=uAdjust[5].xy;
@@ -176,7 +176,7 @@ void main(){
         vec2 q=(p-origin.xy)*rot/b.xy;
         vec2 rel=vec2(q.x,q.y-.26);
         float score=dot(rel,rel);
-        if(score>best || abs(q.x)>.83 || q.y<-.82 || q.y>1.62)continue;
+        if(score>best || abs(q.x)>.83 || q.y<-1.12 || q.y>1.62)continue;
         best=score;owner=i;
         vec4 gains=enabled(16|64)?uAdaptive[2*i]:vec4(1.);
         vec4 view=uAdaptive[2*i+1];
@@ -224,13 +224,17 @@ void main(){
             shift.x*=1.-.40*away;
             shift.y*=1.-.38*nod;
         }
+        // Colour can reach the top of the skin mesh without expanding
+        // the selected role's warp or drawing outside the tracked temples.
+        forehead=(1.-smoothstep(-.37,-.17,y))*
+            (1.-smoothstep(.65,1.,length(vec2(q.x/.48,(y+.42)/.70))));
         float featureGain=1.;
         if(uRole.x>0.){
             // A steep or delayed skin edge can reverse the sampling order
             // when multiplied into a large displacement. Anchor the falloff
             // to the tracked eye line and chin, independent of segmentation.
             float radius=length(vec2(q.x*1.93,(q.y-.17)*1.15));
-            if(radius>=1.10)return; // selected mode has a single face
+            if(radius>=1.10 && forehead<=0.)return; // selected mode has a single face
             float taper=1.-smoothstep(.54,1.10,radius);
             // Smoothly cap the combined face/head shift at 1/8 of a face
             // unit before tapering. Compose local features on this new map.
@@ -238,7 +242,7 @@ void main(){
             featureGain=1.-smoothstep(.72,1.10,radius);
             front*=featureGain;
             // Keep the outer hair and neck neutral even without a matte.
-            visible=featureGain;
+            visible=max(featureGain,forehead);
         }
         vec2 n=(q+shift-tip)*b.xy/b.x;
         float bridge=soft(n/vec2(.27,.26));
@@ -329,7 +333,7 @@ void main(){
             eye=max(eye,soft(d/vec2(.75,.37))*e.w);
             under=max(under,soft((d-vec2(0.,.32))/vec2(.73,.270)));
         }
-        delta=rot*local;
+        delta=rot*local*smoothstep(-.82,-.75,y);
     }
     if(zone<=0.)return;
     // Suppress movements towards a black strip while keeping its edge straight.
@@ -371,6 +375,17 @@ void main(){
     vec3 base=ab.a*src+ab.rgb;
     float lum=luma(src), avg=luma(mean.rgb);
     float skin=skinProb(mean.rgb);
+    // Never brighten the fringe just because the polygon reaches it.
+    // Gate both smoothing and tone, including when AI masks are unavailable.
+    float browSkin=smoothstep(.10,.57,min(skin,skinProb(src)));
+    visible*=mix(1.,browSkin,forehead);
+    // An eyeglass rim or a pupil spans as few samples as a blemish
+    // in a distant face. Retain measured contrast in the source pixel,
+    // including frames where the low-resolution eye cut-out misses it.
+    float pixels=size*float(textureSize(uMask,0).x)/uSrcSize.x;
+    float distant=1.-smoothstep(16.,48.,pixels);
+    float detailEdge=smoothstep(.035,.135,abs(lum-avg));
+    visible*=mix(1.,.82-.74*detailEdge,distant);
     float tissue=mask.r*mix(.25,1.,skin)*smoothstep(.12,.30,lum);
     float tone=mask.g*skin*smoothstep(.15,.40,lum);
 
@@ -387,7 +402,7 @@ void main(){
     // The native preset uses a warmer white point. Boost isolated blemishes
     // more than flat skin at low slider positions, keeping zero neutral.
     amount+=nativeCurve*uSmooth*(1.-uSmooth)*tissue*(.64+1.60*spot)*(1.-smoothstep(.86,.97,lum));
-    amount=min(1.,amount);
+    amount=min(1.,amount)*(1.-.58*distant);
     float varLocal=max(0.,mean.a-avg*avg);
     float evenness=1.-smoothstep(.0015,.008,varLocal);
     vec3 clean=mix(base,mean.rgb,.35*evenness);

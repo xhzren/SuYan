@@ -1,10 +1,10 @@
 # SuYan
 
-**映柔 · Lumina 0.14.0**　Android 视频美颜播放器
+**映柔 · Lumina 0.14.1**　Android 视频美颜播放器
 
 **[下载最新正式版](https://github.com/xhzren/SuYan/releases/latest)**　展开 Assets，下载 `SuYan-版本号.apk`。同签名版本可直接覆盖安装。需要核验文件时可同时下载 `.apk.sha256`，证书指纹见[构建和签名](BUILD.md#41-发布配置)。
 
-0.14.0 改进快速点头、侧转、半脸出框与遮挡恢复。默认使用通用美颜，不需要上传照片。指定[角色](#角色库)后，连续转头时会更快跟随参考角度。沿用 0.13.1 的签名和角色库格式，可直接覆盖安装。
+0.14.1 改进全身远景中的小脸跟踪，并把磨皮和提亮延伸到上额。内置播放器和悬浮美颜自动生效。默认使用通用美颜，选择[角色](#角色库)后仍需通过身份核验。沿用 0.14.0 的签名和角色库格式，可直接覆盖安装。
 
 [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数和手势](NATIVE.md) · [构建与安装](BUILD.md) · [开发指南](DEVELOPMENT.md) · [小脸跟踪测试](SMALL_FACES.md) · [画面稳定性测试](STABILITY.md)
 
@@ -159,7 +159,8 @@
 
 打开视频后，右上角显示「✦ 高级」时才表示已检测到人脸并使用该预设。「美颜已开」只表示开关已打开。想复查特写，可双击暂停，点美颜选择「高级」，点完成，再用右上角的分屏按钮查看左右差别。
 
-- 针对横屏远景和录屏内的小脸，先查整帧，必要时从中心向周围分区搜索。定位后主要检测已锁定的区域，约每 450 毫秒重新检查全景。短时漏检时，在上次鼻尖附近再试一次，并排除尺寸和位置变化过大的对象。局部坐标投回整帧，画面构图保持原样。新模型实例只在需要局部检测时启动，若初始化失败则继续使用全景检测。
+- 远处人物全身入镜时，先在整帧搜索。需要时由 YuNet 找出小脸所在区域，再用 MediaPipe 检查五官和轮廓。每次检测最多保留两张脸。小脸优先稳定肤色和磨皮，自动减轻瘦脸、大眼等变形，减少像素抖动。原有的分区和姿势搜索继续保留。拍得太远、失焦或遮住五官时仍可能无法定位。
+- 额头随头部转动一起处理，向发际线和两侧逐渐减弱。可用分屏对比磨皮、提亮的变化。刘海、阴影和肤色相近的头发可能影响实际边界。
 - 检测到明显切镜时，新镜头可优先提交一次人脸检测。跟踪、角色匹配、皮肤分割与补帧按镜头重新开始。检测繁忙或新人物尚未识别时，仍可能短暂显示原画。
 - 快速运动时，把近期运动速度作为额外搜索位置，用当前像素验证。鼻尖移到画面边缘时，将配准采样区域移向仍可见的脸颊。遇到局部遮挡，短时间内用多块可见纹理交叉核对。长时间被挡住、镜头切换或贴边只剩少量皮肤时仍可能跳回原画。
 - 侧躺时会将检测区域转正，纯侧脸或半张脸靠近画面边缘时会尝试其他搜索范围。这些调整仅用于定位，播放画面保持原比例与方向。大角度侧转时，会适当降低瘦脸和瘦鼻的形变强度。如果开场就只有很少一部分脸，可能需要等更多五官入镜才能定位。
@@ -214,6 +215,7 @@
 | Film.kt、Graphics.kt | 解码表面、纹理、缩小取样、脸部蒙版、引导滤波、合成与显示 |
 | Look.kt、Makeup.kt | 风格、单项范围、妆容选择与记忆、总强度和扩展参数的传递顺序 |
 | VideoWindow.kt、VideoGestures.kt | 画面裁剪、手势焦点、分屏命中与缩放还原 |
+| DistantFaces.kt | 远景候选框、邻近区域去重和关键点复核 |
 | Portrait.kt、FaceSearch.kt | 异步 478 点检测、局部搜索、坐标还原、黑边识别、五官保护与形变参数 |
 | Tracking.kt、FrameTimeline.kt、Registration.kt | 轨迹筛选与渐变、帧时序和画面配准 |
 | Motion.kt | 个人许可的运动估计和中间帧 |
@@ -236,6 +238,7 @@ python tools/check_capture.py
 python tools/check_layer.py
 python tools/check_youth.py
 python tools/check_adaptive.py
+python tools/check_forehead.py
 python tools/replay.py sample.mp4 frames --preset 经典 --skin
 python tools/replay.py sample.mp4 sparse --preset 高级 --sample-ms 66 --track-only
 python tools/replay.py sample.mp4 layer --preset 冻龄 --check-layer
@@ -244,11 +247,13 @@ python tools/replay.py sample.mp4 delayed --preset 冻龄 --check-layer --delay-
 python tools/replay.py sample.mp4 mix --preset 童真 --eye ice --strength 73 --lip orange --lip-strength 63 --blush frost --blush-strength 35 --contour glow --contour-strength 40
 ```
 
+远景回放建议将 `LUMINA_ORT_JAR` 指向本机的 [ONNX Runtime Java 1.20.0](https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.20.0/onnxruntime-1.20.0.jar)，用与 Android 相同的 Kotlin 代码运行 YuNet。未设置时由 OpenCV FaceDetectorYN 生成候选框，已在 OpenCV 5.1 验证。两种实现的候选框可能有细微差异。[远景与额头回放](DEVELOPMENT.md#0141-全身远景和额头)包含固定样例与核对步骤。
+
 `--skin` 在桌面逐帧同步运行分割模型，使用显示时的关键点。手机异步生成分割蒙版，延迟与实际帧率需真机验证。
 
 带 `--check-layer` 的三条命令依次检查正常检测、每 24 帧末尾模拟连续 4 帧漏检和检测延迟一帧。它们只记录跟踪日志并报告使用原画的帧数、最大相邻帧脸宽变化率和瘦脸系数最大变化量。最后一条回放命令在童真上组合四种妆容。省略某个模块时沿用预设，指定类型并省略对应强度时使用该款初始值。`none` 关闭该模块。用 `python tools/replay.py --help` 查看所有选项。
 
-Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、渲染参考宽度和跟踪强度。最后四列为本轮直接检出的脸数（未运行时为 -1）、模型调用次数、基础瘦脸系数和切镜标记 cut。延迟测试中切镜首帧没有可用的新结果，检测时间记为 -1。日志含面部位置，应按个人数据保存。第二条回放命令按 66 毫秒的最短间隔检测，明显切镜时允许提前检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
+Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kotlin 完成跟踪，Mesa 运行应用滤镜。工具输出无声 PNG 序列和 tracking.csv。日志列出画面时间、检测时间、人脸数、第一张脸的眼线中点、渲染参考宽度和跟踪强度。后续各列为本轮直接检出的脸数（未运行时为 -1）、MediaPipe 人脸检测调用次数（不含 YuNet）、基础瘦脸系数、切镜标记 cut 和第二张脸的眼线中点。延迟测试中切镜首帧没有可用的新结果，检测时间记为 -1。日志含面部位置，应按个人数据保存。第二条回放命令按 66 毫秒的最短间隔检测，明显切镜时允许提前检测，间隙中继续做画面配准，并只保存日志。可对比两次输出，检查检测频率降低时脸宽和眼线是否稳定。处理耗时不代表手机帧率。实际播放还受到硬件解码、颜色转换、异步调度和 GPU 精度的影响。源码包不含测试素材、用户画面、明文签名凭据或备份恢复码。
 
 此前的小脸测试详见 [0.3.1 回放记录](SMALL_FACES.md)。[0.3.0 记录](STABILITY.md)中的稀疏回放采用旧方法，先对所有帧执行模型，再筛选送入跟踪器的结果。
 
@@ -257,6 +262,7 @@ Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kot
 应用内从右上角信息按钮进入「开源许可」。源码及模型附带的许可文本位于 app/src/main/assets/licenses。
 
 - [AndroidX Media3](https://github.com/androidx/media)、[MediaPipe](https://github.com/google-ai-edge/mediapipe)、[Face Landmarker 模型](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker)、[LiteRT](https://github.com/google-ai-edge/LiteRT) 采用 Apache-2.0。模型按原文件打包。
+- [OpenCV Zoo YuNet](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet) 用于远景辅助定位。随包的 `yunet.onnx` 为原始 `face_detection_yunet_2026may.onnx` 动态尺寸版本，见 [MIT 许可](app/src/main/assets/licenses/YuNet.txt)。
 - [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) 使用 Apache-2.0。[ONNX Runtime](https://github.com/microsoft/onnxruntime/tree/v1.20.0) 使用 MIT。另含 Google MediaPipe [Selfie Multiclass](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter) 模型。原文件和来源见[模型说明](app/src/main/assets/licenses/Role-models.txt)。
 - [柔光](https://github.com/daoguang1012/rouguang-video-beauty/tree/d9bd8a547ae19dc920a916d407ddea3bfa065114) 的 MIT 许可美颜代码已适配 Android，调整了坐标、唇色通道、局部锐化和蒙版。五官局部变形参考 [Face Beautifier](https://github.com/ctbot000/face-beautifier/tree/ca5ad40b58e2d0133de6b22282b29000d3667046) 的 MIT 许可实现。
 - [Framegen 1.4.0](https://www.npmjs.com/package/framegen/v/1.4.0) 的代码使用 MIT 许可，[模型另有使用条件](https://github.com/MONZikWasTaken/Framegen/blob/main/WEIGHTS_LICENSE.md)。包含未经修改的 rt_v7s.bin、rt_v7s.json 和许可说明。

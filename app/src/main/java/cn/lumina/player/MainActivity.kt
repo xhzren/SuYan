@@ -241,7 +241,7 @@ class MainActivity: Activity() {
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 
-通用美颜和角色美颜使用 MediaPipe 自拍分割模型。角色库另用 SFace 和 ONNX Runtime。在本机加密保存身份照和目标照的缩略图、肤质光影统计、专属参数、人脸特征、角度、检测数据、轮廓和头像，可在角色库中删除。
+远景小脸由 YuNet 辅助定位。通用美颜和角色美颜使用 MediaPipe 自拍分割模型。角色库另用 SFace 核验身份。YuNet 与 SFace 在手机上用 ONNX Runtime 运行。在本机加密保存身份照和目标照的缩略图、肤质光影统计、专属参数、人脸特征、角度、检测数据、轮廓和头像，可在角色库中删除。
 
 AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器与定位算法改编自柔光和 Face Beautifier。"""
         AlertDialog.Builder(this).setTitle("关于映柔").setMessage(note)

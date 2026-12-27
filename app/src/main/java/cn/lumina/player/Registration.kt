@@ -5,10 +5,15 @@ import kotlin.math.*
 
 // A small, immutable copy of the image the detector actually saw. Use the
 // green channel as a cheap intensity estimate. No pixels are saved to disk.
-class Guide private constructor(val w:Int, val h:Int, val pixels:ByteArray) {
+class Guide private constructor(val w:Int, val h:Int, val pixels:ByteArray, internal val fine:Guide?=null) {
     companion object {
-        fun from(rgba:ByteBuffer,width:Int,height:Int):Guide {
-            val w=max(1,width/3);val h=max(1,height/3)
+        fun from(rgba:ByteBuffer,width:Int,height:Int)=sampled(rgba,width,height,3)
+        // Keep the original sampling grid for scene cuts and normal faces.
+        // Only a small face uses the denser copy for optical registration.
+        fun video(rgba:ByteBuffer,width:Int,height:Int)=
+            sampled(rgba,width,height,3,sampled(rgba,width,height,2))
+        private fun sampled(rgba:ByteBuffer,width:Int,height:Int,stride:Int,fine:Guide?=null):Guide {
+            val w=max(1,width/stride);val h=max(1,height/stride)
             val a=ByteArray(w*h)
             for(y in 0 until h){
                 val row=(((2*y+1)*height)/(2*h))*width
@@ -17,7 +22,7 @@ class Guide private constructor(val w:Int, val h:Int, val pixels:ByteArray) {
                     a[y*w+x]=rgba.get(off)
                 }
             }
-            return Guide(w,h,a)
+            return Guide(w,h,a,fine)
         }
     }
 
@@ -78,6 +83,7 @@ object Registration {
         val ux=(p[908]-p[468])*w;val uy=(p[909]-p[469])*h
         val vx=(q[908]-q[468])*w;val vy=(q[909]-q[469])*h
         val width=hypot(ux,uy)
+        if(width<13f && src.fine!=null && dst.fine!=null)return support(p,q,src.fine,dst.fine)
         val dx=inset(p[8]*w-.5f,w,width);val dy=inset(p[9]*h-.5f,h,width)
         val den=max(1f,width*width)
         val du=(dx*ux+dy*uy)/den;val dv=(dy*ux-dx*uy)/den
@@ -154,7 +160,11 @@ object Registration {
         if(w!=dst.w || h!=dst.h || w<10 || h<10)return null
         val cx=p[8]*w-.5f;val cy=p[9]*h-.5f
         val size=hypot((p[468]-p[908])*w,(p[469]-p[909])*h)
-        if(size<7f || size>max(w,h)*2)return null
+        if(size<13f && src.fine!=null && dst.fine!=null){
+            val sx=src.fine.w.toFloat()/w;val sy=src.fine.h.toFloat()/h
+            return fit(p,src.fine,dst.fine,shared,translationOnly,hintX*sx,hintY*sy,leadX*sx,leadY*sy)
+        }
+        if(size<4f || size>max(w,h)*2)return null
         val grid=requireNotNull(lattice.get())
         val x=grid.x;val y=grid.y;val g=grid.samples
         var n=0
@@ -204,8 +214,9 @@ object Registration {
             val cost=if(zoomCost==0f)e else e+zoomCost*abs(hypot(z,r)-1f)
             if(cost<best){dx=tx;dy=ty;scale=z;turn=r;best=cost;mismatch=e}
         }
-        val scales=if(translationOnly)0..0 else -4..5
-        val refinements=if(translationOnly)0..0 else -1..1
+        val fixedScale=translationOnly || size<9f
+        val scales=if(fixedScale)0..0 else -4..5
+        val refinements=if(fixedScale)0..0 else -1..1
         probe(0f,0f,1f,0f,true)
         if(best<1.6f)return Estimate(p,best,0f)
         val initial=best
@@ -245,7 +256,7 @@ object Registration {
             val ds=step/size*1.9f
             for(i in -1..1)for(j in -1..1)for(k in refinements)
                 probe(bx+i*step,by+j*step,bz+k*ds,turn,true)
-            if(!translationOnly){
+            if(!fixedScale){
                 val r=turn
                 probe(dx,dy,scale,r-ds,true);probe(dx,dy,scale,r+ds,true)
             }

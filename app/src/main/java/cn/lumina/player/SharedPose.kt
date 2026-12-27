@@ -21,8 +21,11 @@ internal class SharedPose {
     fun begin(id:Int,time:Long){
         if(id!=epoch || time<timestamp || time-timestamp>165){
             references.clear()
-            prior=emptyList()
-            priorTime=-1
+            // A sparse source (e.g. 5 fps) may still have a useful
+            // contour scale. Never carry optical references across this gap.
+            val sparse=id==epoch && time-timestamp in 166L..240L && displayed.size==1
+            prior=if(sparse)displayed else emptyList()
+            priorTime=if(sparse)timestamp else -1
         }else if(time!=timestamp){
             references.putAll(staged)
             prior=displayed
@@ -89,8 +92,16 @@ internal class SharedPose {
         // Reject cuts immediately above. Dampen a single weak registration
         // between fresh detections without delaying the timeout envelope.
         val last=prior.firstOrNull{it.identity===face.identity}
-        val stable=if(!missing && time-face.seen<=90 && last!=null && support>=.52f &&
-            match.error<22f && time-priorTime in 1L..80L)
+        // On low-resolution faces a blink can change most of the sampled
+        // pixels. A second, short projection from the same detection can
+        // retain the previous level if both positions still agree. This
+        // cannot revive a rejected match or extend a missed detection.
+        val samePatch=last!=null && last.seen==face.seen && age in 1L..90L &&
+            hypot((face.p[468]-face.p[908])*src.w,(face.p[469]-face.p[909])*src.h)<13f &&
+            match.travel<.18f && hypot((last.p[8]-match.points[8])*src.w,
+                (last.p[9]-match.points[9])*src.h)<1f
+        val stable=if(!missing && age<=90 && last!=null &&
+            ((support>=.52f && match.error<22f) || samePatch) && time-priorTime in 1L..80L)
             max(confidence,last.strength-(time-priorTime)*.002f) else confidence
         // Ease only the middle of a verified fade. Its endpoint and the
         // maximum lifetime are unchanged, including for paused redraws.
@@ -120,6 +131,23 @@ internal class SharedPose {
         val time=timestamp
         val dt=(time-priorTime).coerceIn(1,100).toFloat()
         displayed=faces.map { face ->
+            if(time-priorTime>165){
+                val last=prior.singleOrNull()
+                val guide=face.guide
+                if(faces.size==1 && last!=null && guide!=null && face.seen==time && last.seen==priorTime){
+                    val p=face.p;val q=last.p
+                    fun width(a:FloatArray)=hypot((a[468]-a[908])*guide.w,(a[469]-a[909])*guide.h)
+                    val size=width(p)
+                    if(size<13f && width(q)/size in .70f..1.42f &&
+                        hypot((p[8]-q[8])*guide.w,(p[9]-q[9])*guide.h)<1.8f*size){
+                        // Smooth only the outline. The new measurement owns
+                        // position, identity, confidence and every feature.
+                        val stable=stabilize(last,face,w,h,40f,false,sparse=true)
+                        return@map face.copy(p=stable.p)
+                    }
+                }
+                return@map face
+            }
             val old=prior.firstOrNull{it.identity===face.identity}
             if(old==null)face
             else stabilize(old,face,w,h,dt,face.seen==time)
@@ -127,7 +155,7 @@ internal class SharedPose {
         return displayed
     }
 
-    private fun stabilize(old:Track,now:Track,w:Int,h:Int,dt:Float,detected:Boolean):Track {
+    private fun stabilize(old:Track,now:Track,w:Int,h:Int,dt:Float,detected:Boolean,sparse:Boolean=false):Track {
         val p=now.p
         fun distance(a:FloatArray,i:Int,j:Int)=hypot((a[2*i]-a[2*j])*w,(a[2*i+1]-a[2*j+1])*h)
         val eyes=distance(p,33,263)
@@ -150,7 +178,7 @@ internal class SharedPose {
         val guideWidth=now.guide?.let{width*it.w/w}?:width
         val resolution=((guideWidth-12f)/13f).coerceIn(0f,1f)
         val threshold=.11f-.07f*resolution
-        val zoom=if(detected || now.reliableScale)
+        val zoom=if(!sparse && (detected || now.reliableScale))
             agreement*((abs(common-1f)-threshold)/.075f).coerceIn(0f,1f) else 0f
         fun correction(r:Float):Float {
             // One hidden cheek can jump independently of the eyes. Give
@@ -158,7 +186,7 @@ internal class SharedPose {
             val uncertain=(1f-agreement)*(1f-zoom)
             val rate=.00105f-.00039f*uncertain
             val step=((r-1f)*dt/(dt+78f+66f*uncertain)).coerceIn(-rate*dt,rate*dt)
-            val limit=.18f-.09f*resolution*(1f-uncertain)
+            val limit=if(sparse).29f else .18f-.09f*resolution*(1f-uncertain)
             return ((1f+step+(r-1f-step)*zoom)/r).coerceIn(1f-limit,1f+limit)
         }
         val sx=correction(rx);val sy=correction(ry)

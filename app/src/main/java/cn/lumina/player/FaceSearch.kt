@@ -70,9 +70,11 @@ data class Tile(val left:Int, val top:Int, val side:Int, val turn:Int=0, val mir
 // shift of the tile should reuse landmarks in the wrong coordinate system.
 class FaceSearch {
     private val pose=PoseSearch()
+    private val distant=DistantFaces()
     private var epoch=-1
     private var width=0
     private var height=0
+    private var lastTime=-1L
     private var checked=-1000L
     private var probed=-1000L
     private var seen=-1000L
@@ -86,9 +88,9 @@ class FaceSearch {
     private var locked:Tile?=null
     private var prior:FloatArray?=null
 
-    fun locate(w:Int,h:Int,id:Int,pts:Long,scan:(Tile?)->List<FloatArray>):List<FloatArray> {
+    fun locate(w:Int,h:Int,id:Int,pts:Long,propose:(()->List<FaceHint>)?=null,scan:(Tile?)->List<FloatArray>):List<FloatArray> {
         val fresh=epoch!=id || width!=w || height!=h
-        val found=locateNormal(w,h,id,pts,scan)
+        val found=locateNormal(w,h,id,pts,propose,scan)
         if(found.isEmpty() && min(w,h)>=64){
             val retry=pose.retry(w,h,pts,scan)
             if(retry.isNotEmpty()){locked=null;prior=null;return retry}
@@ -102,10 +104,11 @@ class FaceSearch {
         return found
     }
 
-    private fun locateNormal(w:Int,h:Int,id:Int,pts:Long,scan:(Tile?)->List<FloatArray>):List<FloatArray>{
-        val reset=epoch!=id || w!=width || h!=height || pts<max(probed,checked)
+    private fun locateNormal(w:Int,h:Int,id:Int,pts:Long,propose:(()->List<FaceHint>)?,scan:(Tile?)->List<FloatArray>):List<FloatArray>{
+        val reset=epoch!=id || w!=width || h!=height || pts<lastTime
+        lastTime=pts
         if(reset){
-            checked=-1000L;probed=-1000L;index=0;pose.reset()
+            checked=-1000L;probed=-1000L;index=0;pose.reset();distant.clear()
             epoch=id;width=w;height=h
         }
         if(reset || pts-seen>270){locked=null;prior=null}
@@ -123,23 +126,30 @@ class FaceSearch {
             return (p[8]*w-tile.left) in margin..(tile.side-margin) &&
                    (p[9]*h-tile.top) in margin..(tile.side-margin)
         }
-        fun inspect(tile:Tile)=scan(tile).filter(::valid).map{tile.project(it,w,h)}
-            .filter{it[8] in 0f..1f && it[9] in 0f..1f && span(it)>9f &&
+        fun inspect(tile:Tile,minWidth:Float=9f)=scan(tile).filter(::valid).map{tile.project(it,w,h)}
+            .filter{it[8] in 0f..1f && it[9] in 0f..1f && span(it)>minWidth &&
                 span(it,33,263)/span(it) in .23f..1.14f && span(it,10,152)/span(it) in .55f..2.8f}
         val old=prior
         // Periodically look for a second subject, cuts and a zoom back to a
         // close-up. On ordinary locked frames use just one local inference.
-        val full=if((locked==null && !pose.active(pts)) || pts-checked>=450){
+        val full=if((locked==null && !pose.active(pts) && !distant.active(pts)) || pts-checked>=450){
             checked=pts
             scan(null).filter(::valid)
         }else emptyList()
         pose.search(w,h,pts,full,scan)?.let{
-            locked=null;prior=null;index=0
+            locked=null;prior=null;index=0;distant.clear()
             return it
         }
         if(full.size>1 || full.any{!small(it)}){
-            locked=null;prior=null;index=0
+            locked=null;prior=null;index=0;distant.clear()
             return full
+        }
+        if(propose!=null && old==null && !pose.active(pts)){
+            val hits=distant.find(w,h,pts,propose){inspect(it,8f)}
+            if(hits.isNotEmpty()){
+                locked=null;prior=null;index=0
+                return hits
+            }
         }
         val candidate=full.firstOrNull()
         if(candidate==null && locked==null && pts-probed<65)return emptyList()
@@ -208,7 +218,7 @@ class FaceSearch {
                 }
             }
             if(small(p)){
-                prior=p;seen=pts
+                prior=p;seen=pts;distant.clear()
                 locked=if(covers(tile,p))tile else region(p[8],p[9])
             }else{
                 locked=null;prior=null

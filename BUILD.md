@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.14.0
+# 构建和安装映柔 0.14.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.14.0`，版本号为 `33`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.14.1`，版本号为 `34`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.14.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.14.1'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.14.0 使用 33，后续发布请使用大于 33 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.14.1 使用 34，后续发布请使用大于 34 的版本号。
 
-| 配置项 | 0.4.0 至 0.14.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.14.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.14.1 构建核对
+
+- 包名 `cn.lumina.player`，版本号 34，沿用发布证书、ABI、SDK、权限与角色库格式 5。支持覆盖同签名 0.14.0。新增资源 `app/src/main/assets/yunet.onnx` 和 `licenses/YuNet.txt` 已入库，使用现有的 ONNX Runtime Android 1.20.0，设备无需另行下载。
+- 先用 `sha256sum -c SHA256SUMS` 检查模型及许可，再执行 `./gradlew testDebugUnitTest assembleRelease` 和 `python3 -m unittest discover -s tools -p 'test_*.py'`。按[桌面回放测试](README.md#桌面回放测试)准备依赖并运行 `python3 tools/check_forehead.py`、[远景回归和近景回归](DEVELOPMENT.md#0141-全身远景和额头)。发布后核对[正式版附件](https://github.com/xhzren/SuYan/releases/tag/v0.14.1)的证书与 SHA-256。
+- 真机重点核对播放器和「高清稳定模式」。用横屏全身视频让人从画面边缘走向中间，检查蹲起、逆光和突然切到近景时的定位与强度。开关皮肤分割并切换通用与指定角色，对比额头、刘海、眉毛与肤色。另测无脸画面、拖动进度、双人交叉、暂停重绘及连续播放时的能耗。
 
 ## 0.14.0 构建核对
 
