@@ -8,7 +8,8 @@ import android.widget.FrameLayout
 import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 
-internal data class PlanClip(val uri:Uri,val range:ClipPlan){
+internal data class PlanClip(val source:VideoSource,val range:ClipPlan){
+    val uri get()=source.uri
     companion object {
         // A grant is not a stable file identity. Recheck the source, and
         // for providers without random access verify the exact preview.
@@ -23,7 +24,7 @@ internal data class PlanClip(val uri:Uri,val range:ClipPlan){
                 }
                 if(!matches)return null
             }
-            return PlanClip(uri,range)
+            return PlanClip(source,range)
         }
     }
 }

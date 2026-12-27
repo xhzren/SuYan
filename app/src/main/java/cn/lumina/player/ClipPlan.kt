@@ -86,3 +86,12 @@ internal class SavedFrames(photos:List<ReferenceFace>,source:String){
     }
     fun saved(origin:FrameOrigin)=saved(origin.ptsUs) || savedImage(origin.digest)
 }
+
+internal fun adjacentTimes(times:List<Long>,center:Long):List<Long>{
+    val i=times.indexOf(center)
+    if(i<0 || times.size<2)return emptyList()
+    val start=(i-1).coerceIn(0,max(0,times.size-3))
+    return times.drop(start).take(3).takeIf{group->
+        group.zipWithNext().all{(a,b)->b-a in 1..125_000L}
+    }.orEmpty()
+}

@@ -154,30 +154,16 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private lateinit var quad:Quad
     private lateinit var decode:Pass
     private lateinit var present:Pass
-    private lateinit var shrink:Pass
-    private lateinit var box:Pass
-    private lateinit var coeff:Pass
-    private lateinit var pores:Pass
-    private lateinit var mask:Pass
-    private lateinit var beauty:Pass
+    private lateinit var effect:BeautyPass
     private lateinit var copy:Pass
     private lateinit var mid:Pass
     private lateinit var raw:Frame
     private lateinit var previous:Frame
     private lateinit var small:Frame
-    private lateinit var tmp:Frame
-    private lateinit var aux:Frame
-    private lateinit var mean:Frame
-    private lateinit var ab:Frame
-    private lateinit var matte:Frame
     private lateinit var flowInput:Frame
     private lateinit var out:Array<Frame>
     private val fbos=ArrayList<Frame>()
-    private var extraTexture=0
-    private var uploadedExtra:SkinMatte?=null
     private var requestedSkin=false
-    private var roleTexture=0
-    private var uploaded:SkinMatte?=null
     private var roleBook:Catalog?=null
     private val roleChanged:()->Unit={if(!closed)requestRender()}
     private var field=0
@@ -249,12 +235,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             quad=Quad()
             fun pass(n:String)=Pass(context.assets,n)
             decode=pass("DECODE");present=pass("PRESENT");copy=pass("COPY_FRAG")
-            shrink=pass("DOWN_FRAG");box=pass("BOX_FRAG");coeff=pass("AB_FRAG");pores=pass("NEIGHBOURS")
-            mask=pass("MASK_FRAG");beauty=pass("FINAL_FRAG");mid=pass("MID")
-            field=texture();mix=texture();roleTexture=texture();uploaded=null
-            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,256,256,0,GL_RED,GL_UNSIGNED_BYTE,null)
-            extraTexture=texture();uploadedExtra=null
-            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,256,256,0,GL_RED,GL_UNSIGNED_BYTE,null)
+            mid=pass("MID")
+            field=texture();mix=texture()
+            effect=BeautyPass(context.assets,quad,copy,face)
             createInput()
             glClearColor(0f,0f,0f,1f)
             Log.i("Lumina","Video shaders ready")
@@ -311,82 +294,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         small=frame(x,y)
         scratch=direct(x*y*4)
         outputValid=false
-        val fp=glGetString(GL_EXTENSIONS)?.contains("color_buffer_half_float")==true ||
-                glGetString(GL_EXTENSIONS)?.contains("color_buffer_float")==true
-        tmp=frame(x,y,fp);aux=frame(x,y,fp);mean=frame(x,y,fp);ab=frame(x,y,fp)
-        matte=frame(x,y);flowInput=frame(48,48)
+        effect.resize(x,y,::frame)
+        flowInput=frame(48,48)
         lastAnalyze=-1;pairValid=false
-    }
-    private fun uploadSkin(skin:SkinMatte?){
-        if(skin!=null && skin!==uploaded){
-            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,skin.bytes.duplicate())
-        }
-        uploaded=skin
-    }
-    private fun uploadExtra(extra:SkinMatte?){
-        if(extra!=null && extra!==uploadedExtra){
-            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,256,GL_RED,GL_UNSIGNED_BYTE,extra.bytes.duplicate())
-        }
-        uploadedExtra=extra
-    }
-    private fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,extra:SkinMatte?,time:Long){
-        val p=c.effective
-        if(!valid || !c.on || c.amount==0){
-            if(valid && debug.graphics){
-                mask.begin(matte);quad.mask(face)
-                glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,roleTexture)
-                uploadSkin(skin)
-                glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,extraTexture)
-                uploadExtra(extra)
-            }
-            copy.begin(o);copy.sampler("uSrc",0,raw.tex);quad.draw()
-            return
-        }
-        val dx=1f/mean.w;val dy=1f/mean.h
-        val step=max(.35f,(face.faceHeight*.035f).coerceIn(4f,48f)*mean.w/w/6f)
-        fun blur(src:Frame,dest:Frame,x:Float,y:Float) {
-            box.begin(dest);box.sampler("uTex",0,src.tex)
-            box.v("uDir",x,y);quad.draw()
-        }
-        shrink.begin(tmp);shrink.sampler("uSrc",0,raw.tex);shrink.v("uStep",dx/3,dy/3);quad.draw()
-        blur(tmp,aux,step*dx,0f);blur(aux,mean,0f,step*dy)
-        coeff.begin(tmp);coeff.sampler("uMean",0,mean.tex);coeff.f("uEps",.0014f+.0050f*p.smooth*p.smooth);quad.draw()
-        blur(tmp,aux,step*dx,0f);blur(aux,ab,0f,step*dy)
-        // Reuse the intermediate texture after the last guided filter pass.
-        pores.begin(tmp);pores.sampler("uSrc",0,raw.tex)
-        val radius=(face.faceHeight*.015f).coerceIn(2.8f,22f)
-        pores.v("uRadius",radius/w,radius/h);quad.draw()
-        mask.begin(matte);quad.mask(face)
-        with(beauty){
-            begin(o)
-            sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
-            sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
-            sampler("uRoleSkin",5,roleTexture)
-            uploadSkin(skin)
-            v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
-            sampler("uExtraSkin",6,extraTexture)
-            uploadExtra(extra)
-            glUniform4f(get("uSkin"),face.features[7],skin?.weightAt(time)?:0f,
-                face.features[15],extra?.weightAt(time)?:0f)
-            glUniform4fv(get("uContent"),1,face.content,0)
-            v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
-            f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
-            f("uSharpen",p.detail)
-            i("uEyeStyle",p.eye.code)
-            i("uLipStyle",p.makeup.lip.code)
-            i("uBlushStyle",p.makeup.blush.code)
-            i("uContourStyle",p.makeup.contour.code)
-            i("uExtended",if(p.extended)1 else 0)
-            i("uEnhance",face.enhancements)
-            glUniform4fv(get("uAdaptive[0]"),face.nf*2,face.adaptive,0)
-            glUniform4fv(get("uAdjust[0]"),6,p.uniforms,0)
-            glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
-            i("uFaceCount",face.nf)
-            glUniform4fv(get("uEyes[0]"),face.nf*2,face.eyes,0)
-            if(p.eye.followsLids)glUniform4fv(get("uLids[0]"),face.nf*2,face.lids,0)
-            glUniform4fv(get("uPose[0]"),face.nf*4,face.pose,0)
-            quad.draw()
-        }
     }
     private fun interpolate(start:Long,input:Frame):Boolean {
         try{
@@ -423,7 +333,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             present.begin()
             present.sampler("uFrame",0,if(c.original && paired)shownRaw else out[shownIdx].tex)
             present.sampler("uOriginal",1,if(shownLeft!=null && c.compare)out[1-shownIdx].tex else shownRaw)
-            present.sampler("uFaceMask",2,matte.tex)
+            present.sampler("uFaceMask",2,effect.matte.tex)
             // Avoid alternating detail between interpolated and decoded frames.
             val scale=area.width/(w*area.du)
             val superRes=shownLeft==null && Enhancement.UPSCALE.enabled(face.enhancements) && c.on && !c.original &&
@@ -441,9 +351,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val playing=if(inPlace)!frames.captureIdle(now) else running
                 val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
                     roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats,submissionMs)
-                renderer.draw(debug,report,area,quad,out[shownIdx],matte,roleTexture,
+                renderer.draw(debug,report,area,quad,out[shownIdx],effect.matte,effect.roleTexture,
                     screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f,
-                    extraTexture,uploadedExtra)
+                    effect.extraTexture,effect.uploadedExtra)
                 debugRefresh=false
             }catch(e:Exception){
                 debugFailed=true
@@ -561,7 +471,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             // Keep the paused decoded frame. Invalidate all cached analysis,
             // interpolation and output before repainting the new selection.
             shots.reset();shotStats.reset();lastAnalyze=-1;count=0;guide=null;olderGuide=null
-            outputValid=false;pairValid=false;shownData=null;uploaded=null;model?.reset()
+            outputValid=false;pairValid=false;shownData=null;effect.uploaded=null;model?.reset()
             shownSkin=null;shownFaces=0;debugRefresh=true
         }
         val reader=legacy
@@ -678,8 +588,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val smartChanged=flags!=face.enhancements
         face.enhancements=flags
         if(smartChanged){pairValid=false;model?.reset()}
-        if(!smartChanged && !debugChanged && !moving && outputValid && (roleSkin?:general(0))===uploaded &&
-           general(1)===uploadedExtra && data===shownData && last!=null &&
+        if(!smartChanged && !debugChanged && !moving && outputValid && (roleSkin?:general(0))===effect.uploaded &&
+           general(1)===effect.uploadedExtra && data===shownData && last!=null &&
            shownLeft==left && last.look==adjusted.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
@@ -705,10 +615,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             val other=if(pose==null)left else book?.current?.personalize(left,pose)?:left
             val before=c.copy(look=other)
             if(valid)face.setStrengths(before.effective)
-            paint(out[1-shownIdx],before,valid,input,skin,null,target)
+            effect.paint(out[1-shownIdx],before,valid,input,skin,null,target)
             if(valid)face.setStrengths(adjusted.effective)
         }
-        paint(out[shownIdx],adjusted,valid,input,skin,general(1),target)
+        effect.paint(out[shownIdx],adjusted,valid,input,skin,general(1),target,debug.graphics)
         // GL thread elapsed time through submission of the beauty pass.
         // Do not force a GPU flush, or include interpolation and the HUD.
         if(timing && moving){

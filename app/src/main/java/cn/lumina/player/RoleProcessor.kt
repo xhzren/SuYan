@@ -29,6 +29,32 @@ internal class SkinResults(val newest:SkinMatte,private val older:SkinMatte?){
     }
 }
 
+internal class SkinModel(assets:AssetManager):AutoCloseable {
+    private val buffer=assets.open("selfie.tflite").use{it.readBytes()}.let{bytes->
+        direct(bytes.size).apply{put(bytes);rewind()}
+    }
+    private val model=Interpreter(buffer,Interpreter.Options().setNumThreads(1))
+    private val rgb=direct(256*256*3*4).asFloatBuffer()
+    private val result=direct(256*256*6*4).asFloatBuffer()
+    fun predict(p:FloatArray,frame:ByteBuffer,w:Int,h:Int,prior:SkinMatte?):ByteBuffer{
+        FaceCrop.portrait(p,w,h).sample(frame,w,h,rgb,true)
+        result.clear();model.run(rgb,result);result.rewind()
+        val mask=direct(256*256)
+        for(i in 0 until 256*256){
+            // Six logits. Evaluate only the softmax probability of face skin.
+            val face=result.get(i*6+3)
+            var sum=1f
+            for(c in 0..5)if(c!=3)sum+=exp((result.get(i*6+c)-face).coerceIn(-16f,16f))
+            val value=(255f/sum).roundToInt()
+            val old=prior?.bytes?.get(i)?.toInt()?.and(255)?:value
+            mask.put(((value*3+old)/4).toByte())
+        }
+        mask.rewind()
+        return mask
+    }
+    override fun close()=model.close()
+}
+
 // One pending inference at most. The detector never waits for segmentation.
 // Crop in the coordinate system of the two outer eye corners. Reproject it
 // with the displayed mesh so the matte moves with the head between samples.
@@ -36,11 +62,8 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                          private val repaint:()->Unit):AutoCloseable {
     private val queue=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean()
-    private var model:Interpreter?=null
-    private var buffer:ByteBuffer?=null
+    private var model:SkinModel?=null
     private var copy:ByteBuffer?=null
-    private val rgb=direct(256*256*3*4).asFloatBuffer()
-    private val result=direct(256*256*6*4).asFloatBuffer()
     @Volatile var results:SkinResults?=null
         private set
     @Volatile private var disabled=false
@@ -65,28 +88,14 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
             try{
                 if(model==null){
                     Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                    val bytes=assets.open("selfie.tflite").use{it.readBytes()}
-                    buffer=direct(bytes.size).apply{put(bytes);rewind()}
-                    model=Interpreter(buffer!!,Interpreter.Options().setNumThreads(1))
+                    model=SkinModel(assets)
                 }
                 for(index in jobs){
                     val token=tokens[index]
                     val p=points[index]
                     val last=latest(token)
                     val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
-                    FaceCrop.portrait(p,w,h).sample(frame,w,h,rgb,true)
-                    result.clear();model!!.run(rgb,result);result.rewind()
-                    val mask=direct(256*256)
-                    for(i in 0 until 256*256){
-                        // Six logits. Evaluate only the softmax probability of face skin.
-                        val face=result.get(i*6+3)
-                        var sum=1f
-                        for(c in 0..5)if(c!=3)sum+=exp((result.get(i*6+c)-face).coerceIn(-16f,16f))
-                        val value=(255f/sum).roundToInt()
-                        val old=prior?.bytes?.get(i)?.toInt()?.and(255)?:value
-                        mask.put(((value*3+old)/4).toByte())
-                    }
-                    mask.rewind()
+                    val mask=model!!.predict(p,frame,w,h,prior)
                     val pair=SkinResults(SkinMatte(token,time,mask),last)
                     if(token is SkinSlot)token.results=pair else results=pair
                 }
@@ -99,7 +108,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
     }
 
     override fun close(){
-        queue.execute{model?.close();model=null;buffer=null;results=null}
+        queue.execute{model?.close();model=null;results=null}
         queue.shutdown()
     }
 }

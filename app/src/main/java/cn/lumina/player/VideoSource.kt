@@ -85,6 +85,21 @@ internal class ClipReader:AutoCloseable {
         }
         return best
     }
+    // Get adjacent presentation timestamps, not three independently rounded
+    // requests that may all decode to one frame. Allow for reordered B frames.
+    fun neighbors(plan:ClipPlan,us:Long):List<Long>{
+        track.seekTo(max(0L,us-120_000L),MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val found=sortedSetOf<Long>()
+        var past=0
+        for(i in 0 until 1200){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            val at=track.sampleTime
+            if(at<0)break
+            if(plan.accepts(at) && abs(at-us)<=250_000L)found+=at
+            if(at>us && ++past>=10 || !track.advance())break
+        }
+        return adjacentTimes(found.toList(),us)
+    }
     fun read(us:Long):Bitmap? {
         val original=try{
             if(Build.VERSION.SDK_INT>=27)frames.getScaledFrameAtTime(us,MediaMetadataRetriever.OPTION_CLOSEST,960,960)

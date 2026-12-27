@@ -21,6 +21,9 @@ class PlanActivity:Activity(){
     private val drafts=mutableListOf<BeautyPlan>()
     private var index=0
     private var selected=0
+    private val previous=mutableMapOf<Int,BeautyPlan>()
+    private var tuning:java.util.concurrent.Future<*>?=null
+    private var progressDialog:AlertDialog?=null
     private var pinned:BeautyPlan?=null
     private var split=false
     private val current get()=drafts[selected]
@@ -103,7 +106,7 @@ class PlanActivity:Activity(){
                 generating=false
                 root.removeView(progress)
                 analysis=result
-                drafts.clear();drafts.addAll(result.plans)
+                previous.clear();drafts.clear();drafts.addAll(result.plans)
                 selected=0;pinned=null;split=false
                 val initial=if(viewer==null)role.plans.active else null
                 if(viewer==null)build()
@@ -223,6 +226,57 @@ class PlanActivity:Activity(){
             else toast("已保存")
         }
     }
+    private fun cancelSearch(){
+        tuning?.cancel(true)
+        tuning=null
+        progressDialog?.dismiss()
+        progressDialog=null
+    }
+    private fun optimize(){
+        if(tuning!=null || saving || generating || !active)return
+        val snapshot=role
+        val base=current
+        val at=index
+        val slot=selected
+        val source=role.photos[at].origin?.source
+        val uri=source?.let{sources[it]?:intent.data}
+        if(clip)photo(index)
+        val dialog=AlertDialog.Builder(this).setTitle("自动调参 · "+base.style.title)
+            .setMessage("准备在本机试调…")
+            .setNegativeButton("取消"){_,_->cancelSearch()}
+            .setOnCancelListener{cancelSearch()}.show()
+        progressDialog=dialog
+        dialog.setCanceledOnTouchOutside(false)
+        tuning=worker.submit{
+            var error="本机暂时无法完成试调，已保留当前参数"
+            val result=try{
+                PlanRender.optimize(applicationContext,snapshot,at,uri,base){message->
+                    runOnUiThread{if(progressDialog===dialog)dialog.setMessage(message)}
+                }
+            }catch(_:InterruptedException){return@submit}
+            catch(e:PhotoProblem){error=e.message?:error;null}
+            catch(_:Exception){null}
+            catch(_:OutOfMemoryError){error="内存不足，已保留当前参数";null}
+            runOnUiThread{
+                if(progressDialog!==dialog)return@runOnUiThread
+                dialog.dismiss();progressDialog=null;tuning=null
+                if(!alive || !active || selected!=slot || current!=base)return@runOnUiThread
+                if(result==null){toast(error);return@runOnUiThread}
+                val report=AlertDialog.Builder(this).setTitle(base.style.title+" · 试调结果")
+                    .setMessage(result.report()).setNegativeButton("保留当前",null)
+                result.best?.let{change->
+                    report.setPositiveButton("对比建议"){_,_->
+                        previous[slot]=base
+                        drafts[slot]=change.plan
+                        pinned=base;split=true
+                        choose(slot)
+                    }
+                }
+                report.show()
+            }
+        }
+    }
+
     private fun choose(i:Int){
         selected=i
         fields.removeAllViews()
@@ -236,11 +290,23 @@ class PlanActivity:Activity(){
                     .tap(if(on)accent else tile,14){choose(j)},0,40,1f)
             }
         }
+        val actions=fields.put(row(),F,48)
+        actions.put(label("自动调参",14,accent,true).tap(plum,14){optimize()},0,40,1f)
+        previous[i]?.let{old->
+            actions.gap(8)
+            actions.put(label("撤销试调",13,paper).tap(tile,14){
+                drafts[i]=old;previous.remove(i)
+                if(pinned==old){pinned=null;split=false}
+                choose(i)
+            },0,40,1f)
+        }
         val summary=fields.put(row(),F,44)
         summary.put(label(current.style.title+" · "+current.style.hint,12,accent,true).apply{
             gravity=Gravity.CENTER_VERTICAL;setSingleLine(false)
         },0,44,1f)
         summary.put(label("重置",13,dim).tap{
+            if(pinned!=null && pinned==previous[i]){pinned=null;split=false}
+            previous.remove(i)
             drafts[i]=analysis.plans.first{it.style==current.style}
             choose(i)
         },52,40)
@@ -285,7 +351,9 @@ class PlanActivity:Activity(){
             b.background=shape(if(i==mode)plum else ink,15)
             b.isSelected=i==mode
         }
-        comparison.text=if(split)"左 · ${pinned?.style?.title?:"原画"}      右 · ${current.style.title}"
+        comparison.text=if(pinned!=null && pinned==previous[selected])
+            "左 · 调参前      右 · 当前草稿"
+            else if(split)"左 · ${pinned?.style?.title?:"原画"}      右 · ${current.style.title}"
             else "预览 · ${current.style.title}"
         saved.text="已存方案  ⋯"
         favorite.text=if(current in role.plans.favorites)"★ 已收藏" else "☆ 收藏"
@@ -364,7 +432,7 @@ class PlanActivity:Activity(){
         super.onSaveInstanceState(out)
     }
     override fun onResume(){super.onResume();active=true;viewer?.resume()}
-    override fun onPause(){active=false;viewer?.pause();super.onPause()}
+    override fun onPause(){active=false;cancelSearch();viewer?.pause();super.onPause()}
     override fun onDestroy(){
         RoleStore.unwatch(changed)
         worker.shutdownNow();viewer?.close()

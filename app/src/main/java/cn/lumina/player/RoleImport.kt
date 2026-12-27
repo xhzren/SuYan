@@ -65,7 +65,7 @@ internal object RoleImport {
         return ByteArrayOutputStream().also{small.compress(Bitmap.CompressFormat.JPEG,87,it)}.toByteArray()
     }
 
-    private class Shot(val ref:ReferenceFace,val pose:ViewPose,val jpeg:ByteArray,val avatar:ByteArray,
+    internal class Shot(val ref:ReferenceFace,val pose:ViewPose,val jpeg:ByteArray,val avatar:ByteArray,
                        val quality:Float,val measured:MeasuredPhoto?,val crop:FaceRegion?)
 
     private fun locate(bmp:Bitmap,detector:FaceLandmarker,video:VideoFaceSearch?,
@@ -125,7 +125,7 @@ internal object RoleImport {
         return PlanAnalysis.generate(role.photos,samples)
     }
 
-    private class Scanner(val model:IdentityModel,val detector:FaceLandmarker):AutoCloseable{
+    internal class Scanner(val model:IdentityModel,val detector:FaceLandmarker):AutoCloseable{
         override fun close(){try{detector.close()}finally{model.close()}}
         private var buffer=direct(0)
         private val videoSearch=VideoFaceSearch()
@@ -144,6 +144,19 @@ internal object RoleImport {
             }
             buffer.rewind()
             return model.vector(face.p,buffer,w,h,accept)
+        }
+
+        // The caller retains the frame in packed RGBA order before MPImage closes it.
+        fun trial(bmp:Bitmap,ref:ReferenceFace,video:Boolean):TrialFrame?{
+            val w=bmp.width;val h=bmp.height
+            return BitmapImageBuilder(bmp).build().use{image->
+                val face=locate(bmp,detector,null,image)
+                val vector=embedding(bmp,face)?:return null
+                if(!ref.acceptsSkin(vector))return null
+                val pixels=direct(w*h*4)
+                pixels.put(buffer.duplicate().apply{rewind();limit(w*h*4)}).rewind()
+                TrialFrame(w,h,pixels,face,vector,video)
+            }
         }
 
         fun analyze(decoded:Bitmap,video:Boolean=false,measure:Boolean=false,jpeg:ByteArray?=null):Shot {
@@ -181,7 +194,7 @@ internal object RoleImport {
     }
 
     private fun <T> scan(ctx:Context,block:(Scanner)->T):T=openScanner(ctx).use(block)
-    private fun openScanner(ctx:Context):Scanner {
+    internal fun openScanner(ctx:Context):Scanner {
         val model=IdentityModel(ctx.assets.open("sface.onnx").use{it.readBytes()})
         return try{Scanner(model,detector(ctx))}
         catch(error:Throwable){model.close();throw error}
