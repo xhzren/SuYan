@@ -14,9 +14,9 @@ internal enum class Diagnostic(val bit:Int,val title:String,val note:String,val 
     SKIN(128,"皮肤分割","绿色表示模型识别出的面部皮肤",0xff88f178.toInt()),
     EDGES(256,"画面边缘","描出脸部及周围的明暗边缘",0xffffdf93.toInt()),
     DETECTION(512,"人脸检测数据","人脸数、位置、大小、滚转角"),
-    TRACKING(1024,"跟踪与表情","切镜次数、首次跟踪、权重与表情"),
+    TRACKING(1024,"跟踪与表情","切镜、首次跟踪、无网格比例、恢复与表情"),
     MATCH(2048,"角色匹配与分割","匹配状态、复核分数、分割时差"),
-    TIMING(4096,"帧率与耗时","输入帧率、检测用时、画面与结果时差")
+    TIMING(4096,"帧率与耗时","输入帧率、检测用时、结果时差与渲染提交耗时")
 }
 
 internal data class DebugOptions(val bits:Int=0,val enabled:Boolean=false,val corner:Int=0) {
@@ -60,7 +60,8 @@ internal fun rollDegrees(x:Float,y:Float)=Math.toDegrees(atan2(y,x).toDouble()).
 internal class DebugReport(
     val sample:Sample?,val target:Long,val faces:FaceMesh,val count:Int,
     val width:Int,val height:Int,val skin:SkinMatte?,val selected:Boolean,
-    val fps:Int?,val playing:Boolean,val ready:Boolean,val beauty:Boolean,val shots:ShotStats?=null
+    val fps:Int?,val playing:Boolean,val ready:Boolean,val beauty:Boolean,val shots:ShotStats?=null,
+    val submissionMs:Float?=null
 ){
     fun lines(options:DebugOptions):List<String> = buildList {
         if(Diagnostic.TIMING in options){
@@ -69,6 +70,7 @@ internal class DebugReport(
             val cost=sample?.analysisMs?.takeIf{it>=0}?.toString()?:"—"
             val age=sample?.let{(target-it.time).coerceAtLeast(0).toString()}?:"—"
             add("分析 ${cost} ms   ·   时差 ${age} ms")
+            submissionMs?.let{add(java.lang.String.format(java.util.Locale.ROOT,"渲染提交  %.1f ms",it))}
         }
         if(Diagnostic.DETECTION in options || Diagnostic.TRACKING in options){
             val state=when{
@@ -80,7 +82,9 @@ internal class DebugReport(
                 else->"无人脸"
             }
             add("检测 ${sample?.candidateCount?:"—"}   跟踪 $count   ·   $state")
-            if(Diagnostic.TRACKING in options && shots!=null)add(shots.line())
+            if(Diagnostic.TRACKING in options && shots!=null){
+                add(shots.line());add(shots.coverage())
+            }
             for(i in 0 until count){
                 val t=faces.visibleTracks[i]?:continue
                 val k=i*16

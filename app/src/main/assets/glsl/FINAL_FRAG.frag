@@ -216,6 +216,14 @@ void main(){
             shift+=front*head.x*.142*halo*vec2(q.x,y+.035);
             shift.y+=front*head.y*.073*soft(vec2(q.x/.60,(y+.45)/.36));
         }
+        // The compressed cheek is on the side towards which the nose
+        // points. Work along the eye line so roll does not swap sides.
+        if(enabled(64)){
+            float away=smoothstep(.32,.94,abs(view.x))*smoothstep(-.07,.27,q.x*view.x);
+            float nod=smoothstep(.30,.94,view.y)*smoothstep(.17,.83,y);
+            shift.x*=1.-.40*away;
+            shift.y*=1.-.38*nod;
+        }
         float featureGain=1.;
         if(uRole.x>0.){
             // A steep or delayed skin edge can reverse the sampling order
@@ -283,31 +291,40 @@ void main(){
             vec4 e=uEyes[2*i+j];
             vec2 d=((p-e.xy)*rot+local)/e.z;
             float g=soft(d/vec2(.95,.68));
-            float open=power.x*e.w*featureGain*gains.z;
+            float trust=1.;
+            if(enabled(64)){
+                // Evaluate each eye separately. Cropping one eye must not
+                // suppress the other eye or turn off the skin pass.
+                vec2 room=min(e.xy-uContent.xy*uSrcSize,uContent.zw*uSrcSize-e.xy);
+                float edge=smoothstep(-.16,.53,min(room.x,room.y)/e.z);
+                float farSide=smoothstep(.38,.98,j==0?-view.x:view.x);
+                trust=edge*(1.-.66*farSide);
+            }
+            float open=power.x*e.w*featureGain*gains.z*trust;
             if(enabled(64))open*=smoothstep(.15,.58,e.w);
             local-=e.z*d*mix(vec2(.095,.192),vec2(.148,.220),natural)*g*open;
             if(uExtended){
                 vec2 centre=j==0?iris.xy:iris.zw;
                 vec2 v=((p-centre)*rot+local)/e.z;
                 float lid=soft((d-vec2(0.,.16))/vec2(.67,.27));
-                local-=e.z*e.w*front*(.39*head.w*v*soft(v/vec2(.33,.25))
+                local-=e.z*e.w*front*trust*(.39*head.w*v*soft(v/vec2(.33,.25))
                                        +vec2(0.,.111*eyesNose.x*lid));
                 if(followsLids){
                     if(makeup.x>0.){
                         vec2 mapped=((p-e.xy)*rot+local)/e.z;
-                        eyePaint+=front*lidMakeup(mapped,uLids[2*i+j],j==0?-1.:1.,e.z);
+                        eyePaint+=front*trust*lidMakeup(mapped,uLids[2*i+j],j==0?-1.:1.,e.z);
                     }
                 }else if(uEyeStyle==CLASSIC){
                     float lidShade=soft((d+vec2(0.,.206))/vec2(.82,.27));
                     // Warm lash line and a softer lower lid. Follow eye closure.
                     float rim=soft(vec2(d.x/.64,(abs(d.y)-.16*e.w)/.17));
                     lidShade+=rim*e.w*mix(1.10,.63,smoothstep(-.08,.08,d.y));
-                    shadow=max(shadow,lidShade);
+                    shadow=max(shadow,lidShade*trust);
                 }
             }
             if(enabled(8)){
                 vec2 z=((p-(j==0?iris.xy:iris.zw))*rot+local)/e.z;
-                glint=max(glint,soft(z/vec2(.19,.155))*smoothstep(.46,.95,e.w));
+                glint=max(glint,trust*soft(z/vec2(.19,.155))*smoothstep(.46,.95,e.w));
             }
             eye=max(eye,soft(d/vec2(.75,.37))*e.w);
             under=max(under,soft((d-vec2(0.,.32))/vec2(.73,.270)));
@@ -383,8 +400,14 @@ void main(){
     // Retain high-frequency detail of the brows, lashes, eyes and lip line.
     vec2 tx=vec2(uOutTexel.x,0.);
     vec2 ty=vec2(0.,uOutTexel.y);
-    vec3 near4=(texture(uSrc,uv+tx).rgb+texture(uSrc,uv-tx).rgb+
-                texture(uSrc,uv+ty).rgb+texture(uSrc,uv-ty).rgb)*.25;
+    vec3 east=texture(uSrc,uv+tx).rgb, west=texture(uSrc,uv-tx).rgb;
+    vec3 south=texture(uSrc,uv+ty).rgb, north=texture(uSrc,uv-ty).rgb;
+    vec3 near4=(east+west+south+north)*.25;
+    // The opposite sides of a compact spot are similar. A coherent
+    // edge across the pixel is more likely a crease, eyelash or hair.
+    float slope=max(abs(luma(east-west)),abs(luma(north-south)));
+    float gradientEdge=smoothstep(.065,.18,slope)*(1.-smoothstep(.022,.087,abs(lum-luma(near4))));
+    float delicate=max(max(eye,nose),max(under*.8,mask.b));
     if(enabled(1)){
         // Reconstruct three bands. The 4-neighbour residual contains fine
         // pores; the wider, skin-weighted ring isolates marks and redness.
@@ -398,7 +421,11 @@ void main(){
         float retain=mix(.28,.055,defect);
         vec3 band=low+middle*retain;
         float micro=clamp(lum-luma(near4),-.038,.038);
-        band+=micro*mix(.72,.14,defect);
+        // Keep measured pore contrast on clean cheeks, not the broad
+        // chroma residual from a blemish. No synthetic noise or extra taps.
+        float pores=cheek*evenness*(1.-delicate)*(1.-defect);
+        band+=micro*(mix(.72,.14,defect)+.24*pores);
+        band+=middle*.12*pores;
         float blend=amount*(1.-max(protect,hair))*(1.-nose*.75);
         float trust=support*skin*(1.-smoothstep(.003,.014,varLocal));
         if(enabled(64)){
@@ -407,7 +434,8 @@ void main(){
         }
         vec3 filtered=mix(src,band,blend);
         col=mix(col,filtered,trust);
-        col=mix(col,src,hair*amount*.74);
+        float line=gradientEdge*mix(.42,.88,delicate);
+        col=mix(col,src,max(hair*.74,line)*amount);
     }
     if(enabled(512)){
         // Suppress compact red/dark outliers only when the surrounding
@@ -415,6 +443,7 @@ void main(){
         float isolation=1.-smoothstep(.002,.011,varLocal);
         float mark=smoothstep(.014,.073,max(-diff,red*.90));
         float odds=amount*support*isolation*(1.-protect)*(1.-mask.b)*(1.-nose);
+        odds*=(1.-.94*gradientEdge)*(1.-.60*under);
         float localShadow=clamp(luma(closeMean)-lum,0.,.12);
         vec3 repair=closeMean+clamp(src-near4,vec3(-.016),vec3(.016))*.28;
         col=mix(col,repair,odds*mark*.78);
@@ -434,7 +463,9 @@ void main(){
     col+=under*amount*vec3(.020,.026,.027);
     float mid=clamp(4.*lum*(1.-lum),0.,1.);
     vec3 white=mix(vec3(.105,.193,.199),vec3(.087,.115,.148),nativeCurve);
-    col+=tone*mid*uWhiten*mix(white,vec3(.083,.119,.143),natural);
+    // Reserve channel headroom for highlights under strong warm lighting.
+    float exposure=enabled(4)?1.-.60*smoothstep(.74,.97,max(avg,max(src.r,lum))):1.;
+    col+=tone*mid*uWhiten*mix(white,vec3(.083,.119,.143),natural)*exposure;
     col+=tone*mid*cheek*uRuddy*vec3(.100,-.024,.038);
     float safeSkin=tissue*(1.-protect)*(1.-nose)*(1.-mask.b);
     float headroom=1.-smoothstep(.71,.96,lum);

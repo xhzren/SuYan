@@ -95,6 +95,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private val shots=ShotTimeline()
     private var shownShot=-1
     private val shotStats=ShotStats()
+    private var submissionMs:Float?=null
     private var guide:Guide?=null
     private var olderGuide:Guide?=null
     private lateinit var scratch:java.nio.ByteBuffer
@@ -430,7 +431,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val now=SystemClock.uptimeMillis()
                 val playing=if(inPlace)!frames.captureIdle(now) else running
                 val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
-                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats)
+                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats,submissionMs)
                 renderer.draw(debug,report,area,quad,out[shownIdx],matte,roleTexture,
                     screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f,
                     extraTexture,uploadedExtra)
@@ -450,7 +451,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         sampleRate.reset()
         if(inPlace)running=false
         debugRefresh=true;shownFaces=0;shownSkin=null;shownData=null
-        frames.reset();shots.reset();shotStats.reset();lastAnalyze=-1;displayed=-1;count=0
+        frames.reset();shots.reset();shotStats.reset();submissionMs=null;lastAnalyze=-1;displayed=-1;count=0
         guide=null;olderGuide=null
         model?.reset();pairValid=false;boosting=false
         waitUntil=-1;waiting=false
@@ -517,6 +518,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val id=epoch;val c=strength;val playerRunning=running
         val live=capture
         val next=requestedDebug
+        val timing=Diagnostic.TIMING in next
+        val started=if(timing)SystemClock.elapsedRealtimeNanos() else 0L
         val debugChanged=next!=debug
         if(debugChanged){
             if(next.active && (!debug.active || (!c.on && next.needsFaces && !debug.needsFaces))){
@@ -526,6 +529,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             if(!next.active){
                 diagnostics?.release();diagnostics=null;debugFailed=false
             }
+            if(!timing)submissionMs=null
             debug=next;debugRefresh=true
         }
         val flags=requestedEnhancements
@@ -677,6 +681,12 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         // Resolve masks after track sorting, not in detector output order.
         val skin=roleSkin?:general(0)
         paint(out[shownIdx],adjusted,valid,input,skin,general(1),target)
+        // GL thread elapsed time through submission of the beauty pass.
+        // Do not force a GPU flush, or include interpolation and the HUD.
+        if(timing && moving){
+            val ms=(SystemClock.elapsedRealtimeNanos()-started)/1_000_000f
+            submissionMs=submissionMs?.let{it+.16f*(ms-it)}?:ms
+        }
         shownFaces=if(valid)face.nf else 0
         if(analyze)shotStats.record(shot,target,valid) else shotStats.reset()
         shownSkin=if(valid)skin else null

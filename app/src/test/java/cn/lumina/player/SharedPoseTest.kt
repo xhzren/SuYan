@@ -236,4 +236,78 @@ class SharedPoseTest {
         assertTrue(Enhancement.CLEAN.enabled(Enhancement.DEFAULT))
         assertFalse(Enhancement.UPSCALE.enabled(Enhancement.DEFAULT))
     }
+
+    @Test fun lateVerifiedGapDoesNotSnapBackOrAdvanceOnRepaint(){
+        val filter=SharedPose()
+        val a=Track(face(),0,image(),.85f,.34f)
+        filter.at(1,250,listOf(a),w,h)
+        val fresh=a.copy(seen=280,strength=1f)
+        val restored=filter.at(1,280,listOf(fresh),w,h).single()
+        assertTrue(restored.strength in .46f.. .52f)
+        assertEquals(restored.strength,filter.at(1,280,listOf(fresh),w,h).single().strength,0f)
+        assertEquals(1f,filter.at(2,300,listOf(fresh),w,h).single().strength,0f)
+    }
+
+    @Test fun ambiguousCheekDoesNotDriveAnInstantZoom(){
+        val q=SharedPose()
+        val first=Track(face(),0,image(),.9f,1f)
+        q.at(1,0,listOf(first),w,h)
+        val small=first.copy(p=face(width=94f),seen=40)
+        val shown=q.at(1,40,listOf(small),w,h).single()
+        assertTrue(abs(widthOf(shown.p)/112-1)<.04f)
+        assertEquals(small.p[66],shown.p[66],0f)
+    }
+
+    @Test fun accelerationIsEvidenceOnlyAndReversalsRemainPossible(){
+        val p=face()
+        val ref=image()
+        val still=Registration.fit(p,ref,image(),true,hintX=6f,leadX=2f)!!
+        assertSame(p,still.points)
+        val moved=Registration.fit(p,ref,image(24),true,hintX=6f,leadX=2f)!!
+        assertEquals(24f,(moved.points[8]-p[8])*w,1f)
+        val back=Registration.fit(p,ref,image(-9),true,hintX=6f,leadX=2f)!!
+        assertEquals(-9f,(back.points[8]-p[8])*w,1f)
+    }
+
+    @Test fun untexturedMissCannotReturnOnRepaintInPlayerOrSharedMode(){
+        for(live in listOf(false,true)){
+            val mesh=FaceMesh(live)
+            val start=Sample(1,0,listOf(face()),guide=image())
+            assertTrue(mesh.update(start,0,w,h,look))
+            val blank=Sample(1,100,emptyList(),guide=image(kind=1))
+            assertFalse(mesh.update(blank,100,w,h,look))
+            assertFalse(mesh.update(blank,133,w,h,look,start.guide))
+        }
+    }
+
+    @Test fun continuousEvidenceEasesTheGapWithoutExtendingItsDeadline(){
+        val mesh=FaceMesh(true)
+        val ref=image()
+        val frame=Sample(1,0,listOf(face()),guide=ref)
+        assertTrue(mesh.update(frame,0,w,h,look))
+        var last=1f
+        for(i in 1..10){
+            val time=33L*i
+            val gap=frame.copy(time=time,faces=emptyList(),guide=image())
+            assertTrue(mesh.update(gap,time,w,h,look))
+            val f=mesh.pose[13]
+            assertTrue("time=$time, f=$f",f<=last+.0001f)
+            if(i==8)assertTrue(f>.70f)
+            last=f
+        }
+        assertFalse(mesh.update(frame.copy(time=345,faces=emptyList()),345,w,h,look))
+    }
+
+    @Test fun droppingLocalQuorumCannotCancelTheWholeBoostInOneFrame(){
+        val filter=SharedPose()
+        val ref=image()
+        val track=Track(face(),0,ref,.9f,1f)
+        filter.at(1,233,listOf(track.copy(strength=.94f)),w,h)
+        filter.begin(1,266)
+        val accepted=filter.project(track,266,image(),Estimate(track.p,18f,0f),true,.37f)!!
+        assertTrue(accepted.strength in .64f.. .69f)
+        assertNull(filter.project(track,266,image(kind=1),Estimate(track.p,18f,0f),true,.37f))
+        val end=filter.project(track,266,image(),Estimate(track.p,18f,0f),true,.01f)!!
+        assertTrue(end.strength<.02f)
+    }
 }

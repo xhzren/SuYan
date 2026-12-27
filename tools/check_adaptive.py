@@ -97,3 +97,20 @@ def contrast(arr):
 assert contrast(cleaned) < contrast(original), (contrast(cleaned), contrast(original))
 assert np.array_equal(cleaned[88, 23], original[88, 23])
 print("Two independent segmentation masks, geometry invariance and blemish attenuation passed")
+
+# A pitch correction must follow the chin only. A turn should protect the
+# compressed far eye without weakening the visible eye on the opposite side.
+image[:] = np.uint8(np.array([96, 129, 173]) + ((x*7 + y*11) % 51)[:, :, None])
+adaptive[:4] = 1.
+adaptive[4:6] = 0.
+straight = render(64)
+adaptive[4] = 1.
+turned = render(64)
+assert np.array_equal(straight[35:64, 65:94], turned[35:64, 65:94])
+assert np.any(straight[35:64, 160:190] != turned[35:64, 160:190])
+adaptive[4:6] = [0., 1.]
+nodded = render(64)
+assert np.array_equal(straight[:68], nodded[:68])
+assert np.any(straight[105:] != nodded[105:])
+assert np.array_equal(render(895, 0), image)
+print("Far eye, near eye, chin and zero-strength pose checks passed")

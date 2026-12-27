@@ -94,4 +94,23 @@ class SceneBoundaryTest {
             assertTrue(calls.any{it?.turn==1})
         }
     }
+
+    @Test fun coverageCountsOnlyUniquePresentationsAfterFirstLock(){
+        val q=ShotStats()
+        q.record(3,10,false)
+        assertNull(q.emptyPercent)
+        q.record(3,10,true)
+        q.record(3,40,false)
+        repeat(3){q.record(3,40,true)}
+        assertEquals(50f,q.emptyPercent!!,0f)
+        assertNull(q.recoveryMs)
+        assertTrue("等待中" in q.coverage())
+        q.record(3,73,false);q.record(3,106,true)
+        assertEquals(66L,q.recoveryMs)
+        assertEquals(50f,q.emptyPercent!!,0f)
+        q.record(4,150,false)
+        assertNull(q.recoveryMs)
+        assertNull(q.emptyPercent)
+        assertEquals(1,q.cuts)
+    }
 }

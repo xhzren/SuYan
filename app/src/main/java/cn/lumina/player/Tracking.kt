@@ -12,7 +12,7 @@ internal data class Track(
     val identity:Any=Any(), val reliableScale:Boolean=true,
     val anchor:ProfileAnchor?=null, val detail:Float=1f,
     val template:FaceTemplate?=null, val vx:Float=0f, val vy:Float=0f,
-    val slot:SkinSlot?=null
+    val slot:SkinSlot?=null, val ax:Float=0f, val ay:Float=0f
 )
 
 // This state advances only on a detector result. Repainting a paused frame,
@@ -109,7 +109,8 @@ internal class Tracking(private val requireFace:Boolean=false) {
         if(to==null || from===to)return null
         val dt=(time-t.seen).coerceIn(0L,105L)
         return Registration.fit(t.p,from,to,shared=requireFace,translationOnly=t.strength<.6f,
-            hintX=t.vx*dt*from.w,hintY=t.vy*dt*from.h)
+            hintX=t.vx*dt*from.w,hintY=t.vy*dt*from.h,
+            leadX=t.ax*dt*dt*.5f*from.w,leadY=t.ay*dt*dt*.5f*from.h)
     }
     private fun envelope(t:Track,now:Long):Float {
         val fade=if(requireFace)190 else 165
@@ -233,9 +234,16 @@ internal class Tracking(private val requireFace:Boolean=false) {
             val measured=fit!=null && fit.error<16 && s.time-t.seen<=110 && t.detail==1f
             fun velocity(k:Int,last:Float)=if(measured)
                 (points[k]-t.p[k])*.76f/dt+last*.24f else 0f
+            val vx=velocity(8,t.vx);val vy=velocity(9,t.vy)
+            // Use acceleration only after two consecutive, consistent steps.
+            // This is a second search seed, never a displacement on its own.
+            val steady=measured && dt>=16 && old?.time==t.seen &&
+                vx*t.vx*w*w+vy*t.vy*h*h>0f
+            val ax=if(steady)(vx-t.vx)/dt else 0f
+            val ay=if(steady)(vy-t.vy)/dt else 0f
             next.add(Track(points,s.time,s.guide,t.angleGain+angleK*(front-t.angleGain),confidence,t.identity,
                 anchor=anchor,detail=min(1f,t.detail+dt/220f),template=t.template,
-                vx=velocity(8,t.vx),vy=velocity(9,t.vy),slot=slot))
+                vx=vx,vy=vy,slot=slot,ax=ax,ay=ay))
         }
         // A selected role produces at most one mesh. Do not composite the
         // previous location as a second face after a sudden movement.
@@ -271,13 +279,15 @@ internal class Tracking(private val requireFace:Boolean=false) {
         if(s!==current)advance(s,w,h)
         display.begin(s.epoch,pts)
         val visible=ArrayList<Track>(2)
+        fun needsVerification(t:Track)=requireFace || t.anchor!=null ||
+            (t.seen<s.time && target!=null && t.guide!=null)
         for(t in tracks){
             if(pts<t.seen || pts-t.seen>=lifetime)continue
             val motion=predict(t,target,pts)
             val f=envelope(t,pts)
             if(f<=0f)continue
-            if(requireFace || t.anchor!=null){
-                val missing=t.seen<s.time
+            val missing=t.seen<s.time
+            if(needsVerification(t)){
                 if(missing || (target!=null && t.guide!==target)){
                     display.project(t,pts,target,motion,missing,f)?.let{visible.add(it)}
                 }else visible.add(t)
@@ -296,9 +306,9 @@ internal class Tracking(private val requireFace:Boolean=false) {
             }
         }
         // Do not revive a rejected optical match after a scene change.
-        // The player retains its normal timeout for unanchored tracks.
+        // A player without an image guide still uses its normal timeout.
         tracks=tracks.filter { old ->
-            (!requireFace && old.anchor==null) || visible.any{it.identity===old.identity}
+            !needsVerification(old) || visible.any{it.identity===old.identity}
         }
         return display.frame(visible,w,h)
     }

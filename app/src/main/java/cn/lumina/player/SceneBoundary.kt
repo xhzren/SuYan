@@ -71,13 +71,44 @@ internal class ShotStats {
     var firstFace:Long?=null
         private set
 
-    fun reset(){shot=-1;cuts=0;firstFace=null}
+    private var last=-1L
+    private var gapStart=-1L
+    private var frames=0L
+    private var empty=0L
+    var recoveryMs:Long?=null
+        private set
+    val emptyPercent:Float? get()=if(frames==0L)null else 100f*empty/frames
+
+    private fun clearCoverage(){
+        last=-1L;gapStart=-1L;frames=0L;empty=0L;recoveryMs=null
+    }
+    fun reset(){shot=-1;cuts=0;firstFace=null;clearCoverage()}
     fun record(id:Int,time:Long,visible:Boolean){
         if(shot!=id){
             if(shot!=-1)cuts++
-            shot=id;start=time;firstFace=null
+            shot=id;start=time;firstFace=null;clearCoverage()
         }
-        if(visible && firstFace==null)firstFace=(time-start).coerceAtLeast(0)
+        // Count the first presentation of each video timestamp after lock.
+        // A late repaint can acquire the initial face, but never rewrite
+        // a gap that viewers already saw, or advance the video clock.
+        if(firstFace==null){
+            if(!visible)return
+            firstFace=(time-start).coerceAtLeast(0)
+        }
+        if(time<=last)return
+        last=time;frames++
+        if(!visible){
+            empty++
+            if(gapStart<0)gapStart=time
+        }else if(gapStart>=0){
+            recoveryMs=time-gapStart
+            gapStart=-1
+        }
+    }
+    fun coverage():String{
+        val rate=emptyPercent?.let{java.lang.String.format(java.util.Locale.ROOT,"%.1f%%",it)}?:"—"
+        val restored=if(gapStart>=0)"等待中" else recoveryMs?.let{"$it ms"}?:"—"
+        return "无网格 $rate   ·   恢复 $restored"
     }
     fun line()="切镜 $cuts 次   ·   首次跟踪 ${firstFace?.let{"$it ms"}?:"—"}"
 }

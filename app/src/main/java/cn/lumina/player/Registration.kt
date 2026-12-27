@@ -51,6 +51,17 @@ data class Estimate(val points:FloatArray,val error:Float,val travel:Float)
 // last accepted detection, never from an already extrapolated frame. Moving
 // everything together prevents an old nose and a new jaw on a rapid zoom.
 object Registration {
+    // The GL, detection and role threads can fit different faces at once.
+    // Reuse only the search lattice. Returned points never alias this scratch.
+    private class Lattice{
+        val x=FloatArray(195)
+        val y=FloatArray(195)
+        val samples=IntArray(195)
+    }
+    private val lattice=object:ThreadLocal<Lattice>(){
+        override fun initialValue()=Lattice()
+    }
+
     // Shift the sampling lattice, never the warp, when the nose approaches
     // an edge. Cap the shift to avoid following background after an exit.
     private fun inset(x:Float,n:Int,width:Float):Float {
@@ -138,13 +149,14 @@ object Registration {
     }
 
     fun fit(p:FloatArray,src:Guide,dst:Guide,shared:Boolean=false,translationOnly:Boolean=false,
-            hintX:Float=0f,hintY:Float=0f):Estimate? {
+            hintX:Float=0f,hintY:Float=0f,leadX:Float=0f,leadY:Float=0f):Estimate? {
         val w=src.w;val h=src.h
         if(w!=dst.w || h!=dst.h || w<10 || h<10)return null
         val cx=p[8]*w-.5f;val cy=p[9]*h-.5f
         val size=hypot((p[468]-p[908])*w,(p[469]-p[909])*h)
         if(size<7f || size>max(w,h)*2)return null
-        val x=FloatArray(195);val y=FloatArray(195);val g=IntArray(195)
+        val grid=requireNotNull(lattice.get())
+        val x=grid.x;val y=grid.y;val g=grid.samples
         var n=0
         val gridX=cx+inset(cx,w,size);val gridY=cy+inset(cy,h,size)
         // Concentrate the search on internal features. Exclude black bars.
@@ -197,7 +209,13 @@ object Registration {
         probe(0f,0f,1f,0f,true)
         if(best<1.6f)return Estimate(p,best,0f)
         val initial=best
-        if(initial>7f){
+        // Test a bounded accelerated translation before the 490 coarse
+        // probes. Skip them only on a close full-resolution match.
+        val accelerated=initial>5f && !translationOnly &&
+            hypot(leadX,leadY) in .006f*size.. .09f*size &&
+            hypot(hintX+leadX,hintY+leadY) in .035f*size.. .55f*size
+        if(accelerated)probe(hintX+leadX,hintY+leadY,1f,0f,true)
+        if(initial>7f && best>3.2f){
             best=Float.MAX_VALUE
             val step=max(1f,.057f*size)
             // Always include identity and both directions of zoom.
@@ -214,6 +232,7 @@ object Registration {
         val sx=dx;val sy=dy;val sz=scale
         best=initial;mismatch=initial;dx=0f;dy=0f;scale=1f
         probe(sx,sy,sz,0f,true)
+        if(accelerated)probe(hintX+leadX,hintY+leadY,1f,0f,true)
         // A velocity hint is just another candidate. Score it against this
         // frame at full precision, and retain the ordinary search on reversals.
         if(initial>5f && hypot(hintX,hintY) in .035f*size.. .55f*size){

@@ -66,11 +66,16 @@ internal class SharedPose {
             val width=hypot((p[468]-p[908])*src.w,(p[469]-p[909])*src.h)
             if(margin(p)<.14f*width && margin(p)<margin(face.p)-.09f*width)return null
         }
-        // Never renew the detection or role deadline on local evidence.
-        // For a partially visible face, the global patch can have too few
-        // samples. Fall back to independent cheek/eye patches for <=110 ms.
-        if(support<.72f && time-face.seen in 1L..110L && match.error<18f &&
-            Registration.localEvidence(face.p,match.points,src,target))support=.72f
+        // A moving mouth can decorrelate the whole patch while the eyes
+        // and cheeks still match. Longer gaps need direct evidence against
+        // the detector frame, never a chain of relayed estimates.
+        val age=time-face.seen
+        val brief=age in 1L..110L
+        val gap=missing && age>110 && match===motion && match.travel<.21f
+        val verified=(brief && support<.72f || gap) && match.error<18f &&
+            ((gap && support>.85f && match.error<11f) ||
+                Registration.localEvidence(face.p,match.points,src,target))
+        if(verified)support=max(support,.72f)
         if(!missing && time-face.seen in 1L..90L && (support<.62f || match.error>18f || (match.travel>.08f && support<.83f))){
             val local=Registration.recover(face.p,src,target)
             if(local!=null){
@@ -87,7 +92,25 @@ internal class SharedPose {
         val stable=if(!missing && time-face.seen<=90 && last!=null && support>=.52f &&
             match.error<22f && time-priorTime in 1L..80L)
             max(confidence,last.strength-(time-priorTime)*.002f) else confidence
-        return face.copy(p=match.points,strength=strength*stable,
+        // Ease only the middle of a verified fade. Its endpoint and the
+        // maximum lifetime are unchanged, including for paused redraws.
+        val recent=last?.takeIf{missing && it.seen==face.seen && time-priorTime in 1L..70L}
+        val hold=if(gap && verified && strength>0f){
+            val fraction=(strength/face.strength).coerceIn(0f,1f)
+            val lost=1f-fraction
+            // With uninterrupted pixel support, 1 - (1-f)^3. Otherwise
+            // leave more room to fade on sparse or uncertain observations.
+            val ease=if(recent!=null)1f+lost else .66f
+            strength*(1f+ease*lost)
+        }else strength
+        // A blink can break only the strict local quorum. For a still
+        // accepted match, release the prior boost over multiple frames.
+        // The original envelope caps this floor and still goes to zero.
+        val level=if(recent!=null && age>110 && stable>=.90f){
+            val floor=min(1.85f*strength,recent.strength-(time-priorTime)*.0085f)
+            max(hold,floor)
+        }else hold
+        return face.copy(p=match.points,strength=level*stable,
             reliableScale=support>.91f && match.error<7f)
     }
 
@@ -130,9 +153,12 @@ internal class SharedPose {
         val zoom=if(detected || now.reliableScale)
             agreement*((abs(common-1f)-threshold)/.075f).coerceIn(0f,1f) else 0f
         fun correction(r:Float):Float {
-            val step=((r-1f)*dt/(dt+78f)).coerceIn(-.00105f*dt,.00105f*dt)
-            // Bound the mask displacement even on a sudden real zoom.
-            val limit=.18f-.09f*resolution
+            // One hidden cheek can jump independently of the eyes. Give
+            // inconsistent measurements more damping and correction room.
+            val uncertain=(1f-agreement)*(1f-zoom)
+            val rate=.00105f-.00039f*uncertain
+            val step=((r-1f)*dt/(dt+78f+66f*uncertain)).coerceIn(-rate*dt,rate*dt)
+            val limit=.18f-.09f*resolution*(1f-uncertain)
             return ((1f+step+(r-1f-step)*zoom)/r).coerceIn(1f-limit,1f+limit)
         }
         val sx=correction(rx);val sy=correction(ry)
@@ -149,6 +175,9 @@ internal class SharedPose {
         }
         val change=(now.angleGain-old.angleGain)*dt/(dt+62f)
         val gain=old.angleGain+change.coerceIn(-.0024f*dt,.0021f*dt)
-        return now.copy(p=a,angleGain=gain)
+        // Reacquisition must not undo a multi-frame fade in one frame.
+        // This is display-only and never extends a disappearing track.
+        val strength=min(now.strength,old.strength+dt*.0055f)
+        return now.copy(p=a,angleGain=gain,strength=strength)
     }
 }

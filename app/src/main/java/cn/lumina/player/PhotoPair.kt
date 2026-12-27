@@ -66,13 +66,22 @@ internal class RolePoseFilter {
     private var token:Any?=null
     private var time=-1L
     private var pose=ViewPose(0f,0f)
+    private var previous=pose
     fun observe(id:Any,pts:Long,current:ViewPose):ViewPose {
         val dt=pts-time
-        if(id!==token || dt !in 0..300)pose=current
-        else if(dt>0){
-            val k=dt/(dt+100f)
-            fun step(a:Float,b:Float)=a+(b-a).coerceIn(-.72f,.72f)*k
-            pose=ViewPose(step(pose.side,current.side),step(pose.pitch,current.pitch))
+        if(id!==token || dt !in 0..300){
+            pose=current;previous=current
+        }else if(dt>0){
+            // A single errant landmark cannot immediately switch the pose
+            // weights. Speed up only on two observations in the same direction.
+            fun step(a:Float,b:Float,last:Float):Float{
+                val delta=b-a
+                val consistent=if((last-a)*delta>0f)min(abs(last-a),abs(delta)) else 0f
+                val follow=((consistent-.08f)/.34f).coerceIn(0f,1f)
+                return a+delta.coerceIn(-.72f,.72f)*dt/(dt+100f-53f*follow)
+            }
+            pose=ViewPose(step(pose.side,current.side,previous.side),step(pose.pitch,current.pitch,previous.pitch))
+            previous=current
         }
         time=pts;token=id
         return pose

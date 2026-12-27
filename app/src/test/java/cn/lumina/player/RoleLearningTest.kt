@@ -167,4 +167,19 @@ class RoleLearningTest {
         assertThrows(IllegalArgumentException::class.java){p.copy(pose=ViewPose(Float.NaN,0f))}
         assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(bytes+byteArrayOf(0))}
     }
+
+    @Test fun confirmedTurnCatchesUpFasterThanAnIsolatedPoseJump(){
+        val filter=RolePoseFilter()
+        val token=Any()
+        val start=ViewPose(0f,0f)
+        val turn=ViewPose(1f,-1f)
+        filter.observe(token,0,start)
+        val first=filter.observe(token,40,turn)
+        assertTrue(first.side in .19f.. .22f)
+        val second=filter.observe(token,80,turn)
+        assertTrue(second.side-first.side>.30f)
+        assertEquals(-second.side,second.pitch,1e-5f)
+        assertEquals(second,filter.observe(token,80,start))
+        assertEquals(start,filter.observe(Any(),120,start))
+    }
 }
