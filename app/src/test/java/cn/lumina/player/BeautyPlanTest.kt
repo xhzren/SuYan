@@ -132,18 +132,45 @@ class BeautyPlanTest {
         bytes[bytes.lastIndex]=127
         assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(bytes)}
     }
-    @Test fun storedPlanStillRespectsPairsTargetsOffsetsAndZeroStrength(){
+    @Test fun storedPlanStillRespectsPairsTargetsAndZeroStrength(){
         val selected=choices.first()
         val t=TargetPhoto(info(),ViewKind.FRONT,Proportions(.78f,.78f,.19f,.21f),.61f,.01f,.1f,.2f)
         val pair=PhotoPair(t,t.copy(info=info(),light=.8f),ViewPose(0f,0f))
-        val tuning=RoleTuning(listOf(0,0,0,0,0,8))
-        val custom=role.copy(plans=RolePlans(selected),tuning=tuning,targets=listOf(t),pairs=listOf(pair))
+        val custom=role.copy(plans=RolePlans(selected),targets=listOf(t),pairs=listOf(pair))
         val actual=custom.personalize(base)
-        assertEquals(tuning.apply(selected.look,photos,listOf(t),listOf(pair)),actual)
+        assertEquals(custom.copy(plans=RolePlans()).personalize(selected.look),actual)
         assertTrue(actual.light>selected.look.light)
         assertTrue(actual.smooth>selected.look.smooth)
-        assertEquals(.08f,actual.detail-selected.look.detail,.00001f)
+        assertEquals(selected.look.detail,actual.detail,0f)
         assertTrue(Controls(actual,amount=0).effective.values().all{it==0f})
+    }
+    @Test fun oldSlidersCannotOverrideTheDraftOrSavedPlanAfterUpgrade(){
+        val t=TargetPhoto(info(),ViewKind.FRONT,Proportions(.78f,.78f,.19f,.21f),.61f,.01f,.1f,.2f)
+        val pair=PhotoPair(t,t.copy(info=info(),light=.8f),ViewPose(0f,0f))
+        val plan=choices.first().edit(3,27)
+        val saved=role.copy(plans=RolePlans(plan).toggle(choices.last()),targets=listOf(t),pairs=listOf(pair))
+        val book=Catalog(listOf(saved,role.copy(id="2")),saved.id)
+        val canonical=RoleCodec.encode(book)
+        val bytes=canonical.copyOf()
+        val start=java.io.DataInputStream(bytes.inputStream()).use{d->
+            val version=d.readInt()
+            d.readUTF();d.readInt() // selection, role count
+            d.readUTF();d.readUTF();d.skipBytes(d.readInt()) // first role and cover
+            repeat(d.readInt()){RoleCodec.readReference(d,version)}
+            bytes.size-d.available()
+        }
+        // Old custom offsets and all four reference sliders disabled.
+        byteArrayOf(-50,50,-12,25,0,12,0,0,0,0).copyInto(bytes,start)
+        val loaded=RoleCodec.decode(bytes)
+        val current=loaded.current!!
+        assertEquals(saved.plans,current.plans)
+        assertEquals(book.pictures,loaded.pictures)
+        assertEquals(saved.personalize(base),current.personalize(base))
+        assertEquals(saved.personalize(base),current.copy(plans=RolePlans()).personalize(plan.look))
+        assertSame(base,loaded.roles.last().personalize(base))
+        assertArrayEquals(canonical,RoleCodec.encode(loaded))
+        bytes[start+9]=101
+        assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(bytes)}
     }
     @Test fun planDoesNotAmplifyAdaptiveFitOrChangeTrackingInSplitView(){
         val a=choices.first().look

@@ -140,13 +140,11 @@ class RoleLearningTest {
         assertEquals(right,filter.observe(Any(),510,right))
     }
 
-    @Test fun smartFallbackAndOptOutKeepTheBaseRecipeAndIdentity(){
+    @Test fun removingPairsRestoresBaseWithoutChangingIdentity(){
         val trained=role.copy(pairs=listOf(pair()))
         assertSame(base,trained.copy(pairs=emptyList()).personalize(base,left))
-        val disabled=trained.copy(tuning=RoleTuning(guidance=List(4){0}))
-        assertSame(base,disabled.personalize(base,right))
-        val manual=trained.copy(pairs=emptyList(),tuning=RoleTuning(listOf(0,0,20,0,0,0)))
-        assertTrue(manual.personalize(base,left).slim<manual.personalize(base,front).slim)
+        assertTrue(trained.personalize(base,front).slim>base.slim)
+        assertTrue(trained.personalize(base,left).slim<trained.personalize(base,front).slim)
         assertEquals(0f,trained.score(vector(5)),0f)
     }
 

@@ -30,7 +30,7 @@ internal data class PlanClip(val source:VideoSource,val range:ClipPlan){
 }
 
 // One decoder and one identification pass for both halves, including video.
-// The private role has all user tuning but no saved plan overriding the draft.
+// The private role keeps targets and pairs but has no saved plan overriding the draft.
 internal class PlanViewer(ctx:Context,role:Role,private val error:(String)->Unit):FrameLayout(ctx){
     private val book=Catalog(listOf(role.copy(plans=RolePlans())),role.id)
     private var player:ExoPlayer?=null

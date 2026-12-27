@@ -46,7 +46,7 @@ internal data class TargetPhoto(val info:PhotoInfo,val view:ViewKind,val shape:P
 }
 
 // Precompute the parts that depend only on the enrolled images. Playback
-// still applies the current style, pose and manual controls on every update.
+// still applies the current style and pose on every update.
 internal class TargetGuide(identity:List<ReferenceFace>,targets:List<TargetPhoto>){
     private val shifts=FloatArray(Knob.entries.size)
     private val levels=FloatArray(Knob.entries.size){Float.NaN}
@@ -75,25 +75,9 @@ internal class TargetGuide(identity:List<ReferenceFace>,targets:List<TargetPhoto
     }
 }
 
-internal data class RoleTuning(
-    val offsets:List<Int> = List(6){0},
-    val guidance:List<Int> = listOf(65,60,65,50)
-){
-    companion object {
-        val knobs=listOf(Knob.SMOOTH,Knob.LIGHT,Knob.SLIM,Knob.EYES,Knob.NOSE,Knob.DETAIL)
-        val labels=listOf("脸型参考","五官参考","肤质参考","光影参考")
-    }
-    init{
-        require(offsets.size==knobs.size && offsets.all{it in -50..50})
-        require(guidance.size==labels.size && guidance.all{it in 0..100})
-    }
-
-    fun apply(base:Look,identity:List<ReferenceFace>,targets:List<TargetPhoto>,
-              pairs:List<PhotoPair> = emptyList(),pose:ViewPose=ViewPose(0f,0f)):Look =
-        apply(base,if(targets.isEmpty())null else TargetGuide(identity,targets),pairs,pose)
-
+internal object RoleGuidance {
     fun apply(base:Look,target:TargetGuide?,pairs:List<PhotoPair>,pose:ViewPose):Look {
-        if(offsets.all{it==0} && ((target==null && pairs.isEmpty()) || guidance.all{it==0}))return base
+        if(target==null && pairs.isEmpty())return base
         val v=base.values()
         // Only reduce the role-specific geometry. The common style, the
         // adaptive renderer and the user's total-strength slider stay intact.
@@ -107,15 +91,13 @@ internal data class RoleTuning(
         }
         val weights=FloatArray(pairs.size){pairs[it].weight(pose)}
         for(knob in Knob.entries){
-            val group=when(knob){
-                Knob.SLIM,Knob.JAW->0
-                Knob.EYES,Knob.NOSE->1
-                Knob.SMOOTH,Knob.RED->2
-                Knob.LIGHT,Knob.CIRCLES->3
-                Knob.CONTOUR->if(base.makeup.contour==ContourStyle.NONE)continue else 3
+            val strength=when(knob){
+                Knob.SLIM,Knob.JAW,Knob.SMOOTH,Knob.RED->65
+                Knob.EYES,Knob.NOSE->60
+                Knob.LIGHT,Knob.CIRCLES->50
+                Knob.CONTOUR->if(base.makeup.contour==ContourStyle.NONE)continue else 50
                 else->continue
             }
-            if(guidance[group]==0)continue
             val k=knob.ordinal
             val ordinary=target?.delta(k,v[k])?:0f
             // A lighting-only pair must not cancel the target's shape.
@@ -129,9 +111,8 @@ internal data class RoleTuning(
                 confidence=max(confidence,evidence)
             }
             val correction=if(norm>0f)ordinary+(sum/norm-ordinary)*confidence else ordinary
-            add(knob,correction*guidance[group]*.01f)
+            add(knob,correction*strength*.01f)
         }
-        for((i,knob) in knobs.withIndex())add(knob,offsets[i]*.01f)
         return Look.from(v,base.finish,base.makeup)
     }
 }

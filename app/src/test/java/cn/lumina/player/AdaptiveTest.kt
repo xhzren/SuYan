@@ -55,13 +55,12 @@ class AdaptiveTest {
         assertTrue(p.gains(true,true)[2]<p.gains(true,false)[2])
         assertFalse(Enhancement.UPSCALE.enabled(Enhancement.DEFAULT))
     }
-    @Test fun noTargetKeepsTheFullLookAndAdjustmentsAreLocal(){
+    @Test fun noTargetKeepsTheFullLookAndReferencesAreLocal(){
         val base=Look()
         assertSame(base,role.personalize(base))
-        val other=role.copy(id="two",tuning=RoleTuning(listOf(-50,50,0,0,0,0)))
+        val other=role.copy(id="two",targets=listOf(target()))
         val look=other.personalize(base)
-        assertEquals((base.smooth-.5f).coerceAtLeast(0f),look.smooth,.0001f)
-        assertEquals((base.light+.5f).coerceAtMost(1f),look.light,.0001f)
+        assertNotEquals(base,look)
         assertSame(base,role.personalize(base))
         assertTrue(Controls(look,amount=0).effective.values().all{it==0f})
     }
@@ -72,40 +71,35 @@ class AdaptiveTest {
         assertEquals(55f/255f,t.warmth,.0001f)
         val base=Look.from(FloatArray(30){.45f})
         val aim=t.copy(shape=t.shape.copy(width=.6f,eyes=.27f))
-        fun adjust(vararg levels:Int)=RoleTuning(guidance=levels.toList()).apply(base,role.photos,listOf(aim))
-        assertSame(base,adjust(0,0,0,0))
-        assertEquals(.69f,adjust(100,0,0,0).slim,.0001f)
-        assertEquals(.69f,adjust(0,100,0,0).eyes,.0001f)
-        assertEquals(.73f,adjust(0,0,100,0).smooth,.0001f)
-        assertEquals(base.light,adjust(100,100,100,0).light,0f)
-        assertTrue(adjust(0,0,0,100).light>base.light)
+        val look=role.copy(targets=listOf(aim)).personalize(base)
+        assertEquals(.45f+.24f*.65f,look.slim,.0001f)
+        assertEquals(.45f+.24f*.60f,look.eyes,.0001f)
+        assertEquals(.45f+.28f*.65f,look.smooth,.0001f)
+        assertEquals(.45f+((t.light-.4f)*1.8f-.45f)*.5f,look.light,.0001f)
         assertThrows(PhotoProblem::class.java){
             TargetPhoto.measure(info(),ViewKind.FRONT,photo.xyz,PhotoFace(face(),xyz(face()))){_,_->0}
         }
     }
     @Test fun v4RoundTripDoesNotEnrollTargets(){
         val target=target()
-        val tuning=RoleTuning(listOf(-50,50,-12,25,0,12),listOf(100,0,36,70))
-        val next=role.copy(tuning=tuning,targets=listOf(target))
+        val next=role.copy(targets=listOf(target))
         val book=Catalog(listOf(next),next.id)
         val bytes=RoleCodec.encode(book)
         val v4=bytes.copyOf(bytes.size-1).apply{this[3]=4}
         val legacy=RoleCodec.decode(v4)
         assertEquals(listOf(target),legacy.current!!.targets)
-        assertEquals(tuning,legacy.current!!.tuning)
+        assertEquals(next.personalize(Look()),legacy.current!!.personalize(Look()))
         val copy=RoleCodec.decode(RoleCodec.encode(legacy))
         assertEquals(book.pictures,copy.pictures)
         assertEquals(2,book.pictures.size)
         val current=copy.current!!
         assertEquals(1,current.photos.size)
-        assertEquals(tuning,current.tuning)
         assertEquals(listOf(target),current.targets)
         assertEquals(1f,current.score(photo.vector),.0001f)
         assertEquals(1,copy.save(current.copy(targets=emptyList()),false).pictures.size)
         assertTrue(copy.remove(current).pictures.isEmpty())
         assertThrows(IllegalArgumentException::class.java){next.copy(targets=List(4){target})}
         assertThrows(IllegalArgumentException::class.java){target.copy(light=Float.NaN)}
-        assertThrows(IllegalArgumentException::class.java){tuning.copy(guidance=listOf(0,0,0,101))}
     }
 
     @Test fun videoSearchRetriesWholeFramesAndProjectsBack(){

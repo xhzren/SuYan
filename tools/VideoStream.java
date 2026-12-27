@@ -118,9 +118,9 @@ public class VideoStream {
             if (first.isEmpty()) for (VideoCandidate c : picked) first.add(c.getRef());
         }
         if (compare) {
-            Role role=new Role("sample","sample",new byte[]{1},first,new RoleTuning(),List.of(),List.of());
+            Role role=new Role("sample","sample",new byte[]{1},first);
             PhotoPair learned=PhotoPair.Companion.learn(role,pair.get(0),pair.get(1));
-            Role next=role.copy(role.getId(),role.getName(),role.getCover(),first,role.getTuning(),List.of(),List.of(learned),role.getPlans());
+            Role next=role.copy(role.getId(),role.getName(),role.getCover(),first,List.of(),List.of(learned),role.getPlans());
             Catalog book=new Catalog(List.of(next),next.getId());
             Role restored=RoleCodec.INSTANCE.decode(RoleCodec.INSTANCE.encode(book)).getCurrent();
             Look base=new Look();

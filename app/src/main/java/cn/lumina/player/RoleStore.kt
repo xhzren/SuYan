@@ -101,8 +101,8 @@ internal object RoleCodec {
                 d.writeInt(role.cover.size);d.write(role.cover)
                 d.writeInt(role.photos.size)
                 role.photos.forEach{writeReference(d,it,version)}
-                role.tuning.offsets.forEach{d.writeByte(it)}
-                role.tuning.guidance.forEach{d.writeByte(it)}
+                // Keep the v4–7 record layout readable by older clients.
+                d.write(byteArrayOf(0,0,0,0,0,0,65,60,65,50))
                 d.writeByte(role.targets.size)
                 role.targets.forEach{d.measurement(it)}
                 d.writeByte(role.pairs.size)
@@ -133,7 +133,9 @@ internal object RoleCodec {
                 readReference(d,version)
             }
             if(version<=3)Role(id,name,cover,photos) else {
-                val tuning=RoleTuning(List(6){d.readByte().toInt()},List(4){d.readUnsignedByte()})
+                // Validate and discard the retired offsets and reference sliders.
+                repeat(6){require(d.readByte().toInt() in -50..50)}
+                repeat(4){require(d.readUnsignedByte()<=100)}
                 val targets=List(d.readUnsignedByte().also{require(it<=MAX_TARGETS)}){d.measurement()}
                 val pairs=if(version<5)emptyList() else List(d.readUnsignedByte().also{require(it<=MAX_PAIRS)}){
                     PhotoPair(d.measurement(),d.measurement(),ViewPose(d.readFloat(),d.readFloat()))
@@ -143,7 +145,7 @@ internal object RoleCodec {
                     val stored=if(state==0)null else d.plan()
                     RolePlans(stored,List(d.readUnsignedByte().also{require(it<=RolePlans.LIMIT)}){d.plan()},state==1)
                 }
-                Role(id,name,cover,photos,tuning,targets,pairs,plans)
+                Role(id,name,cover,photos,targets,pairs,plans)
             }
         }
         require(d.available()==0)

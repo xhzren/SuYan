@@ -3,7 +3,7 @@ package cn.lumina.player
 import kotlin.math.*
 
 // Stable storage order, independent of the order of the player sliders.
-// A plan replaces the base recipe only. The role's offsets, target guidance
+// A plan replaces the base recipe only. Target and pair guidance
 // and the playback strength are still applied downstream.
 internal enum class PlanStyle(val title:String,val hint:String,val finish:Finish,val contour:ContourStyle,
                               val baseline:List<Int>){

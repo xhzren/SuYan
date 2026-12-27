@@ -77,7 +77,7 @@ class PlanActivity:Activity(){
             index=index.coerceIn(role.photos.indices)
             generate()
         }else if(next!==role){
-            if(next.photos!==role.photos || next.tuning!=role.tuning || next.targets!=role.targets || next.pairs!=role.pairs){
+            if(next.photos!==role.photos || next.targets!=role.targets || next.pairs!=role.pairs){
                 toast("参考资料已变化，请重新打开方案")
                 finish()
             }else{role=next;if(viewer!=null)refresh()}
@@ -319,7 +319,7 @@ class PlanActivity:Activity(){
             (if(analysis.shapeConfidence<.55f)"\n角度或清晰度有限，已降低脸型调整。" else "")+
             (if(analysis.skinCount==0)"\n肤质采样不足，使用基础肤质参数。" else ""))
         fields.gap(10)
-        note("按总强度 100 预览，叠加专属调节和参考引导。选用后替代该角色的基础风格，播放总强度仍可调。")
+        note("预览强度为 100，已计入目标照和配对学习的影响。选用后替代该角色的基础风格，播放时仍可调总强度。")
         for((k,key) in BeautyPlan.keys.withIndex()){
             val line=fields.put(row(),F,48)
             line.put(label(current.look.label(key),13,paper),72,40)

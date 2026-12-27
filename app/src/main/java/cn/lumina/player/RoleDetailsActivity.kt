@@ -64,8 +64,6 @@ class RoleDetailsActivity:Activity(){
         val bar=page.put(row(),F,58)
         bar.put(symbol("back","返回角色库").tap{finish()},48,48)
         bar.put(label(role.name,20,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,48,1f)
-        bar.put(label("专属调节",13,accent,true).tap(plum,18){tune(book,role)},88,38)
-        bar.gap(12)
         val nav=page.put(row(),F,52)
         fun step(offset:Int,title:String){
             val next=index+offset
@@ -183,7 +181,6 @@ class RoleDetailsActivity:Activity(){
             stat("脸型模板",if(angles==0)"旧参考" else "${role.photos.size} 张 · $angles 个角度")
             stat("美颜参考",when{
                 role.plans.enabled->requireNotNull(role.plans.selected).style.title
-                role.tuning.guidance.all{it==0}->"通用智能"
                 role.pairs.isNotEmpty()->"随姿势匹配 · ${role.pairs.size} 组"
                 role.targets.isNotEmpty()->"目标照 · ${role.targets.size} 张"
                 else->"通用智能"
@@ -204,7 +201,7 @@ class RoleDetailsActivity:Activity(){
         val note=if(pair!=null)"配对只学习同一画面的变化，不参与身份识别。"
             else if(ref!=null)"首张身份照为匹配基准。相似度不代表识别成功率。"
             else "目标照仅用于估算美颜参数，亮度和纹理受光线、压缩影响。"
-        body.put(label(note+if(role.plans.active!=null)" 正在使用专属方案。" else if(role.targets.isEmpty() && role.pairs.isEmpty())" 当前使用通用智能美颜和手动调节。" else " 点上方编号可切换类别。",13,dim).apply{
+        body.put(label(note+if(role.plans.active!=null)" 正在使用专属方案。" else if(role.targets.isEmpty() && role.pairs.isEmpty())" 当前使用通用智能美颜。" else " 点上方编号可切换类别。",13,dim).apply{
             setSingleLine(false);gravity=Gravity.START;setLineSpacing(dp(4).toFloat(),1f)
         },F)
         if(index>0){
@@ -228,49 +225,6 @@ class RoleDetailsActivity:Activity(){
     private fun save(book:Catalog,role:Role){
         RoleStore.update(book,book.save(role,false)){ok->
             if(!ok && !isDestroyed)Toast.makeText(this,"保存失败，请重新打开详情再试",Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun tune(book:Catalog,role:Role){
-        val panel=row(true).apply{setPadding(dp(20),dp(8),dp(20),dp(16));setBackgroundColor(ink)}
-        val bars=mutableListOf<SeekBar>()
-        fun group(text:String){
-            panel.put(label(text,13,accent,true).apply{setSingleLine(false);gravity=Gravity.START},F)
-            panel.gap(8)
-        }
-        fun slider(name:String,v:Int,min:Int){
-            val line=panel.put(row(),F,46)
-            line.put(label(name,13,paper),60,36)
-            val value=label("",13,accent,true)
-            fun show(x:Int){value.text=if(min<0 && x>0)"+$x" else x.toString()}
-            show(v)
-            val bar=SeekBar(this).apply{
-                max=100;progress=v-min;contentDescription=name
-                setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-                    override fun onProgressChanged(b:SeekBar,p:Int,user:Boolean)=show(p+min)
-                    override fun onStartTrackingTouch(b:SeekBar){}
-                    override fun onStopTrackingTouch(b:SeekBar){}
-                })
-            }
-            bars.add(bar);line.put(bar,0,42,1f);line.put(value,36,36)
-        }
-        group("在当前风格或已选方案上加减，仅对本角色生效。")
-        RoleTuning.knobs.forEachIndexed{i,k->slider(k.label,role.tuning.offsets[i],-50)}
-        panel.gap(10)
-        group("参考强度 · ${role.targets.size} 张目标照 · ${role.pairs.size} 组配对。按姿势自动调整，全部设为 0 可停用参考。")
-        RoleTuning.labels.forEachIndexed{i,title->slider(title,role.tuning.guidance[i],0)}
-        val dialog=AlertDialog.Builder(this).setTitle(role.name+" · 专属调节")
-            .setView(ScrollView(this).apply{addView(panel,F,W)})
-            .setNegativeButton("取消",null).setNeutralButton("恢复默认",null)
-            .setPositiveButton("保存"){_,_->
-                val tuning=RoleTuning(bars.take(6).map{it.progress-50},bars.drop(6).map{it.progress})
-                save(book,role.copy(tuning=tuning))
-            }.create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{
-            val defaults=RoleTuning()
-            bars.forEachIndexed{i,b->b.progress=if(i<6)50 else defaults.guidance[i-6]}
         }
     }
 }

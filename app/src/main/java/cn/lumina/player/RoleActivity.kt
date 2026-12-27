@@ -177,7 +177,7 @@ class RoleActivity:Activity(){
             list.gap(10)
         }
         list.gap(16)
-        list.put(note("请只使用本人或已获授权的照片和视频。身份照、目标照和配对缩略图、肤质和光影统计、专属调节、已存方案、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
+        list.put(note("请只使用本人或已获授权的照片和视频。身份照、目标照和配对缩略图、肤质和光影统计、已存方案、人脸特征、角度、检测数据、三维轮廓和头像加密保存在此设备，不保存原图。删除角色或卸载应用会移除这些数据。"),F)
         list.put(label("清除视频筛选记录",14,accent,true).tap{
             AlertDialog.Builder(this).setTitle("清除本机视频筛选记录？")
                 .setMessage("移除所有临时人脸分析和上次选择的片段。已确认的角色和参考图将保留。")
@@ -347,7 +347,7 @@ class RoleActivity:Activity(){
                 if(before!=null){
                     val data=RoleImport.pair(applicationContext,requireNotNull(old),before,uri)
                     runOnUiThread{if(active()){
-                        review("配对学习 · $name","请核对左侧原照和右侧美颜照。下方为估算的主要变化，实际效果随姿势和参考强度调整。")
+                        review("配对学习 · $name","请核对左侧原照和右侧美颜照。下方为估算的主要变化，实际效果会随姿势自动调整。")
                             .pair(data.role.pairs.last(),data.images){commit(data)}
                     }}
                 }else{
