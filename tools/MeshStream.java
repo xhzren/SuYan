@@ -32,6 +32,25 @@ public class MeshStream {
       return faces;
     } catch(IOException e){throw new UncheckedIOException(e);}
   }
+  // Optional in-memory enrollment for headless selected-role regressions.
+  static Role enroll(DataInputStream input,IdentityModel model) throws IOException {
+    List<ReferenceFace> refs=new ArrayList<>();
+    for(int n=input.readInt();n>0;n--){
+      int w=input.readInt(),h=input.readInt();
+      float[] xyz=new float[468*3];
+      for(int k=0;k<xyz.length;k++)xyz[k]=input.readFloat();
+      var face=new PhotoView(0,0,w,h,0).project(xyz,w,h);
+      var image=ByteBuffer.wrap(input.readNBytes(4*w*h));
+      var vector=model.vector(face.getP(),image,w,h,null);
+      if(face.problem(w,h)!=null || vector==null ||
+          (!refs.isEmpty() && RoleShapeKt.cosine(refs.get(0).getVector(),vector)<.38))
+        throw new IllegalArgumentException("Reference "+(refs.size()+1)+": "+(face.problem(w,h)!=null?face.problem(w,h):"identity mismatch"));
+      var view=ViewPose.Companion.from(face.getP(),w,h);
+      var info=new PhotoInfo(UUID.randomUUID(),w,h,face.distance(33,263),face.getMissed());
+      refs.add(new ReferenceFace(vector,RoleShape.Companion.canonical(face.getXyz()),view.getCategory(),info));
+    }
+    return new Role("test","test",new byte[]{1},refs);
+  }
   public static void main(String[] args) throws IOException {
     var input = new DataInputStream(new BufferedInputStream(System.in));
     var look= new Look();
@@ -50,6 +69,11 @@ public class MeshStream {
     out.writeInt(makeup.getContour().getCode());
     write(Arrays.copyOf(look.values(),8));write(look.getUniforms());out.flush();
     boolean live=Boolean.getBoolean("lumina.checkLayer");
+    String sface=System.getProperty("lumina.sface");
+    var identity=sface==null?null:new IdentityModel(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(sface)));
+    var role=identity==null?null:enroll(input,identity);
+    var gate=new RoleGate();
+    var poses=new RolePoseFilter();
     FaceMesh mesh=new FaceMesh(live);
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
@@ -88,7 +112,18 @@ public class MeshStream {
         },tile->detect(input,tile));
         if(n==1 || n==-2)faces=Collections.emptyList();
         out.writeInt(0);out.writeInt(faces.size());out.flush();
-        s=new Sample(epoch,pts,faces,PortraitKt.contentRect(image,sw,sh),guide);
+        var content=PortraitKt.contentRect(image,sw,sh);
+        RoleMatch match=null;
+        if(role!=null){
+          var face=gate.select(faces,guide,pts,epoch,p->{
+            var v=identity.vector(p,image,sw,sh,null);
+            return v==null?-1f:role.score(v);
+          });
+          var pose=face==null?null:poses.observe(gate.getToken(),pts,ViewPose.Companion.from(face,sw,sh));
+          match=new RoleMatch(face==null?null:gate.getToken(),null,null,pose,role.getId());
+          faces=face==null?List.of():List.of(role.project(face,sw,sh,pose,content));
+        }
+        s=new Sample(epoch,pts,faces,content,guide,match);
       }
       Sample available=delayed && previous!=null ? previous : s;
       boolean valid=available!=null && available.getEpoch()==epoch &&
@@ -113,6 +148,7 @@ public class MeshStream {
       }
       out.flush();
     }
+    if(identity!=null)identity.close();
     if(detector!=null)detector.close();
     if(live)System.err.printf(Locale.ROOT,
         "Full frame: treated=%d original=%d max width change=%.2f%% max slim change=%.4f%n",

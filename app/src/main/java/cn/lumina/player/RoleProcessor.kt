@@ -12,8 +12,38 @@ import kotlin.math.*
 // rejected: the mesh must drop its old track even on a same-position cut.
 class RoleMatch @JvmOverloads internal constructor(internal val token:Any?,
     internal val captured:FloatArray?=null,internal val score:Float?=null,
-    internal val pose:ViewPose?=null)
-internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer){
+    internal val pose:ViewPose?=null,internal val roleId:String?=null)
+internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer,prior:SkinMatte?=null){
+    // The eye-aligned crop has outer corners (88,104) and (168,104).
+    // Sample interiors away from eyes/lips. A globally uncertain mask is
+    // not evidence of local coverage. Never retain a chain of old mattes.
+    private val start=FloatArray(4)
+    private val cover=FloatArray(4)
+    init {
+        if(bytes.limit()==256*256){
+            fun mean(cx:Int,cy:Int):Float {
+                var sum=0
+                for(y in cy-10..cy+10 step 4)for(x in cx-10..cx+10 step 4)
+                    sum+=bytes.get(y*256+x).toInt() and 255
+                return sum/(36f*255f)
+            }
+            val skin=floatArrayOf(mean(98,130),mean(158,130),mean(128,165),mean(128,80))
+            val support=((skin.max()-.55f)/.30f).coerceIn(0f,1f)
+            val prev=prior?.takeIf{it.token===token && time-it.time in 1L..420L}
+            for(i in cover.indices){
+                val loss=((.55f-skin[i])/.45f).coerceIn(0f,1f)
+                val target=.62f*support*loss
+                start[i]=prev?.occlusion(i,time)?:0f
+                cover[i]=start[i]+(target-start[i]).coerceIn(-.25f,.28f)
+            }
+        }
+    }
+    // Interpolate on the video clock. An asynchronous mask swap must not
+    // change a whole cheek at once. Old or future frames have no effect.
+    fun occlusion(i:Int,target:Long):Float {
+        val t=((target-time)/110f).coerceIn(0f,1f)
+        return (start[i]+t*(cover[i]-start[i]))*weightAt(target)
+    }
     fun weightAt(target:Long):Float {
         val age=target-time
         return if(age<0)0f else ((480f-age)/200f).coerceIn(0f,1f)
@@ -96,7 +126,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                     val last=latest(token)
                     val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
                     val mask=model!!.predict(p,frame,w,h,prior)
-                    val pair=SkinResults(SkinMatte(token,time,mask),last)
+                    val pair=SkinResults(SkinMatte(token,time,mask,prior),last)
                     if(token is SkinSlot)token.results=pair else results=pair
                 }
                 repaint()
@@ -150,12 +180,12 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
                 value?:-1f
             }?:return rejected()
             val pose=poses.observe(gate.token,sample.time,ViewPose.from(p,w,h))
-            val projected=selected.project(p,w,h,pose)
+            val projected=selected.project(p,w,h,pose,sample.content)
             val worker=skin?:SkinWorker(assets,notify,repaint).also{skin=it}
             worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h)
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null
-            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose))
+            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose,selected.id))
         }catch(_:Throwable){
             failed=true;gate.clear()
             notify("角色识别不可用，已保留原画")

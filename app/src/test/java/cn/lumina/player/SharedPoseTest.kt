@@ -310,4 +310,71 @@ class SharedPoseTest {
         val end=filter.project(track,266,image(),Estimate(track.p,18f,0f),true,.01f)!!
         assertTrue(end.strength<.02f)
     }
+
+    @Test fun projectedShrinkNearLetterboxIsNotARealZoom(){
+        val filter=SharedPose()
+        val t=Track(face(cy=265f),0,null,.9f,1f)
+        val rect=floatArrayOf(0f,.15f,1f,.85f)
+        filter.begin(1,0);filter.frame(listOf(t),w,h,rect)
+        val raw=face(cy=335f,width=91f,height=114f,eyes=54f)
+        assertEquals(1f,clipping(raw,w,h,rect),0f)
+        assertEquals(0f,clipping(raw,w,h,floatArrayOf(0f,0f,1f,1f)),0f)
+        filter.begin(1,33)
+        val out=filter.frame(listOf(t.copy(p=raw)),w,h,rect).single()
+        assertTrue(widthOf(out.p)>107f)
+        for(i in listOf(33,263,13,14,4)){
+            assertEquals(raw[2*i],out.p[2*i],0f)
+            assertEquals(raw[2*i+1],out.p[2*i+1],0f)
+        }
+    }
+
+    @Test fun noisyJawIsDampedInCurrentRollCoordinates(){
+        val filter=SharedPose()
+        val t=Track(face(),0,null,.9f,1f)
+        filter.at(1,0,listOf(t),w,h)
+        val rotated=face(cx=160f,roll=1.55f)
+        val noisy=rotated.copyOf().apply{this[2*172+1]+=5f/h}
+        val out=filter.at(1,33,listOf(t.copy(seen=33,p=noisy)),w,h).single()
+        assertTrue((out.p[2*172+1]-rotated[2*172+1])*h in 1f..4f)
+        assertEquals(rotated[67],out.p[67],0f)
+        assertEquals(112f,widthOf(out.p),.01f)
+    }
+
+    @Test fun selectedRoleDropsImmediatelyAndOnlyFadesBackAfterVerification(){
+        val mesh=FaceMesh(true)
+        fun frame(time:Long,id:Any?,epoch:Int=1):Float{
+            val s=Sample(epoch,time,listOf(face()),match=RoleMatch(id))
+            return if(mesh.update(s,time,w,h,look))mesh.pose[13] else 0f
+        }
+        assertEquals(1f,frame(0,Any()),0f)
+        assertEquals(0f,frame(33,null),0f)
+        assertEquals(0,mesh.nf)
+        val role=Any()
+        assertEquals(.30f,frame(66,role),.001f)
+        assertEquals(.30f,frame(66,role),.001f)
+        assertTrue(frame(99,role) in .4f.. .6f)
+        assertEquals(1f,frame(200,role),.001f)
+        assertEquals(0f,frame(233,null),0f)
+        assertEquals(1f,frame(0,Any(),2),0f)
+    }
+
+    @Test fun recheckedWidthIsOnlySharedByNearbyConfirmedFramesOfSameRole(){
+        val filter=RoleWidth()
+        fun at(t:Long,track:Any?,width:Float,id:String="a",epoch:Int=1,x:Float=90f):Float{
+            val pose=floatArrayOf(x,90f,1f,0f,width)
+            filter.update(id,epoch,t,track,pose)
+            return pose[4]
+        }
+        val next=Any()
+        assertEquals(100f,at(10,Any(),100f),0f)
+        val start=at(43,next,96f)
+        assertTrue(start in 98f..99f)
+        assertEquals(start,at(43,next,96f),0f)
+        assertTrue(at(76,next,96f) in 96f..start)
+        assertEquals(97f,at(109,Any(),97f,id="b"),0f)
+        assertEquals(98f,at(142,Any(),98f,id="b",epoch=2),0f)
+        assertEquals(99f,at(175,Any(),99f,id="b",epoch=2,x=180f),0f)
+        at(208,null,99f,id="b",epoch=2,x=180f)
+        assertEquals(100f,at(241,Any(),100f,id="b",epoch=2,x=180f),0f)
+    }
 }

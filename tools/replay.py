@@ -155,7 +155,7 @@ def allocate(width, height):
 
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
-          role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=()):
+          role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=(), occlusion=None):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -172,6 +172,9 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     mask(matte, parts)
     first = skin_masks[0] if skin_masks else role_skin
     second = skin_masks[1] if len(skin_masks) > 1 else None
+    if occlusion is None:
+        occlusion = np.concatenate([getattr(mask, "occlusion", np.zeros(4, np.float32))
+                                    for mask in (first, second)])
     draw(
         out,
         "FINAL_FRAG",
@@ -185,6 +188,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Skin=(features[7] if skin_masks else 0., float(bool(skin_masks) and first is not None),
               features[15] if second else 0., float(second is not None)),
         Role=(role_scale, 1.0 if role_skin is not None else 0.0),
+        Occlusion=occlusion,
         Content=tuple(bounds),
         SrcSize=(w, h),
         OutTexel=(1 / w, 1 / h),
@@ -245,13 +249,20 @@ def face_skin(model, sample, pose, features, textures):
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
         result = model.segment(image)
         prob = result.confidence_masks[3].numpy_view().reshape(256, 256)
-        textures[i].upload(cv2.cvtColor(np.uint8(prob*255+.5), cv2.COLOR_GRAY2BGR))
+        # Synchronous target only. SkinMatteTest covers the Android clock,
+        # worker cadence, fade and identity isolation separately.
+        mask = np.uint8(prob*255+.5)
+        skin = np.float32([mask[v-10:v+11:4, u-10:u+11:4].mean()/255
+                           for u, v in [(98, 130), (158, 130), (128, 165), (128, 80)]])
+        support = np.clip((skin.max()-.55)/.30, 0, 1)
+        textures[i].occlusion = np.float32(.62*support*np.clip((.55-skin)/.45, 0, 1))
+        textures[i].upload(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
         masks.append(textures[i])
     return masks
 
 
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
-        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False):
+        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -269,6 +280,10 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
     if ort:
         args.insert(1, f"-Dlumina.distant={model_path}")
+    if role_frames:
+        if not ort or not 1 <= len(role_frames) <= 12 or min(role_frames) < 0:
+            raise ValueError("Set LUMINA_ORT_JAR and supply 1–12 nonnegative role frame indices")
+        args.insert(1, f"-Dlumina.sface={folder.parent / 'sface.onnx'}")
     proposal_detector = None
     if check_layer:
         args.insert(1, "-Dlumina.checkLayer=true")
@@ -286,8 +301,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     allocate(
         int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     )
-    if max(w, h) > 1920:
-        raise ValueError("Use an SDR input with long edge <=1920px")
+    limit = 2048 if track_only else 1920
+    if max(w, h) > limit:
+        raise ValueError(f"Use an SDR input with long edge <={limit}px")
     dest.mkdir(parents=True, exist_ok=False)
     opts = vision.FaceLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(
@@ -334,6 +350,22 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
+        if role_frames:
+            j.stdin.write(struct.pack(">i", len(role_frames)))
+            for index in role_frames:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+                ok, ref = cap.read()
+                if not ok:
+                    raise ValueError(f"Missing role frame {index}")
+                faces = local.detect(mp.Image(image_format=mp.ImageFormat.SRGB,
+                    data=cv2.cvtColor(ref, cv2.COLOR_BGR2RGB))).face_landmarks
+                if len(faces) != 1:
+                    raise ValueError(f"Expected one face in role frame {index}")
+                j.stdin.write(struct.pack(">ii", w, h))
+                j.stdin.write(np.array([(p.x, p.y, p.z) for p in faces[0][:468]], dtype=">f").tobytes())
+                j.stdin.write(cv2.cvtColor(ref, cv2.COLOR_BGR2RGBA).tobytes())
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            j.stdin.flush()
         while True:
             ok, im = cap.read()
             if not ok:
@@ -408,7 +440,9 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin else ()
                     im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
-                               *styles, adaptive=adaptive, skin_masks=masks)
+                               *styles, adaptive=adaptive, skin_masks=masks,
+                               role_scale=features[7] if role_frames else 0.,
+                               role_skin=masks[0] if role_frames and masks else None)
                 second = f"{pose[16]},{pose[17]}" if len(pose) > 16 else ","
                 log.write(f"{t},{detection_ms},{len(pose)//16},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)},{second}\n")
             else:
@@ -432,6 +466,7 @@ if __name__ == "__main__":
         "--preset", default="高级", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
+    ap.add_argument("--role-frames", type=int, nargs="+", help="enroll this video’s frame indices in memory with SFace")
     ap.add_argument("--skin", action="store_true", help="run synchronous AI face-skin masks when rendering")
     ap.add_argument("--track-only", action="store_true", help="skip rendering and PNG output")
     ap.add_argument("--check-layer", action="store_true", help="report full-frame beauty and original counts without PNGs")
@@ -469,4 +504,4 @@ if __name__ == "__main__":
     if (args.miss_cycle or args.delay_one_frame) and not args.check_layer:
         ap.error("use --check-layer with simulated misses or delay")
     run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin)
+        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames)

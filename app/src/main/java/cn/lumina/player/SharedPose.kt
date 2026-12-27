@@ -125,7 +125,7 @@ internal class SharedPose {
             reliableScale=support>.91f && match.error<7f)
     }
 
-    fun frame(faces:List<Track>,w:Int,h:Int):List<Track> {
+    fun frame(faces:List<Track>,w:Int,h:Int,rect:FloatArray=floatArrayOf(0f,0f,1f,1f)):List<Track> {
         references.keys.removeAll{key->faces.none{it.identity===key}}
         staged.keys.removeAll{key->faces.none{it.identity===key}}
         val time=timestamp
@@ -150,12 +150,12 @@ internal class SharedPose {
             }
             val old=prior.firstOrNull{it.identity===face.identity}
             if(old==null)face
-            else stabilize(old,face,w,h,dt,face.seen==time)
+            else stabilize(old,face,w,h,dt,face.seen==time,clipping(face.p,w,h,rect))
         }
         return displayed
     }
 
-    private fun stabilize(old:Track,now:Track,w:Int,h:Int,dt:Float,detected:Boolean,sparse:Boolean=false):Track {
+    private fun stabilize(old:Track,now:Track,w:Int,h:Int,dt:Float,detected:Boolean,edge:Float=0f,sparse:Boolean=false):Track {
         val p=now.p
         fun distance(a:FloatArray,i:Int,j:Int)=hypot((a[2*i]-a[2*j])*w,(a[2*i+1]-a[2*j+1])*h)
         val eyes=distance(p,33,263)
@@ -164,7 +164,8 @@ internal class SharedPose {
         if(minOf(eyes,width,height)<5f)return now
         val rx=width/max(1f,distance(old.p,234,454))
         val ry=height/max(1f,distance(old.p,10,152))
-        val re=eyes/max(1f,distance(old.p,33,263))
+        val oldEyes=max(1f,distance(old.p,33,263))
+        val re=eyes/oldEyes
         val ex=(p[526]-p[66])*w/eyes
         val ey=(p[527]-p[67])*h/eyes
         val cx=(p[526]+p[66])*.5f
@@ -177,29 +178,48 @@ internal class SharedPose {
         val agreement=(1f-(hi-lo)/.11f).coerceIn(0f,1f)
         val guideWidth=now.guide?.let{width*it.w/w}?:width
         val resolution=((guideWidth-12f)/13f).coerceIn(0f,1f)
-        val threshold=.11f-.07f*resolution
+        val threshold=.115f-.035f*resolution
+        // A projected similarity transform scales *all* spans equally,
+        // even if the fit is to hair or a hand at the edge. In that case
+        // agreement alone is not independent evidence of a camera zoom.
+        val certainty=if(detected)1f-.45f*edge else
+            (1f-edge)*((now.angleGain-.10f)/.50f).coerceIn(0f,1f)*
+                ((abs(common-1f)-.04f)/.095f).coerceIn(.35f,1f)
         val zoom=if(!sparse && (detected || now.reliableScale))
-            agreement*((abs(common-1f)-threshold)/.075f).coerceIn(0f,1f) else 0f
+            certainty*agreement*((abs(common-1f)-threshold)/.060f).coerceIn(0f,1f) else 0f
+        val hidden=max(edge,ProfileMotion.amount(p,w,h))
         fun correction(r:Float):Float {
             // One hidden cheek can jump independently of the eyes. Give
             // inconsistent measurements more damping and correction room.
-            val uncertain=(1f-agreement)*(1f-zoom)
+            val uncertain=maxOf(hidden,1f-agreement,1f-certainty)*(1f-zoom)
             val rate=.00105f-.00039f*uncertain
-            val step=((r-1f)*dt/(dt+78f+66f*uncertain)).coerceIn(-rate*dt,rate*dt)
-            val limit=if(sparse).29f else .18f-.09f*resolution*(1f-uncertain)
+            val step=((r-1f)*dt/(dt+94f+66f*uncertain)).coerceIn(-rate*dt,rate*dt)
+            val limit=if(sparse).29f else .22f-.10f*resolution*(1f-uncertain)+.12f*hidden
             return ((1f+step+(r-1f-step)*zoom)/r).coerceIn(1f-limit,1f+limit)
         }
         val sx=correction(rx);val sy=correction(ry)
         val a=p.copyOf()
         // Work along the current eye line, so roll and translation are
         // immediate. Never smooth the lips, pupils or eyelids into the jaw.
+        val q=old.p
+        val ox=(q[526]+q[66])*.5f;val oy=(q[527]+q[67])*.5f
+        val ux=(q[526]-q[66])*w/oldEyes;val uy=(q[527]-q[67])*h/oldEyes
+        val memory=if(sparse || oldEyes<5f)0f else
+            (1f-zoom)*(34f+52f*edge)/(dt+56f+52f*edge)
+        val limit=.05f*width
         for(i in contour){
             val j=2*i
             val x=(p[j]-cx)*w;val y=(p[j+1]-cy)*h
-            val u=(x*ex+y*ey)*(sx-1f)
-            val v=(y*ex-x*ey)*(sy-1f)
-            a[j]+=(u*ex-v*ey)/w
-            a[j+1]+=(u*ey+v*ex)/h
+            val u=(x*ex+y*ey)*sx
+            val v=(y*ex-x*ey)*sy
+            // A single noisy jaw point may not change either span. Align
+            // its prior by the current eye line and the corrected scales.
+            val dx=(q[j]-ox)*w;val dy=(q[j+1]-oy)*h
+            val du=(dx*ux+dy*uy)*rx*sx-u
+            val dv=(dy*ux-dx*uy)*ry*sy-v
+            val k=memory*limit/max(limit,hypot(du,dv))
+            a[j]=cx+((u+k*du)*ex-(v+k*dv)*ey)/w
+            a[j+1]=cy+((u+k*du)*ey+(v+k*dv)*ex)/h
         }
         val change=(now.angleGain-old.angleGain)*dt/(dt+62f)
         val gain=old.angleGain+change.coerceIn(-.0024f*dt,.0021f*dt)

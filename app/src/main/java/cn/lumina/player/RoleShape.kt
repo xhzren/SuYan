@@ -93,15 +93,17 @@ internal data class Role @JvmOverloads constructor(val id:String,val name:String
 
     // Mix bounded corrections continuously instead of switching templates when
     // the nearest view changes. Recognition still checks every reference.
-    fun project(p:FloatArray,w:Int,h:Int,pose:ViewPose=ViewPose.from(p,w,h)):FloatArray {
-        val base=shape.project(p,w,h)
+    @JvmOverloads
+    fun project(p:FloatArray,w:Int,h:Int,pose:ViewPose=ViewPose.from(p,w,h),
+                content:FloatArray?=null):FloatArray {
+        val base=shape.project(p,w,h,pose,content)
         if(views.isEmpty())return base
         val out=base.copyOf()
         var total=1f
         for((kind,template) in views){
             val k=pose.weight(kind)
             if(k<=0f)continue
-            val q=template.project(p,w,h)
+            val q=template.project(p,w,h,pose,content)
             if(q===p)continue
             total+=k
             for(i in contour)for(j in 2*i..2*i+1)out[j]+=(q[j]-out[j])*(k/total)
@@ -124,6 +126,7 @@ private data class V3(val x:Float,val y:Float,val z:Float){
 // a common head coordinate system before fusion, never average screen XY.
 internal class RoleShape(private val xyz:FloatArray){
     companion object {
+        private val radii=floatArrayOf(.12f,.065f)
         private val anchors=intArrayOf(33,133,362,263,168,6,197,1,4,98,327,127,356,93,323,10,151,116,345)
         // Limit the influence of repeated poses and outlying coordinates.
         // Work in eye-span units after removing camera rotation and scale.
@@ -181,42 +184,90 @@ internal class RoleShape(private val xyz:FloatArray){
     }
 
     private fun at(i:Int)=V3(xyz[3*i],xyz[3*i+1],xyz[3*i+2])
-    private val mean=anchors.fold(V3(0f,0f,0f)){a,i->a+at(i)}*(1f/anchors.size)
-    // Precompute rows of (X'X)^-1 X'. Fit two weak-perspective camera axes
-    // on the rigid landmarks, then remove shear and unequal scale.
-    private val inverse=run {
-        val centered=anchors.map{at(it)-mean}
-        fun row(k:V3)=centered.fold(k*.0001f){sum,v->sum+v*v.dot(k)}
-        val a=row(V3(1f,0f,0f));val b=row(V3(0f,1f,0f));val c=row(V3(0f,0f,1f))
-        val det=max(1e-8f,a.dot(b.cross(c)))
-        centered.map{V3(it.dot(b.cross(c)),it.dot(c.cross(a)),it.dot(a.cross(b)))*(1f/det)}
+    private val points=anchors.map(::at)
+    private class Camera(val center:V3,val x:Float,val y:Float,val u:V3,val v:V3,val scale:Float){
+        fun dx(point:V3,observed:Float)=x+u.dot(point-center)-observed
+        fun dy(point:V3,observed:Float)=y+v.dot(point-center)-observed
     }
 
-    fun project(p:FloatArray,w:Int,h:Int):FloatArray {
-        fun x(i:Int)=p[2*i]*w
-        fun y(i:Int)=p[2*i+1]*h
-        val cx=anchors.sumOf{x(it).toDouble()}.toFloat()/anchors.size
-        val cy=anchors.sumOf{y(it).toDouble()}.toFloat()/anchors.size
-        var u=V3(0f,0f,0f);var v=u
-        for((j,i) in anchors.withIndex()){
-            u+=inverse[j]*(x(i)-cx);v+=inverse[j]*(y(i)-cy)
+    // Weighted weak perspective. The visible side changes with every pose,
+    // so both the 3D centroid and the image origin must use the same weights.
+    private fun fit(p:FloatArray,w:Int,h:Int,weights:FloatArray):Camera? {
+        var sum=0f;var x=0f;var y=0f;var center=V3(0f,0f,0f)
+        for(j in anchors.indices){
+            val i=2*anchors[j];val k=weights[j]
+            sum+=k;x+=k*p[i]*w;y+=k*p[i+1]*h
+            center+=points[j]*k
         }
+        if(sum<5f)return null
+        center*=1f/sum;x/=sum;y/=sum
+        var xx=.0001f;var yy=xx;var zz=xx
+        var xy=0f;var xz=0f;var yz=0f
+        var a=V3(0f,0f,0f);var b=a
+        for(j in anchors.indices){
+            val i=2*anchors[j]
+            val v=points[j]-center
+            val q=v*weights[j]
+            xx+=q.x*v.x;yy+=q.y*v.y;zz+=q.z*v.z
+            xy+=q.x*v.y;xz+=q.x*v.z;yz+=q.y*v.z
+            a+=q*(p[i]*w-x);b+=q*(p[i+1]*h-y)
+        }
+        val r=V3(xx,xy,xz);val s=V3(xy,yy,yz);val t=V3(xz,yz,zz)
+        val i=s.cross(t);val j=t.cross(r);val k=r.cross(s)
+        val det=r.dot(i)
+        if(det<1e-8f)return null
+        fun solve(q:V3)=V3(i.dot(q),j.dot(q),k.dot(q))*(1f/det)
+        val u=solve(a);val v=solve(b)
         val scale=(u.length()+v.length())*.5f
-        if(scale<6f || u.cross(v).length()<.38f*scale*scale)return p
-        val right=u.unit();val down=right.cross(v).unit().cross(right)
-        fun dx(i:Int)=cx+scale*(at(i)-mean).dot(right)-x(i)
-        fun dy(i:Int)=cy+scale*(at(i)-mean).dot(down)-y(i)
-        val residual=anchors.sumOf{hypot(dx(it),dy(it)).toDouble()}.toFloat()/(anchors.size*scale)
-        val trust=((.14f-residual)/.10f).coerceIn(0f,1f)
-        if(trust==0f)return p
+        val axis=u.cross(v)
+        if(!scale.isFinite() || scale<6f || axis.length()<.38f*scale*scale)return null
+        // Symmetric orthogonalization avoids assigning all shear to one axis.
+        val normal=axis.unit()
+        val right=(u+v.cross(normal)).unit()
+        return Camera(center,x,y,right*scale,normal.cross(right)*scale,scale)
+    }
+
+    @JvmOverloads
+    fun project(p:FloatArray,w:Int,h:Int,pose:ViewPose=ViewPose.from(p,w,h),
+                content:FloatArray?=null):FloatArray {
+        val span=max(6f,hypot((p[526]-p[66])*w,(p[527]-p[67])*h))
+        val visible=FloatArray(anchors.size){j->
+            val i=2*anchors[j]
+            val room=if(content==null)min(min(p[i],1f-p[i])*w,min(p[i+1],1f-p[i+1])*h)
+                else min(min(p[i]-content[0],content[2]-p[i])*w,min(p[i+1]-content[1],content[3]-p[i+1])*h)
+            val inside=(.5f+room/(.16f*span)).coerceIn(0f,1f)
+            // Strong yaw hides the cheek on the side towards the nose.
+            val far=(points[j].x*pose.side*2f).coerceIn(0f,1f)
+            inside*(1f-.82f*far*abs(pose.side))
+        }
+        val weights=visible.copyOf()
+        var camera=fit(p,w,h,weights)?:return p
+        fun error(j:Int):Float {
+            val i=2*anchors[j]
+            return hypot(camera.dx(points[j],p[i]*w),camera.dy(points[j],p[i+1]*h))/camera.scale
+        }
+        // Two bounded Cauchy reweightings. A bad temple or a hallucinated
+        // eye must not rotate the projection of the whole visible cheek.
+        for(radius in radii){
+            for(j in anchors.indices){
+                val e=error(j)/radius
+                weights[j]=visible[j]/(1f+e*e)
+            }
+            camera=fit(p,w,h,weights)?:return p
+        }
+        var residual=0f
+        for(j in anchors.indices)residual+=weights[j]*error(j)
+        val support=weights.sum()
+        val trust=((.14f-residual/support)/.10f).coerceIn(0f,1f)*
+            ((support-5f)/5f).coerceIn(0f,1f)
+        if(trust<=0f)return p
         val out=p.copyOf()
-        // Keep expression and gaze live. Bound the correction in case the
-        // reference mouth was open or one cheek has gone out of view.
+        val limit=camera.scale*.07f
         for(i in contour){
             val k=trust*if(i==152 || i==148 || i==377).42f else .84f
-            val limit=scale*.07f
-            out[2*i]+=dx(i).coerceIn(-limit,limit)*k/w
-            out[2*i+1]+=dy(i).coerceIn(-limit,limit)*k/h
+            val point=at(i)
+            out[2*i]+=camera.dx(point,p[2*i]*w).coerceIn(-limit,limit)*k/w
+            out[2*i+1]+=camera.dy(point,p[2*i+1]*h).coerceIn(-limit,limit)*k/h
         }
         return out
     }

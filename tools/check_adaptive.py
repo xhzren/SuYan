@@ -15,14 +15,14 @@ lids = np.float32([0, .14, 0, -.14] * 2)
 adaptive = np.float32([.8, 1.15, .72, .82, .2, .1, .9, .2])
 
 
-def render(flags, power=1., masked=True):
+def render(flags, power=1., masked=True, occlusion=None):
     look = np.zeros(32, np.float32)
     look[:8] = np.float32([.85, .8, 0, .8, .8, 0, .5, 0]) * power
     pose = np.float32([128, 54, 1, 0, 210, 112, look[3], 0, 128, 86, 128, 111,
                        look[4], 1, 1, 50])
     masks = parts if masked else [parts[1]] * 3
     return replay.paint(image, look, 160, masks, eyes, pose, bounds, features,
-                        lids, 0, 0, 0, 0, adaptive=adaptive, enhance=flags)
+                        lids, 0, 0, 0, 0, adaptive=adaptive, enhance=flags, occlusion=occlusion)
 
 
 base = render(0)
@@ -114,3 +114,15 @@ assert np.array_equal(straight[:68], nodded[:68])
 assert np.any(straight[105:] != nodded[105:])
 assert np.array_equal(render(895, 0), image)
 print("Far eye, near eye, chin and zero-strength pose checks passed")
+
+# The broad occlusion guard must not leak to the opposite cheek, or
+# persist after switching off overprocessing protection.
+adaptive[4:6] = 0.
+left = np.float32([.6, 0, 0, 0] + [0]*4)
+blocked = render(64, occlusion=left)
+assert np.any(straight[:, :110] != blocked[:, :110])
+assert np.array_equal(straight[:, 128:], blocked[:, 128:])
+assert np.array_equal(render(0, occlusion=left), render(0))
+assert np.array_equal(render(64, 0, occlusion=left), image)
+assert np.array_equal(straight, render(64))
+print("Local occlusion, opposite cheek and guard reset checks passed")

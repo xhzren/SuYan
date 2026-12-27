@@ -7,6 +7,7 @@ in vec2 vUv;
 out vec4 o;
 uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
 uniform vec4 uContent;
+uniform vec4 uOcclusion[2]; // broad, time-filtered left/right cheek, chin, forehead
 uniform sampler2D uRoleSkin, uExtraSkin;
 uniform vec4 uSkin; // crop span and age weight for each unrestricted track
 uniform vec2 uRole; // aligned crop width in pixels, temporal reliability
@@ -332,6 +333,16 @@ void main(){
             }
             eye=max(eye,soft(d/vec2(.75,.37))*e.w);
             under=max(under,soft((d-vec2(0.,.32))/vec2(.73,.270)));
+        }
+        if(enabled(64)){
+            // No per-pixel matte in the inverse map. The four broad lobes
+            // follow head roll. Occluding one cheek leaves the other intact.
+            vec4 loss=uOcclusion[i];
+            float side=max(loss.x*smoothstep(.01,.32,-q.x),loss.y*smoothstep(.01,.32,q.x));
+            float vertical=max(loss.z*smoothstep(.21,.84,y),loss.w*smoothstep(.04,.52,-y));
+            float room=min(min(lo.x,lo.y),min(hi.x,hi.y))/b.x;
+            float edge=.54*(1.-smoothstep(.0,.23,room));
+            local*=1.-max(edge,max(side,vertical));
         }
         delta=rot*local*smoothstep(-.82,-.75,y);
     }

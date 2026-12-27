@@ -124,7 +124,7 @@ internal object PlanRender{
             val token=if(f.video)shared else Any()
             val t=f.sample.time
             val pose=poses.observe(token,t,ViewPose.from(f.face.p,f.w,f.h))
-            val p=role.project(f.face.p,f.w,f.h,pose)
+            val p=role.project(f.face.p,f.w,f.h,pose,f.sample.content)
             f.sample=f.sample.copy(epoch=if(f.video)100 else i,faces=listOf(p),match=RoleMatch(token,pose=pose))
         }
         val masks=TrialSegmentation.await{
@@ -136,7 +136,7 @@ internal object PlanRender{
                     val token=requireNotNull(s.match?.token)
                     val prior=last?.takeIf{it.token===token}
                     val bytes=model.predict(s.faces.single(),f.pixels.duplicate(),f.w,f.h,prior)
-                    SkinMatte(token,s.time,bytes).also{last=it}
+                    SkinMatte(token,s.time,bytes,prior).also{last=it}
                 }
             }
         }

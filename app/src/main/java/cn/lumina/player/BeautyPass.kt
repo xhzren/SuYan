@@ -23,6 +23,7 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
     private fun skinTexture()=texture().also{
         glTexImage2D(GL_TEXTURE_2D,0,GL_R8,256,256,0,GL_RED,GL_UNSIGNED_BYTE,null)
     }
+    private val occlusion=FloatArray(8)
     val roleTexture=skinTexture()
     val extraTexture=skinTexture()
     var uploaded:SkinMatte?=null
@@ -87,6 +88,11 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             uploadExtra(extra)
             glUniform4f(get("uSkin"),face.features[7],skin?.weightAt(time)?:0f,
                 face.features[15],extra?.weightAt(time)?:0f)
+            for(j in 0 until face.nf*4){
+                val source=if(j<4)skin else extra
+                occlusion[j]=source?.occlusion(j%4,time)?:0f
+            }
+            glUniform4fv(get("uOcclusion[0]"),face.nf,occlusion,0)
             glUniform4fv(get("uContent"),1,face.content,0)
             v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
             f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)

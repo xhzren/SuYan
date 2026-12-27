@@ -152,6 +152,31 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
 }
 fun direct(n:Int):ByteBuffer=ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())
 
+// When SFace confirms the same role again it can create a new optical
+// track. Bridge only a small change in shader width, never a landmark,
+// skin mask, identity decision or location. Time is presentation time.
+internal class RoleWidth {
+    private data class Size(val id:String,val epoch:Int,val time:Long,val track:Any,
+                            val x:Float,val y:Float,val width:Float,val offset:Float)
+    private var last:Size?=null
+    private var prior:Size?=null
+
+    fun update(id:String?,epoch:Int,time:Long,track:Any?,pose:FloatArray){
+        if(id==null || track==null){last=null;prior=null;return}
+        if(last?.time!=time)prior=last
+        val old=prior
+        val width=pose[4]
+        var offset=0f
+        if(old!=null && old.id==id && epoch==old.epoch && time-old.time in 1L..100L &&
+            width/old.width in .93f..1.07f && hypot(pose[0]-old.x,pose[1]-old.y)<.18f*width){
+            val change=if(old.track!==track)old.width-width else old.offset
+            offset=change*75f/(75f+(time-old.time))
+            pose[4]+=offset
+        }
+        last=Size(id,epoch,time,track,pose[0],pose[1],pose[4],offset)
+    }
+}
+
 // Adapted from Rouguang's face.js (MIT) for a fixed-size GPU mesh, with a third
 // lip channel and nose handles. MediaPipe coordinates use the top-left origin.
 class FaceMesh(requireFace:Boolean=false) {
@@ -176,6 +201,12 @@ class FaceMesh(requireFace:Boolean=false) {
     private val ordinary=Tracking(requireFace)
     private var locked:Tracking?=null
     private var token:Any?=null
+    // A rejected identity immediately clears its geometry. Only remember
+    // when to ease a newly confirmed result back in, never the lost face.
+    private val roleWidth=RoleWidth()
+    private var roleEpoch=-1
+    private var rejectedAt=-1L
+    private var returnedAt=-1L
     var roleScale=0f
         private set
     // The display pass reads these on the GL thread, using only [0, nf).
@@ -197,6 +228,16 @@ class FaceMesh(requireFace:Boolean=false) {
     @JvmOverloads
     fun update(s:Sample,pts:Long,w:Int,h:Int,p:Look,target:Guide?=s.guide,planned:Boolean=false):Boolean {
         val match=s.match
+        if(match==null || s.epoch!=roleEpoch || pts<max(rejectedAt,returnedAt)){
+            rejectedAt=-1L;returnedAt=-1L
+        }
+        roleEpoch=s.epoch
+        if(match!=null && match.token==null){
+            rejectedAt=pts;returnedAt=-1L
+        }else if(token!==match?.token){
+            returnedAt=if(rejectedAt>=0L && pts-rejectedAt in 0L..300L)pts else -1L
+            rejectedAt=-1L
+        }
         if(token!==match?.token){
             token=match?.token
             locked=if(token==null)null else Tracking(true)
@@ -209,7 +250,7 @@ class FaceMesh(requireFace:Boolean=false) {
         visibleTracks.fill(null)
         for(t in points) {
             val a=t.p
-            val f=t.strength
+            val f=if(returnedAt<0L)t.strength else min(t.strength,.30f+(pts-returnedAt)*.0055f)
             val detail=t.detail
             fun x(i:Int)=a[i*2]
             fun y(i:Int)=a[i*2+1]
@@ -326,6 +367,7 @@ class FaceMesh(requireFace:Boolean=false) {
             visibleTracks[nf]=t
             nf++
         }
+        roleWidth.update(match?.roleId,s.epoch,pts,visibleTracks[0]?.identity,pose)
         setStrengths(p)
         fill.flip();cut.flip();lips.flip()
         return fill.hasRemaining()

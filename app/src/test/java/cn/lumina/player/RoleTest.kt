@@ -282,4 +282,24 @@ class RoleTest {
         assertThrows(PhotoProblem::class.java){full.importSlot(another)}
         assertThrows(PhotoProblem::class.java){listOf(old).importSlot(replacement.copy(vector=vector(2)))}
     }
+
+    @Test fun robustFitIgnoresBadTempleAndOutOfFrameAnchors(){
+        val xyz=model()
+        val shape=RoleShape(RoleShape.canonical(xyz))
+        val p=FloatArray(956){.5f}
+        for(i in 0 until MESH_SIZE){
+            p[2*i]=.5f+xyz[3*i]/160
+            p[2*i+1]=.5f+xyz[3*i+1]/120
+        }
+        val expected=p[2*172]
+        p[2*172]+=.02f
+        p[2*127]+=.15f
+        p[2*356]=.99f
+        val rect=floatArrayOf(.10f,0f,.9f,1f)
+        val out=shape.project(p,160,120,ViewPose(0f,0f),rect)
+        assertTrue(abs(out[2*172]-expected)<.009f)
+        assertEquals(p[2*13],out[2*13],0f)
+        assertEquals(p[2*263],out[2*263],0f)
+        assertSame(p,shape.project(p,160,120,ViewPose(0f,0f),floatArrayOf(0f,0f,.1f,1f)))
+    }
 }

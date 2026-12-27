@@ -19,6 +19,18 @@ internal data class Track(
 // changing a slider or drawing an intermediate frame must not advance the filter.
 internal val contour=intArrayOf(10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109)
 
+// Signed distance to the *video* edge, including letterboxing. Move
+// continuously from a complete outline to a partly extrapolated one.
+internal fun clipping(p:FloatArray,w:Int,h:Int,rect:FloatArray):Float {
+    var room=Float.MAX_VALUE
+    for(i in contour){
+        val x=p[2*i];val y=p[2*i+1]
+        room=minOf(room,min(x-rect[0],rect[2]-x)*w,min(y-rect[1],rect[3]-y)*h)
+    }
+    val t=(.35f-room/max(1f,.16f*span(p,w,h))).coerceIn(0f,1f)
+    return t*t*(3f-2f*t)
+}
+
 internal class Tracking(private val requireFace:Boolean=false) {
     private val lifetime=if(requireFace)345 else 285
     private val display=SharedPose()
@@ -44,16 +56,16 @@ internal class Tracking(private val requireFace:Boolean=false) {
         fun symmetry(i:Int,j:Int)=abs(d(i,4)-d(j,4))/max(1f,d(i,j))
         val cheeks=symmetry(234,454)
         val eyes=symmetry(33,263)
-        val edge=cropped(a)
+        val edge=clipping(a,w,h,rect)
         val tilt=abs(a[527]-a[67])*h/max(1f,d(33,263))
         // Foreshortening and offscreen cheeks both exaggerate asymmetry.
         // Moderate yaw can keep the visible cheek and eye makeup. Fade
         // strong geometric changes only as the second eye turns out of view.
         val side=((tilt-.42f)/.36f).coerceIn(0f,1f)
-        val amount=if(edge)1f else side
+        val amount=side+(1f-side)*edge
         val skew=cheeks*.64f+eyes*.36f
         val curve=(1f-.68f*skew-1.32f*max(0f,skew-.46f)).coerceIn(0f,1f)
-        val target=if(edge)min(curve,.86f) else curve
+        val target=curve-edge*max(0f,curve-.86f)
         val normal=if(cheeks<=.16f)1f-cheeks*1.8f else
             (.712f-.54f*(skew-.16f).coerceAtLeast(0f)-.93f*max(0f,skew-.5f)).coerceIn(0f,1f)
         return normal+(target-normal)*amount
@@ -104,11 +116,11 @@ internal class Tracking(private val requireFace:Boolean=false) {
         }
     }
 
-    private fun predict(t:Track,to:Guide?,time:Long):Estimate? {
+    private fun predict(t:Track,to:Guide?,time:Long,holdScale:Boolean=false):Estimate? {
         val from=t.guide ?: return null
         if(to==null || from===to)return null
         val dt=(time-t.seen).coerceIn(0L,105L)
-        return Registration.fit(t.p,from,to,shared=requireFace,translationOnly=t.strength<.6f,
+        return Registration.fit(t.p,from,to,shared=requireFace,translationOnly=holdScale || t.strength<.6f,
             hintX=t.vx*dt*from.w,hintY=t.vy*dt*from.h,
             leadX=t.ax*dt*dt*.5f*from.w,leadY=t.ay*dt*dt*.5f*from.h)
     }
@@ -292,7 +304,10 @@ internal class Tracking(private val requireFace:Boolean=false) {
             (t.seen<s.time && target!=null && t.guide!=null)
         for(t in tracks){
             if(pts<t.seen || pts-t.seen>=lifetime)continue
-            val motion=predict(t,target,pts)
+            // A nearly invisible second eye and loose hair are weak scale
+            // cues. Between measurements, fit translation on the actual
+            // pixels. A new detector measurement can still resize the face.
+            val motion=predict(t,target,pts,holdScale=ProfileMotion.amount(t.p,w,h)>.80f)
             val f=envelope(t,pts)
             if(f<=0f)continue
             val missing=t.seen<s.time
@@ -319,6 +334,6 @@ internal class Tracking(private val requireFace:Boolean=false) {
         tracks=tracks.filter { old ->
             !needsVerification(old) || visible.any{it.identity===old.identity}
         }
-        return display.frame(visible,w,h)
+        return display.frame(visible,w,h,rect)
     }
 }
