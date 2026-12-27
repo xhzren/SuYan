@@ -31,9 +31,20 @@ internal data class Crop(val left:Int,val top:Int,val width:Int,val height:Int,
     fun sourceY(y:Float)=v+(y-top)*dv/height
 }
 
-internal data class VideoSizePx(val w:Int,val h:Int,val movieW:Int,val movieH:Int) {
+// Stack wide movies and pair tall ones horizontally. Both panes use
+// identical source coordinates and scale, including during a pinch.
+internal data class VideoSizePx(val w:Int,val h:Int,val movieW:Int,val movieH:Int,val dual:Boolean=false) {
     val valid get()=w>0 && h>0 && movieW>0 && movieH>0
-    fun crop(state:VideoWindow)=state.fit(w,h,movieW,movieH)
+    val stacked get()=dual && movieW>movieH
+    private val paneW get()=if(dual && !stacked)max(1,w/2) else w
+    private val paneH get()=if(stacked)max(1,h/2) else h
+    fun crop(state:VideoWindow,second:Boolean=false,fill:Boolean=false):Crop {
+        val c=state.fit(paneW,paneH,movieW,movieH,fill)
+        if(!dual)return c
+        // Put any letterboxing outside the pair, never between the panes.
+        return if(stacked)c.copy(top=if(second)paneH else paneH-c.height)
+            else c.copy(left=if(second)paneW else paneW-c.width)
+    }
 
     // Keep the same source point under a moving pinch centre. A one-finger
     // translation is the same operation with an unchanged zoom factor.
@@ -41,11 +52,17 @@ internal data class VideoSizePx(val w:Int,val h:Int,val movieW:Int,val movieH:In
         if(!valid || !ratio.isFinite() || ratio<=0f)return state
         val z=(state.zoom*ratio).coerceIn(1f,6f)
         if(z<=1f)return state.reset()
-        val before=crop(state)
+        val second=dual && (if(stacked)fromY>=paneH else fromX>=paneW)
+        val before=crop(state,second)
         val next=state.copy(zoom=z)
-        val after=crop(next)
-        val x=before.sourceX(fromX)-(toX-after.left)*after.du/after.width
-        val y=before.sourceY(fromY)-(toY-after.top)*after.dv/after.height
+        val after=crop(next,second)
+        // During zoom the inner edges stay together. Account for the pane
+        // centre moving as external letterboxing shrinks, so the same
+        // gesture on either copy always selects the same source region.
+        val dx=if(dual && !stacked)toX-before.left+(after.width-before.width)*.5f else toX-after.left
+        val dy=if(stacked)toY-before.top+(after.height-before.height)*.5f else toY-after.top
+        val x=before.sourceX(fromX)-dx*after.du/after.width
+        val y=before.sourceY(fromY)-dy*after.dv/after.height
         return next.copy(cx=x.coerceIn(0f,1f-after.du)+after.du*.5f,
                          cy=y.coerceIn(0f,1f-after.dv)+after.dv*.5f)
     }

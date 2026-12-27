@@ -9,6 +9,7 @@ uniform vec4 uDivider; // fraction, visible width, height, dp in surface pixels
 
 uniform sampler2D uFaceMask;
 uniform float uUpscale;
+uniform bool uHideGrip;
 float luminance(vec2 p){
     return dot(texture(uFrame,p).rgb,vec3(.299,.587,.114));
 }
@@ -48,6 +49,7 @@ void main() {
     // At either end tuck the grip inside the image so it remains reachable.
     float line=1.-smoothstep(.48*dp,.48*dp+.85,abs(dx));
     c=mix(c,vec3(1.),line*.91);
+    if(uHideGrip){color=vec4(c,1.);return;}
     float gripX=clamp(split*uDivider.y,min(15.*dp,uDivider.y*.5),max(uDivider.y-15.*dp,uDivider.y*.5));
     vec2 pt=vec2(pos.x*uDivider.y-gripX,(pos.y-.68)*uDivider.z)/dp;
     float r=length(pt);

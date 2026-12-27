@@ -70,7 +70,7 @@ internal class PlanViewer(ctx:Context,role:Role,private val error:(String)->Unit
                 film.count<=0 && wait<1600->"正在匹配角色…"
                 film.count<=0->"暂未匹配 · 保留原画"
                 player!=null->if(player?.isPlaying==true)"轻点暂停 · 长按原画" else "轻点播放 · 长按原画"
-                draft.split->"拖动分界线 · 长按原画"
+                draft.mode==Comparison.AXIS->"拖动分界线 · 长按原画"
                 else->"长按看原画 · 双指缩放"
             }
             postDelayed(this,350)
@@ -80,7 +80,7 @@ internal class PlanViewer(ctx:Context,role:Role,private val error:(String)->Unit
         film.trial=PlanTrial(book,if(player==null)still else null,draft,pinned)
     }
     fun compare(plan:BeautyPlan,left:BeautyPlan?,split:Boolean){
-        draft=Controls(plan.look,split=split)
+        draft=Controls(plan.look,comparison=if(split)Comparison.AXIS else Comparison.OFF)
         pinned=left?.look
         update()
     }

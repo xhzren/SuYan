@@ -43,10 +43,12 @@ class MainActivity: Activity() {
     private var visible=true
     private var scrubbing=false
     private var waitingSurface=false
+    private var resumed=false
     private var resumePlay=false
     private var pinned=false
     private var warning:AlertDialog?=null
     private var enrollment:Dialog?=null
+    private var exporting:ExportDialog?=null
     private var movieSize=Pair(0,0)
     private var bars=mutableListOf<View>()
     private val hide=Runnable{if(!editor && !scrubbing && player?.isPlaying==true)show(false)}
@@ -102,6 +104,7 @@ class MainActivity: Activity() {
         portraitMode=new.orientation!=Configuration.ORIENTATION_LANDSCAPE
         if(player==null)home() else controls()
         sizeSettings()
+        exporting?.resize()
     }
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     private fun remember()=prefs.saveLook(preset,settings,makeupLevels)
@@ -204,6 +207,10 @@ class MainActivity: Activity() {
     }
     override fun onActivityResult(code:Int,result:Int,data:Intent?){
         super.onActivityResult(code,result,data)
+        if(code==ExportDialog.SAVE){
+            exporting?.destination(if(result==RESULT_OK)data?.data else null)
+            return
+        }
         overlayLaunch.result(code,result,data)
         if(code==77 && result==RESULT_OK){
             val u=data?.data?:return
@@ -235,7 +242,7 @@ class MainActivity: Activity() {
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
-播放中轻点画面显示控制栏，按住看原片。分屏时可拖动白线。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
+播放中轻点画面显示控制栏，按住看原片。点对比依次切换双屏、水平轴和关闭。水平轴可左右拖动白线。本地视频可导出原片、美颜或对比画面。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
 
 悬浮美颜通过系统屏幕共享处理其他应用的画面。高清稳定模式仅适用于单应用共享。轻点悬浮球切换预览与原应用，长按选角色、换风格或停止。框选预览的 × 返回悬浮条。切换到敏感内容前，请从悬浮条、通知或首页结束共享。
 
@@ -364,6 +371,8 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         runCatching{contentResolver.releasePersistableUriPermission(Uri.parse(old),Intent.FLAG_GRANT_READ_URI_PERMISSION)}
     }
     private fun release(){
+        val active=exporting
+        exporting=null;active?.close()
         warning?.dismiss();warning=null
         enrollment?.dismiss();enrollment=null
         saveRecent()
@@ -372,7 +381,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val old=player;player=null
         old?.release();film?.dispose();film=null;plain=null;uri=null
         movieSize=Pair(0,0);scrubbing=false;framing=VideoWindow()
-        settings=settings.copy(split=false,original=false,motion=false)
+        settings=settings.copy(comparison=Comparison.OFF,original=false,motion=false)
         resumePlay=false
     }
     private fun leave(){
@@ -381,12 +390,14 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     }
     override fun onBackPressed(){when{editor->{editor=false;controls()};player!=null->leave();else->super.onBackPressed()}}
     override fun onPause(){
+        resumed=false
         resumePlay=player?.playWhenReady==true;player?.pause()
         saveRecent();super.onPause()
     }
     override fun onResume(){
         super.onResume()
-        if(resumePlay)player?.play()
+        resumed=true
+        if(resumePlay && exporting==null)player?.play()
         resumePlay=false
     }
     override fun onDestroy(){debugDialog?.dismiss();release();super.onDestroy()}
@@ -397,7 +408,8 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         bars.forEach{it.visibility=if(on)View.VISIBLE else View.GONE}
         if(on){sync?.invoke();schedule()} else ui.removeCallbacks(hide)
     }
-    private fun videoSize()=VideoSizePx(touch.width,touch.height,movieSize.first,movieSize.second)
+    private fun videoSize()=VideoSizePx(touch.width,touch.height,movieSize.first,movieSize.second,
+        film!=null && settings.mode==Comparison.DUAL)
     private fun updateWindow(next:VideoWindow){
         framing=next
         film?.window=next
@@ -426,7 +438,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         touch.addView(restore,FrameLayout.LayoutParams(dp(48),dp(48),Gravity.LEFT or Gravity.CENTER_VERTICAL)
             .apply{leftMargin=dp(10)})
         touch.setOnTouchListener(VideoGestures(touch,::videoSize,{framing},::updateWindow,
-            {film!=null && settings.compare},
+            {film!=null && settings.mode==Comparison.AXIS},
             {if(editor){editor=false;controls()}else show(!visible)},::toggle,
             {held->
                 if(film!=null && (settings.on || settings.original || debugOptions().active)){
@@ -434,6 +446,24 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                     if(held)touch.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
             }))
+    }
+    private fun exportVideo(){
+        val input=uri?.takeIf{it.scheme=="content"}?:return
+        val ex=player?:return
+        if(exporting!=null)return
+        val restart=ex.playWhenReady
+        ex.pause()
+        val sheet=ExportDialog(this,input,titleText,preset,settings,framing,film!=null){
+            if(exporting!=null && player===ex){
+                exporting=null
+                if(restart && !isFinishing){
+                    if(resumed)ex.play() else resumePlay=true
+                }
+                show(true)
+            }
+        }
+        exporting=sheet
+        sheet.show()
     }
     private fun toggle(){
         val p=player?:return
@@ -460,14 +490,19 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         top.put(symbol("back","返回首页").tap{leave()},46,46)
         val name=top.put(label(titleText,15,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,44,1f)
         val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
-        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on));remember();schedule()}}
+        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on,comparison=Comparison.OFF));remember();schedule()}}
         top.gap(4)
         if(film!=null)top.put(symbol("settings","调试设置",paper,20).tap{debugSettings()},40,44)
         val roleKey=top.put(symbol("role","选择美颜角色").tap{roles()},40,44)
-        val compare=top.put(symbol("split","左右分屏对比").tap{
+        val compare=top.put(symbol("split","切换对比模式").tap{
             if(film==null){toast("兼容播放模式");return@tap}
-            adjust(settings.copy(on=true,split=!settings.split));remember();schedule()
-            if(settings.split)toast("左右拖动白线对比，左原片 · 右美颜")
+            val mode=settings.mode.next()
+            adjust(settings.copy(on=true,comparison=mode));remember();schedule()
+            toast(when(mode){
+                Comparison.OFF->"已关闭对比"
+                Comparison.DUAL->if(movieSize.first>movieSize.second)"双屏 · 上原片，下美颜" else "双屏 · 左原片，右美颜"
+                Comparison.AXIS->"水平轴 · 左原片，右美颜，拖动白线调整"
+            })
         },44,44)
         val transport=row()
         val play=transport.put(symbol("play","播放或暂停",paper,24).tap{toggle()},42,46)
@@ -495,6 +530,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             }
         })
         val actions=row()
+        val compact=resources.configuration.screenWidthDp<380
         val edit=row().apply{
             put(symbol("beauty","美颜",ink,18),25,28)
             put(label("美颜",14,ink,true),42,32)
@@ -502,7 +538,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 editor=true;adjust(settings.copy(on=true));remember();controls()
             }}
         }
-        actions.put(edit,if(resources.configuration.screenWidthDp<350)76 else 90,40);if(film==null)actions.gap()
+        actions.put(edit,if(compact)72 else 90,40);if(film==null)actions.gap()
         if(film!=null)actions.put(label("采集",14).apply{contentDescription="采集当前原片为角色身份照"}.tap{
             val video=film?:return@tap
             ex.pause()
@@ -515,17 +551,20 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 }
             }
         },0,42,1f)
+        if(uri?.scheme=="content")actions.put(label("导出",14,accent,true).apply{
+            contentDescription="导出本地视频"
+        }.tap{exportVideo()},0,42,1f)
         val speed=actions.put(label("",14,paper,true).tap{
             val speeds=floatArrayOf(.5f,.75f,1f,1.25f,1.5f,2f)
             AlertDialog.Builder(this).setTitle("播放速度")
                 .setSingleChoiceItems(speeds.map{decimal(it)+" 倍"}.toTypedArray(),speeds.indexOfFirst{it==ex.playbackParameters.speed}){d,i->
                     film?.speed=speeds[i];ex.setPlaybackSpeed(speeds[i]);d.dismiss();show(true);sync?.invoke()
                 }.show()
-        },52,42)
+        },if(compact)46 else 52,42)
         val loop=actions.put(label("循环",14).tap{
             ex.repeatMode=if(ex.repeatMode==Player.REPEAT_MODE_ONE)Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
             sync?.invoke();schedule()
-        },50,42)
+        },if(compact)44 else 50,42)
         val boost=actions.put(label("补帧",14).tap{
             if(film==null)return@tap
             if(settings.motion)adjust(settings.copy(motion=false))
@@ -535,7 +574,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                     if(player===ex){ex.setPlaybackSpeed(1f);film?.speed=1f;adjust(settings.copy(motion=true));show(true)}
                 }.show()
             schedule()
-        },50,42)
+        },if(compact)44 else 50,42)
         val panel=if(editor)makePanel() else null
         stack.setPadding(pad,dp(if(editor)2 else 25),pad,dp(if(landscape)8 else 16))
         stack.background=if(!editor || side) GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0x00000000,0xac000000.toInt(),0xf30d0c14.toInt()))
@@ -594,7 +633,9 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 settings.motion && film?.boosting==true -> "补帧 +"
                 else -> "补帧"
             }
-            compare.tint=if(settings.split && settings.on)accent else paper
+            compare.tint=if(settings.compare)accent else paper
+            compare.glyph=if(settings.mode==Comparison.DUAL)"dual" else "split"
+            compare.contentDescription="对比 · ${settings.mode.title}，点按切换到${settings.mode.next().title}"
             val role=RoleStore.book?.current
             roleKey.tint=if(role!=null)accent else paper
             roleKey.contentDescription=role?.let{"仅美颜 "+it.name}?:"选择美颜角色"

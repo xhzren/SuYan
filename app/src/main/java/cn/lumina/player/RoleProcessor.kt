@@ -89,7 +89,7 @@ internal class SkinModel(assets:AssetManager):AutoCloseable {
 // Crop in the coordinate system of the two outer eye corners. Reproject it
 // with the displayed mesh so the matte moves with the head between samples.
 private class SkinWorker(private val assets:AssetManager,private val notify:(String)->Unit,
-                         private val repaint:()->Unit):AutoCloseable {
+                         private val repaint:()->Unit,private val offline:Boolean):AutoCloseable {
     private val queue=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean()
     private var model:SkinModel?=null
@@ -111,13 +111,17 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                 (last==null || last.token!==token || time-last.time !in 0 until 105L)
         }
         if(jobs.isEmpty()){busy.set(false);return}
-        // Only this copy uses the detector's borrowed buffer.
-        val frame=copy?.takeIf{it.capacity()==pixels.limit()}?:direct(pixels.limit()).also{copy=it}
-        frame.clear();frame.put(pixels.duplicate().apply{rewind()});frame.flip()
-        queue.execute {
+        // Export owns its frame until all inference finishes. The live
+        // detector lends a buffer only for the duration of this method.
+        val frame=if(offline)pixels else {
+            val tmp=copy?.takeIf{it.capacity()==pixels.limit()}?:direct(pixels.limit()).also{copy=it}
+            tmp.clear();tmp.put(pixels.duplicate().apply{rewind()});tmp.flip()
+            tmp
+        }
+        val run=Runnable {
             try{
                 if(model==null){
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    if(!offline)Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                     model=SkinModel(assets)
                 }
                 for(index in jobs){
@@ -135,16 +139,18 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                 notify("AI 分割不可用，继续使用人脸网格")
             }finally{busy.set(false)}
         }
+        if(offline)run.run() else queue.execute(run)
     }
 
     override fun close(){
-        queue.execute{model?.close();model=null;results=null}
+        val release=Runnable{model?.close();model=null;results=null}
+        if(offline)release.run() else queue.execute(release)
         queue.shutdown()
     }
 }
 
 internal class RoleProcessor(private val assets:AssetManager,private val notify:(String)->Unit,
-                             private val repaint:()->Unit):AutoCloseable {
+                             private val repaint:()->Unit,private val offline:Boolean=false):AutoCloseable {
     private var role:Role?=null
     private var identity:IdentityModel?=null
     @Volatile private var skin:SkinWorker?=null
@@ -164,7 +170,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             if(!segment){association.clear();return sample}
             val next=association.assign(sample)
             if(next.slots.isNotEmpty()){
-                val worker=skin?:SkinWorker(assets,notify,repaint).also{skin=it}
+                val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
                 worker.submit(next.slots,sample.time,next.faces,pixels,w,h)
             }
             return next
@@ -181,7 +187,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             }?:return rejected()
             val pose=poses.observe(gate.token,sample.time,ViewPose.from(p,w,h))
             val projected=selected.project(p,w,h,pose,sample.content)
-            val worker=skin?:SkinWorker(assets,notify,repaint).also{skin=it}
+            val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
             worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h)
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null

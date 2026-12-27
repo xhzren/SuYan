@@ -107,3 +107,30 @@ class Quad {
         glDisable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glDisableVertexAttribArray(1)
     }
 }
+
+// One presentation pass per pane. Sampling a second viewport reuses the
+// same decoded frame, landmarks and beauty output. No second video clock.
+internal fun Pass.present(quad:Quad,size:VideoSizePx,window:VideoWindow,mode:Comparison,
+                          original:Int,processed:Int,mask:Int,density:Float,
+                          upscale:Float=0f,fill:Boolean=false,export:Boolean=false,inset:Int=0):Crop {
+    glBindFramebuffer(GL_FRAMEBUFFER,0)
+    glClear(GL_COLOR_BUFFER_BIT)
+    begin()
+    sampler("uOriginal",1,original)
+    sampler("uFaceMask",2,mask)
+    i("uHideGrip",if(export)1 else 0)
+    fun draw(area:Crop,tex:Int,weight:Float){
+        glViewport(area.left,size.h+inset-area.top-area.height,area.width,area.height)
+        sampler("uFrame",0,tex)
+        f("uUpscale",weight)
+        glUniform4f(get("uWindow"),area.u,area.v,area.du,area.dv)
+        glUniform4f(get("uDivider"),if(mode==Comparison.AXIS)area.split else -1f,
+            area.width.toFloat(),area.height.toFloat(),density)
+        quad.draw()
+    }
+    val output=size.crop(window,second=true,fill=fill)
+    if(mode==Comparison.DUAL)draw(size.crop(window,fill=fill),original,0f)
+    val scale=output.width/(size.movieW*output.du)
+    draw(output,processed,((scale-1f)*1.6f).coerceIn(0f,1f)*upscale)
+    return output
+}

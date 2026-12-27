@@ -317,33 +317,28 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
     }
     private fun display(intermediate:Boolean){
-        glBindFramebuffer(GL_FRAMEBUFFER,0)
-        glClear(GL_COLOR_BUFFER_BIT)
         if(screenW<=0 || screenH<=0)return
-        val area=window.fit(screenW,max(1,screenH-panelInset),w,h,fillScreen)
-        glViewport(area.left,screenH-area.top-area.height,area.width,area.height)
         val c=trial?.controls?:strength
-        // After a seek the cached beauty buffer may outlive its source texture.
         val paired=displayed>=0 && shownRaw!=0
-        if(intermediate && c.interpolate){
+        val mode=if(paired)c.mode else Comparison.OFF
+        val size=VideoSizePx(screenW,max(1,screenH-panelInset),w,h,mode==Comparison.DUAL)
+        val area=if(intermediate && c.interpolate){
+            val crop=size.crop(window,fill=fillScreen)
+            glBindFramebuffer(GL_FRAMEBUFFER,0)
+            glClear(GL_COLOR_BUFFER_BIT)
+            glViewport(crop.left,screenH-crop.top-crop.height,crop.width,crop.height)
             mid.begin();mid.sampler("uA",0,out[1-shownIdx].tex);mid.sampler("uB",1,out[shownIdx].tex)
             mid.sampler("uFlow",2,field);mid.sampler("uMix",3,mix)
-            glUniform4f(mid["uWindow"],area.u,area.v,area.du,area.dv)
+            glUniform4f(mid["uWindow"],crop.u,crop.v,crop.du,crop.dv)
+            quad.draw()
+            crop
         }else{
-            present.begin()
-            present.sampler("uFrame",0,if(c.original && paired)shownRaw else out[shownIdx].tex)
-            present.sampler("uOriginal",1,if(shownLeft!=null && c.compare)out[1-shownIdx].tex else shownRaw)
-            present.sampler("uFaceMask",2,effect.matte.tex)
-            // Avoid alternating detail between interpolated and decoded frames.
-            val scale=area.width/(w*area.du)
             val superRes=shownLeft==null && Enhancement.UPSCALE.enabled(face.enhancements) && c.on && !c.original &&
                 paired && shownFaces>0 && !c.interpolate
-            present.f("uUpscale",if(superRes)((scale-1f)*1.6f).coerceIn(0f,1f)*c.amount*.008f else 0f)
-            glUniform4f(present["uWindow"],area.u,area.v,area.du,area.dv)
-            glUniform4f(present["uDivider"],if(c.compare && paired)area.split else -1f,
-                        area.width.toFloat(),area.height.toFloat(),density)
+            val original=if(shownLeft!=null && c.compare)out[1-shownIdx].tex else shownRaw
+            present.present(quad,size,window,mode,original,if(c.original && paired)shownRaw else out[shownIdx].tex,
+                effect.matte.tex,density,if(superRes)c.amount*.008f else 0f,fillScreen,inset=panelInset)
         }
-        quad.draw()
         if(debug.active && !debugFailed && paired && !c.original){
             try{
                 val renderer=diagnostics?:DebugRenderer(context.assets,density).also{diagnostics=it}
@@ -352,7 +347,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
                     roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats,submissionMs)
                 renderer.draw(debug,report,area,quad,out[shownIdx],effect.matte,effect.roleTexture,
-                    screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(c.compare)area.split else -1f,
+                    screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(mode==Comparison.AXIS)area.split else -1f,
                     effect.extraTexture,effect.uploadedExtra)
                 debugRefresh=false
             }catch(e:Exception){

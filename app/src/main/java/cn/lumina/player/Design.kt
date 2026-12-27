@@ -88,6 +88,8 @@ class Symbol(ctx:Context,name:String,color:Int,private val n:Int):View(ctx) {
             "info"->{c.drawCircle(12f,12f,9f,p);seg(12,11,12,16);p.strokeWidth=2.4f;c.drawPoint(12f,7.6f,p);p.strokeWidth=1.75f}
             "play"->{p.style=Paint.Style.FILL_AND_STROKE;lines(6,4,20,12,6,20,6,4)}
             "pause"->{p.style=Paint.Style.FILL;c.drawRoundRect(5f,4f,10f,20f,1.3f,1.3f,p);c.drawRoundRect(14f,4f,19f,20f,1.3f,1.3f,p)}
+            "dual"->{c.drawRoundRect(2f,4f,10f,20f,2f,2f,p);p.style=Paint.Style.FILL;c.drawRoundRect(14f,4f,22f,20f,2f,2f,p)}
+            "export"->{lines(3,15,3,20,21,20,21,15);lines(7,8,12,3,17,8);seg(12,3,12,15)}
             "split"->{c.drawRoundRect(2.5f,4f,21.5f,20f,3f,3f,p);seg(12,2,12,22);p.style=Paint.Style.FILL;c.drawRoundRect(5f,6.5f,10f,17.5f,1f,1f,p)}
             "expand"->{repeat(4){lines(4,9,4,4,9,4);c.rotate(90f,12f,12f)}}
             "shrink"->{repeat(4){lines(3,9,9,9,9,3);c.rotate(90f,12f,12f)}}

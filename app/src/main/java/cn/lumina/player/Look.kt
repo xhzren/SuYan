@@ -182,9 +182,15 @@ data class Look(
     }
 }
 
-data class Controls(val look:Look,val on:Boolean=true,val split:Boolean=false,
+enum class Comparison(val title:String) {
+    OFF("关闭"), DUAL("双屏"), AXIS("水平轴");
+    fun next()=when(this){ OFF->DUAL; DUAL->AXIS; AXIS->OFF }
+}
+
+data class Controls(val look:Look,val on:Boolean=true,val comparison:Comparison=Comparison.OFF,
                     val original:Boolean=false,val motion:Boolean=false,val amount:Int=100) {
     val effective=look.scaled(amount)
-    val compare get()=on && split && !original
+    val mode get()=if(on && !original)comparison else Comparison.OFF
+    val compare get()=mode!=Comparison.OFF
     val interpolate get()=motion && !compare && !original
 }

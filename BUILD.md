@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.20.0
+# 构建和安装映柔 0.21.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.20.0`，版本号为 `41`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.21.0`，版本号为 `42`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -52,7 +52,7 @@ adb shell am start -n cn.lumina.player/.MainActivity
 
 调试版和正式版包名相同。使用不同证书构建的 APK 无法互相覆盖。已有正式版时，建议先用另一台测试设备或模拟器。卸载应用会丢失其本地设置和播放记录。
 
-安装后打开一段本地 SDR 视频，选择「高级」。右上角出现「✦ 高级」代表存在可用的人脸轨迹。参照[三套风格参数](STYLES.md)核对高级的美拉德眼妆 45、童真的美白 70 和经典的嘴巴宽度 −5。在美颜底栏依次选择冰透、元气橘、冻伤和水光。调低口红强度，切到「无」后选回元气橘并重启，确认四项读数保留。左右滑动底栏检查其余分类。点回转箭头应恢复高级和美拉德眼妆 45。窄屏可左右滑动风格栏，检查其余四种预设。开启分屏、拖动白线、双指放大、单指平移，再点左侧还原。完整检查步骤见[开发指南](DEVELOPMENT.md)。
+安装后打开一段本地 SDR 视频，选择「高级」。右上角出现「✦ 高级」代表存在可用的人脸轨迹。参照[三套风格参数](STYLES.md)核对高级的美拉德眼妆 45、童真的美白 70 和经典的嘴巴宽度 −5。在美颜底栏依次选择冰透、元气橘、冻伤和水光。调低口红强度，切到「无」后选回元气橘并重启，确认四项读数保留。左右滑动底栏检查其余分类。点回转箭头应恢复高级和美拉德眼妆 45。窄屏可左右滑动风格栏，检查其余四种预设。点对比切换到双屏，再点一次进入水平轴，拖动白线、双指放大、单指平移，再点左侧还原。完整检查步骤见[开发指南](DEVELOPMENT.md)。
 
 ## 4. 构建和签名正式版
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.20.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.21.0'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.20.0 使用 41，后续发布请使用大于 41 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.21.0 使用 42，后续发布请使用大于 42 的版本号。
 
-| 配置项 | 0.4.0 至 0.20.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.21.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.21.0 构建核对
+
+- 包名 `cn.lumina.player`，版本号 42。沿用原签名、SDK、四种 ABI、依赖、模型与权限。支持覆盖安装同签名的 0.20.0。导出使用系统编解码器与文件选择器，无需额外安装 FFmpeg 或申请全盘写入权限。
+- 运行 `./gradlew testDebugUnitTest assembleDebug assembleRelease`、`python3 tools/check_display.py`、`python3 tools/verify_shaders.py` 和 `sha256sum -c SHA256SUMS`。对比测试范围见[开发记录](DEVELOPMENT.md#0210-双屏对比与本地视频导出)。
+- 安装后选择横版和竖版 SDR 短片，核对三档循环、双屏同步缩放、白线位置、暂停及恢复。分别导出四种结果，比较原片文件哈希和效果视频的方向、时间戳、声画同步。检查取消、空间不足和拒绝覆盖已有文件。按第 4 节校验[正式版](https://github.com/xhzren/SuYan/releases/tag/v0.21.0)及签名。
 
 ## 0.20.0 构建核对
 

@@ -50,14 +50,51 @@ fun contentRect(pixels:ByteBuffer,w:Int,h:Int):FloatArray {
 
 // The GL thread lends a small RGBA buffer only when the worker is idle.
 class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit) {
-    private val ctx=context.applicationContext
+    private val analyzer=FaceAnalyzer(context.applicationContext,notify,repaint)
+    internal val roles get()=analyzer.roles
+    private var errors=0
     private val queue=Executors.newSingleThreadExecutor()
     private val buffers=DetectorBuffers()
     @Volatile var ready=false
     @Volatile internal var results:Results?=null
+    init {
+        queue.execute {
+            try { analyzer.open(); ready=true; repaint() }
+            catch (e:Throwable) {Log.e("Lumina","Face model",e); notify("人脸模型加载失败，播放原画")}
+        }
+    }
+    fun acquire(w:Int,h:Int,priority:Boolean=false):ByteBuffer? =
+        if(ready)buffers.acquire(w*h*4,priority) else null
+    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false,segment:Boolean=false) {
+        if(queue.isShutdown){buffers.release(pixels);return}
+        queue.execute {
+            try {
+                val start=if(debug)SystemClock.elapsedRealtime() else 0L
+                val selected=analyzer.sample(pixels,w,h,id,pts,guide,book,debug,segment)
+                val timed=if(debug)selected.copy(analysisMs=SystemClock.elapsedRealtime()-start) else selected
+                results=Results(timed,results?.newest)
+                errors=0
+            }catch(e:Throwable) {
+                Log.e("Lumina","Face detection",e)
+                if(++errors>=2){ ready=false; notify("当前设备无法运行人脸检测，已恢复原画") }
+            }finally { buffers.release(pixels); repaint() }
+        }
+    }
+    @Synchronized fun close(){
+        if(queue.isShutdown)return
+        ready=false
+        queue.execute{analyzer.close()}
+        queue.shutdown()
+    }
+}
+
+// Each owner constructs, runs and releases its own models on one thread.
+// Playback queues samples. Export walks the media clock without skipping work.
+internal class FaceAnalyzer(private val ctx:Context,notify:(String)->Unit,repaint:()->Unit,
+                            private val offline:Boolean=false):AutoCloseable {
     private var engine: FaceLandmarker?=null
     private val search=FaceSearch()
-    internal val roles=RoleProcessor(ctx.assets,notify,repaint)
+    internal val roles=RoleProcessor(ctx.assets,notify,repaint,offline)
     private var local:FaceLandmarker?=null
     private var localDisabled=false
     private var distant:DistantDetector?=null
@@ -76,7 +113,6 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     }
     private var patch:ByteBuffer?=null
     private var lastTime=0L
-    private var errors=0
     private fun make(mode:RunningMode=RunningMode.VIDEO):FaceLandmarker {
         val base=BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()
         return FaceLandmarker.createFromOptions(ctx,FaceLandmarker.FaceLandmarkerOptions.builder()
@@ -84,14 +120,7 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
             .setMinFaceDetectionConfidence(if(mode==RunningMode.IMAGE).48f else .50f).setMinFacePresenceConfidence(.50f)
             .setMinTrackingConfidence(.5f).build())
     }
-    init {
-        queue.execute {
-            try { engine=make(); ready=true; repaint() }
-            catch (e:Throwable) {Log.e("Lumina","Face model",e); notify("人脸模型加载失败，播放原画")}
-        }
-    }
-    fun acquire(w:Int,h:Int,priority:Boolean=false):ByteBuffer? =
-        if(ready)buffers.acquire(w*h*4,priority) else null
+    fun open(){engine=make()}
     private fun detect(pixels:ByteBuffer,w:Int,h:Int,tile:Tile?):List<FloatArray>{
         val data=if(tile==null)pixels.duplicate() else {
             val bytes=tile.side*tile.side*4
@@ -111,45 +140,31 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
                 }
             }
     }
-    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false,segment:Boolean=false) {
-        if(queue.isShutdown){buffers.release(pixels);return}
-        queue.execute {
-            try {
-                val start=if(debug)SystemClock.elapsedRealtime() else 0L
-                // Keep the model warm on repeat and seek. Epochs isolate results,
-                // including a detection that was still running during a seek.
-                // MediaPipe needs a strictly monotonic clock even after a backward seek.
-                lastTime=max(SystemClock.elapsedRealtime(),lastTime+1)
-                val content=contentRect(pixels,w,h)
-                val result=if(localDisabled)Sample(id,pts,detect(pixels,w,h,null),content,guide) else
-                    search.analyze(w,h,id,pts,guide,content,book!=null && book.current==null,
-                        {proposals(pixels,w,h)}){ tile ->
-                        if(tile==null)detect(pixels,w,h,null)
-                        else if(localDisabled)emptyList()
-                        else try {detect(pixels,w,h,tile)}
-                        catch(e:Throwable){
-                            // The optional interpreter must never disable normal detection.
-                            Log.w("Lumina","Local face search unavailable",e)
-                            localDisabled=true
-                            runCatching{local?.close()};local=null
-                            emptyList()
-                        }
-                    }
-                val selected=roles.filter(result,book,pixels,w,h,debug,segment)
-                val timed=if(debug)selected.copy(analysisMs=SystemClock.elapsedRealtime()-start) else selected
-                results=Results(timed,results?.newest)
-                errors=0
-            }catch(e:Throwable) {
-                Log.e("Lumina","Face detection",e)
-                if(++errors>=2){ ready=false; notify("当前设备无法运行人脸检测，已恢复原画") }
-            }finally { buffers.release(pixels); repaint() }
-        }
+    fun sample(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,
+               debug:Boolean,segment:Boolean):Sample {
+        // Keep the model warm on repeat and seek. Epochs isolate results,
+        // including a detection that was still running during a seek.
+        // MediaPipe needs a strictly monotonic clock even after a backward seek.
+        lastTime=max(if(offline)pts else SystemClock.elapsedRealtime(),lastTime+1)
+        val content=contentRect(pixels,w,h)
+        val result=if(localDisabled)Sample(id,pts,detect(pixels,w,h,null),content,guide) else
+            search.analyze(w,h,id,pts,guide,content,book!=null && book.current==null,
+                {proposals(pixels,w,h)}){ tile ->
+                if(tile==null)detect(pixels,w,h,null)
+                else if(localDisabled)emptyList()
+                else try {detect(pixels,w,h,tile)}
+                catch(e:Throwable){
+                    // The optional interpreter must never disable normal detection.
+                    Log.w("Lumina","Local face search unavailable",e)
+                    localDisabled=true
+                    runCatching{local?.close()};local=null
+                    emptyList()
+                }
+            }
+        return roles.filter(result,book,pixels,w,h,debug,segment)
     }
-    @Synchronized fun close(){
-        if(queue.isShutdown)return
-        ready=false
-        queue.execute {roles.close();distant?.close();distant=null;local?.close();local=null;engine?.close();engine=null}
-        queue.shutdown()
+    override fun close(){
+        roles.close();distant?.close();local?.close();engine?.close()
     }
 }
 fun direct(n:Int):ByteBuffer=ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())

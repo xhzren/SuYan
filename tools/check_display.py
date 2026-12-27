@@ -51,3 +51,15 @@ for tw, th in [(256, 160), (160, 256), (180, 180), (333, 105), (123, 267)]:
     assert np.max(np.abs(rgb[:, :, 1] - ys[:, None])) <= 1
     assert np.all(rgb[:, :, 2] == 255)
 print("5 edge-to-edge centre crop checks passed")
+
+# Export keeps the axis at its visible fraction without stamping touch UI.
+draw(screen, "PRESENT", Frame=b, Original=a, Window=(0, 0, 1, 1),
+     Divider=(.25, w, h, 1.), HideGrip=1)
+clean = screen.read()[::-1]
+assert np.all(clean[:, :w//4-2, 2] == 0)
+assert np.all(clean[:, w//4+2:, 2] == 255)
+assert np.all(clean[:, w//4-1, 2] > 100)
+draw(screen, "PRESENT", Frame=b, Original=a, Window=(0, 0, 1, 1),
+     Divider=(.25, w, h, 1.), HideGrip=0)
+assert np.any(screen.read()[::-1] != clean)
+print("Export divider retains position and omits the drag handle")

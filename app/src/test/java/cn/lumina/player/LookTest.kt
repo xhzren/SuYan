@@ -202,10 +202,10 @@ class LookTest {
     }
 
     @Test fun interpolationAndSplitNeverMixFrames(){
-        val enabled=Controls(native,motion=true,split=true)
+        val enabled=Controls(native,motion=true,comparison=Comparison.AXIS)
         assertTrue(enabled.compare)
         assertFalse(enabled.interpolate)
-        assertTrue(enabled.copy(split=false).interpolate)
+        assertTrue(enabled.copy(comparison=Comparison.OFF).interpolate)
         assertFalse(enabled.copy(on=false).compare)
         assertFalse(enabled.copy(original=true).compare)
     }
