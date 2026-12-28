@@ -463,12 +463,14 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     override fun onBackPressed(){when{editor->closeEditor();player!=null->leave();else->super.onBackPressed()}}
     override fun onPause(){
         resumed=false
+        exporting?.foreground(false)
         resumePlay=player?.playWhenReady==true;player?.pause()
         saveRecent();super.onPause()
     }
     override fun onResume(){
         super.onResume()
         resumed=true
+        exporting?.foreground(true)
         if(resumePlay && exporting==null)player?.play()
         resumePlay=false
     }
@@ -524,10 +526,27 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val ex=player?:return
         if(exporting!=null)return
         val restart=ex.playWhenReady
+        val at=ex.currentPosition
+        val buffer=local
+        // videoFormat can describe the packed two-pane buffer. Estimate
+        // from the selected source track, which is also what we export.
+        val video=ex.currentTracks.groups.firstNotNullOfOrNull{group->
+            if(group.type!=C.TRACK_TYPE_VIDEO)null
+            else (0 until group.length).firstOrNull{group.isTrackSelected(it)}?.let{group.getTrackFormat(it)}
+        }?:ex.videoFormat.takeIf{buffer==null}
         ex.pause()
-        val sheet=ExportDialog(this,input,titleText,preset,settings,framing,film!=null){
+        var waitForStop:(()->Unit)?=null
+        val sheet=ExportDialog(this,input,titleText,preset,settings,framing,film!=null,
+            ex.duration,at,video,ex.audioFormat,beforeRender={
+                if(waitForStop==null)waitForStop=buffer?.stopForExport(ex)
+                waitForStop
+            }){
             if(exporting!=null && player===ex){
                 exporting=null
+                if(waitForStop!=null && !isFinishing){
+                    ex.seekTo(at)
+                    ex.prepare()
+                }
                 if(restart && !isFinishing){
                     if(resumed)ex.play() else resumePlay=true
                 }

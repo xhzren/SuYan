@@ -19,7 +19,7 @@ internal enum class ExportMode(val title:String,val comparison:Comparison) {
 // Freeze the role, look, total strength and divider before the first frame.
 // Player zoom, long press, speed, debug overlays and interpolation are transient.
 internal class ExportPlan(val mode:ExportMode,source:Controls,split:Float,
-                          val flags:Int,val book:Catalog){
+                          val flags:Int,val book:Catalog,val options:ExportOptions=ExportOptions()){
     val controls=source.copy(on=mode!=ExportMode.ORIGINAL,comparison=mode.comparison,
         original=false,motion=false)
     val window=VideoWindow(split=split.coerceIn(0f,1f))
@@ -31,19 +31,24 @@ internal class ExportPlan(val mode:ExportMode,source:Controls,split:Float,
         val dual=mode==ExportMode.DUAL
         val cols=if(dual && w<=h)2 else 1
         val rows=if(dual && w>h)2 else 1
-        // Use the same processing resolution as Film. Only the presentation
-        // canvas is resized to the encoder limits. Both panes stay complete.
-        val scale=min(1f,1920f/max(w,h))
+        // Bound both dimensions of the working textures, even on square inputs.
+        // Both panes share the same textures and stay complete.
+        val scale=minOf(1f,options.size.limit*16f/9/max(w,h),options.size.limit.toFloat()/min(w,h))
         val x=max(1,(w*scale).roundToInt())
         val y=max(1,(h*scale).roundToInt())
         val wide=x*cols
         val tall=y*rows
-        for(limit in intArrayOf(1080,960,720,540,480,360)){
+        for(limit in intArrayOf(2160,1440,1080,960,720,540,480,360)){
+            if(limit>options.size.limit)continue
             val k=minOf(1f,limit.toFloat()/min(wide,tall),limit*16f/9/max(wide,tall))
             fun aligned(n:Int,step:Int)=max(step,(n*k/step).roundToInt()*step)
             val ow=aligned(wide,max(2,alignW))
             val oh=aligned(tall,max(2,alignH))
-            if(supported(ow,oh))return VideoSizePx(ow,oh,x,y,dual)
+            if(supported(ow,oh)){
+                // If a 4K request falls back, avoid retaining a 4K working set.
+                val factor=if(options.size==ExportSize.SOURCE)k else 1f
+                return VideoSizePx(ow,oh,max(1,(x*factor).roundToInt()),max(1,(y*factor).roundToInt()),dual)
+            }
         }
         throw ExportProblem("设备不支持该视频的导出尺寸")
     }

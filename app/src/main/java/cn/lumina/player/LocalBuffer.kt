@@ -1,6 +1,7 @@
 package cn.lumina.player
 
 import android.content.Context
+import android.os.Handler
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -19,6 +20,23 @@ internal class LocalBuffer(val seconds:Int,val controls:Controls,val flags:Int){
     @Volatile var frames=0L
     @Volatile var stacked=false
     @Volatile var book:Catalog?=null
+    // stop() enqueues disable() on the playback looper. Cancelling a queue
+    // interrupts its worker, but codecs are only free once renderAhead unwinds.
+    private val rendering=Semaphore(1)
+    fun render(block:()->Unit){
+        rendering.acquire()
+        try{block()}finally{rendering.release()}
+    }
+    fun stopForExport(player:ExoPlayer):()->Unit{
+        val disabled=CountDownLatch(1)
+        player.stop()
+        Handler(player.playbackLooper).post{disabled.countDown()}
+        return {
+            if(!disabled.await(10,TimeUnit.SECONDS) || !rendering.tryAcquire(10,TimeUnit.SECONDS))
+                throw ExportProblem("预渲染尚未停止，请稍后重试")
+            rendering.release()
+        }
+    }
     fun factory(ctx:Context):RenderersFactory{
         val standard=DefaultRenderersFactory(ctx)
         return RenderersFactory{handler,video,audio,text,meta->
@@ -89,7 +107,10 @@ internal class RenderQueue(private val ctx:Context,val source:SampleStream,
                         original=f
                         job=executor.submit{
                             try{
-                                renderAhead(ctx,this,f,position)
+                                config.render{
+                                    ensureActive()
+                                    renderAhead(ctx,this,f,position)
+                                }
                                 complete=true
                             }catch(t:Throwable){failure=t}
                         }

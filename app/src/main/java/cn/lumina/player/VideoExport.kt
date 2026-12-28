@@ -109,7 +109,7 @@ internal class SourceTrack(val format:MediaFormat,val input:MediaExtractor):Auto
 
 // Both clocks keep their original offsets. Do not derive timestamps from
 // frame number, decoder wall time or the playback speed.
-private class MovieWriter(file:File,private val sound:SourceTrack?,private val origin:Long):AutoCloseable {
+private class MovieWriter(file:File,private val sound:SourceTrack?,private val origin:Long,private val durationUs:Long?):AutoCloseable {
     private val mux=MediaMuxer(file.path,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     private var video=-1
     private var audio=-1
@@ -124,6 +124,7 @@ private class MovieWriter(file:File,private val sound:SourceTrack?,private val o
         while(input.sampleTrackIndex>=0 && input.sampleTime-origin<=us){
             checkExport()
             val time=input.sampleTime-origin
+            if(durationUs!=null && time>=durationUs)break
             val n=src.read(packet)
             if(n<0)break
             if(n>0 && time>=0){
@@ -182,7 +183,7 @@ private class MovieWriter(file:File,private val sound:SourceTrack?,private val o
 }
 
 internal class VideoExport(private val ctx:Context,private val source:Uri,private val plan:ExportPlan){
-    fun render(file:File,progress:(Int)->Unit){
+    fun render(file:File,progress:(ExportStats)->Unit){
         require(source.scheme=="content" || source.scheme=="file")
         checkExport()
         val video=SourceTrack.open(ctx,source,"video/")?:throw ExportProblem("未找到视频轨道")
@@ -191,35 +192,47 @@ internal class VideoExport(private val ctx:Context,private val source:Uri,privat
             val color=format.intOr(MediaFormat.KEY_COLOR_TRANSFER,0)
             if(color==MediaFormat.COLOR_TRANSFER_ST2084 || color==MediaFormat.COLOR_TRANSFER_HLG)
                 throw ExportProblem("HDR 视频仅支持导出原片")
-            withAudio(ctx,source){sound,offset->
-                val origin=min(video.firstUs,sound?.let{it.firstUs+offset}?:video.firstUs)
-                val encoder=MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val options=plan.options
+            val clip=options.range?.absolute(video.firstUs)
+            val mime=options.codec.mime
+            val begin=SystemClock.elapsedRealtime()
+            if(clip!=null && clip.fromUs>video.firstUs)
+                video.input.seekTo(clip.fromUs,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            withAudio(ctx,source,video,clip){sound,offset->
+                val origin=clip?.fromUs?:min(video.firstUs,sound?.let{it.firstUs+offset}?:video.firstUs)
+                val encoder=try{MediaCodec.createEncoderByType(mime)}
+                    catch(_:Exception){throw ExportProblem("设备没有可用的 ${options.codec.label} 编码器，请更换编码格式")}
                 try{
                     val rotation=format.intOr(MediaFormat.KEY_ROTATION,0)
-                    val caps=encoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+                    val caps=encoder.codecInfo.getCapabilitiesForType(mime).videoCapabilities
                     val size=plan.layout(format.getInteger(MediaFormat.KEY_WIDTH),format.getInteger(MediaFormat.KEY_HEIGHT),
                         rotation,caps.widthAlignment,caps.heightAlignment,caps::isSizeSupported)
                     val rate=runCatching{format.getInteger(MediaFormat.KEY_FRAME_RATE)}.getOrDefault(30).coerceIn(1,120)
-                    val output=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,size.w,size.h).apply{
+                    val bitrate=caps.bitrateRange.clamp(options.bitrate(size.w,size.h,rate))
+                    val output=MediaFormat.createVideoFormat(mime,size.w,size.h).apply{
                         setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_FRAME_RATE,rate)
-                        setInteger(MediaFormat.KEY_BIT_RATE,(size.w*size.h*rate*.19).roundToInt()
-                            .coerceIn(1_000_000,32_000_000).let{caps.bitrateRange.clamp(it)})
+                        setInteger(MediaFormat.KEY_BIT_RATE,bitrate)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
                         if(Build.VERSION.SDK_INT>=29)setInteger(MediaFormat.KEY_MAX_B_FRAMES,0)
                     }
-                    encoder.configure(output,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    try{encoder.configure(output,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)}
+                    catch(_:RuntimeException){throw ExportProblem("当前编码配置不可用，请降低分辨率或切换为 H.264")}
                     val surface=encoder.createInputSurface()
                     try{
                         encoder.start()
-                        MovieWriter(file,sound,origin-offset).use{writer->
-                            val count=withVideo(video,rotation,size,surface,encoder,writer,origin,progress)
+                        MovieWriter(file,sound,origin-offset,clip?.durationUs).use{writer->
+                            val count=withVideo(video,rotation,size,surface,encoder,writer,origin,clip){frames,pts,duration->
+                                progress(ExportStats(size,bitrate,frames,SystemClock.elapsedRealtime()-begin,pts,duration))
+                            }
                             checkExport()
                             encoder.signalEndOfInputStream()
                             writer.drain(encoder,true)
                             val end=if(format.containsKey(MediaFormat.KEY_DURATION))
                                 video.firstUs-origin+format.getLong(MediaFormat.KEY_DURATION) else -1L
-                            writer.finish(count,end)
+                            if(count==0)throw ExportProblem("所选区间没有可导出的视频帧，请扩大范围")
+                            val stop=if(clip==null)end else if(end>0)min(end,clip.durationUs) else clip.durationUs
+                            writer.finish(count,stop)
                         }
                     }finally{surface.release()}
                 }finally{encoder.release()}
@@ -228,9 +241,9 @@ internal class VideoExport(private val ctx:Context,private val source:Uri,privat
     }
 
     private fun withVideo(video:SourceTrack,rotation:Int,size:VideoSizePx,output:Surface,
-                          encoder:MediaCodec,writer:MovieWriter,origin:Long,progress:(Int)->Unit):Int {
+                          encoder:MediaCodec,writer:MovieWriter,origin:Long,clip:MediaInterval?,progress:(Int,Long,Long)->Unit):Int {
         val f=video.format
-        val duration=if(f.containsKey(MediaFormat.KEY_DURATION))f.getLong(MediaFormat.KEY_DURATION) else 0L
+        val duration=clip?.durationUs?:if(f.containsKey(MediaFormat.KEY_DURATION))f.getLong(MediaFormat.KEY_DURATION) else 0L
         // Bake display rotation once into the pixels, including both panes.
         f.setInteger(MediaFormat.KEY_ROTATION,0)
         if(Build.VERSION.SDK_INT>=29)f.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP,0)
@@ -244,7 +257,7 @@ internal class VideoExport(private val ctx:Context,private val source:Uri,privat
                     decoder.start()
                     val info=MediaCodec.BufferInfo()
                     var last=-1L
-                    var percent=-1
+                    var updated=0L
                     var since=SystemClock.elapsedRealtime()
                     while(true){
                         checkExport()
@@ -256,22 +269,27 @@ internal class VideoExport(private val ctx:Context,private val source:Uri,privat
                             if(SystemClock.elapsedRealtime()-since>30000L)throw ExportProblem("视频解码超时")
                             continue
                         }
+                        // Stop on ordered decoded output, never on a compressed B-frame's input PTS.
                         val pts=info.presentationTimeUs-origin
-                        val render=info.size>0 && pts>last && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0
+                        val picture=info.size>0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0
+                        val render=picture && pts>last && (clip==null || clip.accepts(info.presentationTimeUs))
                         decoder.releaseOutputBuffer(i,render)
+                        if(picture && clip!=null && info.presentationTimeUs>=clip.untilUs)break
                         if(render){
                             renderer.render(pts)
                             checkExport()
                             submit(pts)
                             frames++;last=pts
-                            if(duration>0){
-                                val value=(100.0*pts/duration).toInt().coerceIn(0,99)
-                                if(value!=percent){progress(value);percent=value}
+                            val now=SystemClock.elapsedRealtime()
+                            if(frames==1 || now-updated>=400L){
+                                progress(frames,pts,duration)
+                                updated=now
                             }
                         }
                         if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0)break
                         since=SystemClock.elapsedRealtime()
                     }
+                    progress(frames,last.coerceAtLeast(0),duration)
                 }finally{decoder.release()}
             }
         }

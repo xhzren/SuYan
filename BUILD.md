@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.24.0
+# 构建和安装映柔 0.25.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.24.0`，版本号为 `46`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.25.0`，版本号为 `47`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.24.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.25.0'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.24.0 使用 46，后续发布请使用大于 46 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.25.0 使用 47，后续发布请使用大于 47 的版本号。
 
-| 配置项 | 0.4.0 至 0.24.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.25.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,12 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.25.0 构建核对
+
+- 版本号 47，使用原证书覆盖 0.24.0。沿用包名、SDK、模型和权限。无需引入第三方媒体库。H.264 和 H.265 使用系统 MediaCodec。
+- 执行 `./gradlew testDebugUnitTest assembleDebug assembleRelease` 和 `sha256sum -c SHA256SUMS`。参见[导出回归记录](DEVELOPMENT.md#0250-分段导出与成片试看)。
+- 用带时间码和声音的长片，选一段非关键帧开头的区间。检查试看、返回调整、取消和正式另存，核对输出首尾、旋转、音画同步及源文件。分别试 H.264、H.265 和双屏。播放缓冲设为 0 秒和 3 秒各试一次，检查导出退出后是否恢复原位置与播放状态。红米 K70 上另测 4K、长时间温升及可用空间不足。未支持的编码组合应给出提示。
 
 ## 0.24.0 构建核对
 

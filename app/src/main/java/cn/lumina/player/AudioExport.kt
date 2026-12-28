@@ -14,29 +14,52 @@ import kotlin.math.min
 // Keep AAC lossless. For another decodable audio format, prepare a single
 // temporary AAC track before opening the two video codecs. Memory use stays
 // bounded and audio cannot starve the video encoder during slow inference.
-internal fun withAudio(ctx:Context,uri:Uri,write:(SourceTrack?,Long)->Unit){
+internal fun withAudio(ctx:Context,uri:Uri,video:SourceTrack,range:MediaInterval?,write:(SourceTrack?,Long)->Unit){
     SourceTrack.open(ctx,uri,"audio/").use{src->
-        if(src==null || src.format.mime==MediaFormat.MIMETYPE_AUDIO_AAC){
-            write(src,0L)
-            return
+        if(src==null){write(null,0L);return}
+        val shift=if(video.firstUs>0 && src.firstUs==0L)try{
+            ctx.contentResolver.openAssetFileDescriptor(uri,"r")?.use{fd->
+                if(fd.startOffset!=0L)0L else fd.createInputStream().use{stream->
+                    Mp4Timing.audioShift(stream.channel,video.format.intOr("track-id",-1),video.firstUs,
+                        src.format.intOr("track-id",-1),src.firstUs)
+                }
+            }?:0L
+        }catch(_:Exception){0L} else 0L
+        // Seek on the extractor's audio clock. The muxer then maps each
+        // packet back to the same presentation origin as decoded pictures.
+        val clip=range?.let{MediaInterval(it.fromUs-shift,it.untilUs-shift)}
+        val aac=src.format.mime==MediaFormat.MIMETYPE_AUDIO_AAC
+        if(clip!=null){
+            val input=src.input
+            // Keep compressed AAC packets intact. Decode a little pre-roll
+            // for formats such as MP3, then trim PCM on sample boundaries.
+            val seek=clip.fromUs-(if(aac)0L else 200000L)
+            if(seek>src.firstUs)input.seekTo(seek,android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            if(aac)while(input.sampleTrackIndex>=0 && input.sampleTime<clip.fromUs){
+                checkExport()
+                if(!input.advance())break
+            }
+            if(input.sampleTrackIndex<0 || input.sampleTime>=clip.untilUs){write(null,0L);return}
         }
+        if(aac){write(src,shift);return}
         val file=ExportCache.create(ctx,".m4a")
         try{
-            convertAudio(src,file)
+            val first=convertAudio(src,file,clip)?:run{write(null,0L);return}
             val converted=SourceTrack.open(ctx,Uri.fromFile(file),"audio/")
                 ?:throw ExportProblem("音轨转换失败，可选择导出原片")
-            converted.use{write(it,src.firstUs-it.firstUs)}
+            converted.use{write(it,first-it.firstUs+shift)}
         }finally{file.delete()}
     }
 }
 
-private fun convertAudio(source:SourceTrack,file:File){
+private fun convertAudio(source:SourceTrack,file:File,clip:MediaInterval?):Long?{
     val decoder=MediaCodec.createDecoderByType(source.format.mime)
     try{
         decoder.configure(source.format,null,null,0)
         decoder.start()
         val info=MediaCodec.BufferInfo()
         var aac:AacWriter?=null
+        var first:Long?=null
         try{
             var last=SystemClock.elapsedRealtime()
             while(true){
@@ -51,13 +74,32 @@ private fun convertAudio(source:SourceTrack,file:File){
                 last=SystemClock.elapsedRealtime()
                 try{
                     if(info.size>0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0){
-                        val writer=aac?:AacWriter(decoder.outputFormat).also{aac=it;it.open(file)}
-                        writer.write(requireNotNull(decoder.getOutputBuffer(i)),info.presentationTimeUs-source.firstUs)
+                        val pcm=requireNotNull(decoder.getOutputBuffer(i))
+                        var pts=info.presentationTimeUs
+                        if(clip!=null){
+                            if(pts>=clip.untilUs)break
+                            val format=decoder.outputFormat
+                            val stride=format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)*2
+                            val rate=format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            val count=pcm.remaining()/stride
+                            val start=clip.pcmIndex(clip.fromUs,pts,rate,count)
+                            val end=clip.pcmIndex(clip.untilUs,pts,rate,count)
+                            pcm.limit(pcm.position()+end*stride)
+                            pcm.position(pcm.position()+start*stride)
+                            pts+=start*1000000L/rate
+                        }
+                        if(pcm.hasRemaining()){
+                            val writer=aac?:AacWriter(decoder.outputFormat).also{aac=it;it.open(file)}
+                            val base=first?: (if(clip==null)source.firstUs else pts).also{first=it}
+                            writer.write(pcm,pts-base)
+                        }
                     }
                 }finally{decoder.releaseOutputBuffer(i,false)}
                 if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0)break
             }
+            if(clip!=null && first==null)return null
             (aac?:throw ExportProblem("未能解码音轨，可选择导出原片")).finish()
+            return first
         }finally{aac?.close()}
     }finally{decoder.release()}
 }
