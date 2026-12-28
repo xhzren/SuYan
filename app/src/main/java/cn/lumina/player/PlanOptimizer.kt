@@ -3,10 +3,31 @@ package cn.lumina.player
 import java.util.Random
 import kotlin.math.*
 
-internal data class TrialResult(val plan:BeautyPlan,val score:TrialScore,val value:Double)
+internal data class TrialResult(val plan:BeautyPlan,val score:TrialScore,val value:Double){
+    fun improves(initial:TrialResult):Boolean{
+        val s=score;val old=initial.score
+        return s.safe && value>initial.value+.10 && s.identity>=old.identity-.012 &&
+            s.clipping<=old.clipping+.005 && s.loss<=max(.22,old.loss+.03) &&
+            (s.jump?:0.0)<=(old.jump?:0.0)+.007 && (s.flicker?:0.0)<=(old.flicker?:0.0)+.005
+    }
+}
 internal data class SearchRun(val name:String,val best:TrialResult?,val renders:Int,val ms:Long,val peakBytes:Long)
 internal data class PlanResult(val initial:TrialResult,val best:TrialResult?,val runs:List<SearchRun>,
-                               val ms:Long,val peakBytes:Long,val segmented:Boolean=true)
+                               val ms:Long,val peakBytes:Long,val cached:Boolean=false,val matched:Boolean=false){
+    fun asMatched()=copy(initial=requireNotNull(best),best=null,matched=true)
+    // Rank against the fixed origin, but never offer a regression against
+    // what the user is actually wearing after a change of source or settings.
+    fun comparedTo(current:BeautyPlan,measure:()->TrialScore):PlanResult{
+        require(current.searchBase()==initial.plan)
+        if(current.levels==initial.plan.levels)return this
+        if(best!=null && current.levels==best.plan.levels)
+            return asMatched()
+        val score=measure()
+        val actual=TrialResult(current,score,score.value(current,initial.plan))
+        return copy(initial=actual,best=best?.takeIf{it.improves(actual)})
+    }
+    fun suggestion()=best?.plan?.copy(tunedFrom=initial.plan.searchBase().levels)
+}
 
 private typealias Point=DoubleArray
 
@@ -39,12 +60,6 @@ internal object PlanOptimizer{
             return TrialResult(plan,score,score.value(plan,base)).also{results+=it}
         }
         val initial=trial(base)
-        fun eligible(result:TrialResult):Boolean{
-            val s=result.score;val old=initial.score
-            return s.safe && result.value>initial.value+.10 && s.identity>=old.identity-.012 &&
-                s.clipping<=old.clipping+.005 && s.loss<=max(.22,old.loss+.03) &&
-                (s.jump?:0.0)<=(old.jump?:0.0)+.007 && (s.flicker?:0.0)<=(old.flicker?:0.0)+.005
-        }
         fun run(name:String,method:(Double,(Point)->Double)->Unit):SearchRun{
             val start=System.nanoTime()
             val count=results.size
@@ -53,7 +68,7 @@ internal object PlanOptimizer{
             method(initial.value){point->
                 val r=trial(adjust(base,point))
                 high=max(high,bytes())
-                if(eligible(r) && r.value>(best?.value?:initial.value))best=r
+                if(r.improves(initial) && r.value>(best?.value?:initial.value))best=r
                 r.value
             }
             return SearchRun(name,best,results.size-count,(System.nanoTime()-start)/1_000_000,high)

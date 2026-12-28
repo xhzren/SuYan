@@ -110,16 +110,14 @@ class PlanActivity:Activity(){
                 analysis=result
                 val first=viewer==null
                 val prior=drafts.getOrNull(selected)
-                // The active draft takes precedence over another draft of
-                // the same style when regenerating from a loaded favorite.
-                val retained=drafts.take(result.plans.size).associateBy{it.style}.toMutableMap()
-                if(prior!=null)retained[prior.style]=prior
+                val retained=drafts.associateBy{it.style}
                 previous.clear();drafts.clear()
-                drafts.addAll(result.plans.map{fresh->retained[fresh.style]?.regenerate(fresh)?:fresh})
-                selected=0;pinned=null;split=false
+                drafts.addAll(if(first)role.plans.restore(result.plans)
+                    else result.plans.map{fresh->retained.getValue(fresh.style).regenerate(fresh)})
+                pinned=null;split=false
                 if(first)build()
-                if(first)load(role.plans.initial(drafts,preferred()?.name))
-                else choose(drafts.indexOfFirst{it.style==prior?.style}.coerceAtLeast(0))
+                val style=prior?.style?:role.plans.initial(drafts,preferred()?.name).style
+                choose(drafts.indexOfFirst{it.style==style})
                 photo(index)
             }
         }
@@ -179,7 +177,7 @@ class PlanActivity:Activity(){
         super.onConfigurationChanged(newConfig)
         if(viewer!=null)arrange()
     }
-    private fun choices()=(drafts+listOfNotNull(role.plans.selected)+role.plans.favorites).distinct()
+    private fun choices()=(drafts+role.plans.saved+role.plans.favorites).distinct()
     private fun pin(){
         val plans=choices()
         AlertDialog.Builder(this).setTitle("固定左侧方案 · 右侧可继续切换")
@@ -209,7 +207,7 @@ class PlanActivity:Activity(){
                 var mask=0
                 checked.forEachIndexed{i,value->if(value)mask=mask or (1 shl i)}
                 if(mask!=plan.locks){
-                    drafts[selected]=plan.copy(locks=mask)
+                    drafts[selected]=plan.withLocks(mask)
                     previous.remove(selected)
                     choose(selected)
                 }
@@ -223,11 +221,12 @@ class PlanActivity:Activity(){
             actions+=("$state · "+p.style.title) to {load(p)}
             if(plans.enabled)actions+="停用专属方案，跟随播放器风格" to {save(plans.pause(),false)}
         }
+        plans.others.forEach{p->actions+=("已存 · "+p.style.title) to {load(p)}}
         plans.favorites.forEachIndexed{i,p->actions+=("收藏 ${i+1} · "+p.style.title) to {load(p)}}
         actions+=("优先预览 · "+(preferred()?.title?:"默认顺序")) to {chooseDefault()}
         actions+="重新生成六套方案" to {
             AlertDialog.Builder(this).setTitle("重新分析身份照？")
-                .setMessage("保留六套草稿中的锁定值，同风格以当前草稿为准。已选方案和收藏保持不变。")
+                .setMessage("重置六套草稿的未锁定项。已存方案和收藏保持不变。")
                 .setNegativeButton("取消",null).setPositiveButton("重新生成"){_,_->generate()}.show()
             Unit
         }
@@ -235,8 +234,11 @@ class PlanActivity:Activity(){
             .setItems(actions.map{it.first}.toTypedArray()){_,i->actions[i].second()}.show()
     }
     private fun load(plan:BeautyPlan){
-        if(plan !in drafts)drafts.add(plan)
-        choose(drafts.indexOf(plan))
+        val slot=drafts.indexOfFirst{it.style==plan.style}
+        drafts[slot]=plan
+        previous.remove(slot)
+        pinned=null;split=false
+        choose(slot)
     }
     private fun toggleFavorite(){
         val plan=current
@@ -271,17 +273,16 @@ class PlanActivity:Activity(){
     private fun optimize(){
         if(tuning!=null || saving || generating || !active)return
         val snapshot=role
-        val base=current
-        if(base.levels.indices.all{base.locked(it)}){
+        val originalPlan=current
+        if(originalPlan.levels.indices.all{originalPlan.locked(it)}){
             toast("所有参数均已锁定，请先解锁需要试调的参数")
             return
         }
-        val at=index
         val slot=selected
-        val source=role.photos[at].origin?.source
-        val uri=source?.let{sources[it]?:intent.data}
+        val available=sources.toMap()
+        val original=intent.data
         if(clip)photo(index)
-        val dialog=AlertDialog.Builder(this).setTitle("自动调参 · "+base.style.title)
+        val dialog=AlertDialog.Builder(this).setTitle("自动调参 · "+originalPlan.style.title)
             .setMessage("准备在本机试调…")
             .setNegativeButton("取消"){_,_->cancelSearch()}
             .setOnCancelListener{cancelSearch()}.show()
@@ -290,7 +291,7 @@ class PlanActivity:Activity(){
         tuning=worker.submit{
             var error="本机暂时无法完成试调，已保留当前参数"
             val result=try{
-                PlanRender.optimize(applicationContext,snapshot,at,uri,base){message->
+                PlanRender.optimize(applicationContext,snapshot,originalPlan,{available[it]?:original}){message->
                     runOnUiThread{if(progressDialog===dialog)dialog.setMessage(message)}
                 }
             }catch(_:InterruptedException){return@submit}
@@ -300,15 +301,15 @@ class PlanActivity:Activity(){
             runOnUiThread{
                 if(progressDialog!==dialog)return@runOnUiThread
                 dialog.dismiss();progressDialog=null;tuning=null
-                if(!alive || !active || selected!=slot || current!=base)return@runOnUiThread
+                if(!alive || !active || selected!=slot || current!=originalPlan)return@runOnUiThread
                 if(result==null){toast(error);return@runOnUiThread}
-                val report=AlertDialog.Builder(this).setTitle(base.style.title+" · 试调结果")
+                val report=AlertDialog.Builder(this).setTitle(originalPlan.style.title+" · 试调结果")
                     .setMessage(result.report()).setNegativeButton("保留当前",null)
-                result.best?.let{change->
+                result.suggestion()?.let{change->
                     report.setPositiveButton("对比建议"){_,_->
-                        previous[slot]=base
-                        drafts[slot]=change.plan
-                        pinned=base;split=true
+                        previous[slot]=originalPlan
+                        drafts[slot]=change
+                        pinned=originalPlan;split=true
                         choose(slot)
                     }
                 }
@@ -362,7 +363,7 @@ class PlanActivity:Activity(){
             (if(analysis.shapeConfidence<.55f)"\n角度或清晰度有限，已降低脸型调整。" else "")+
             (if(analysis.skinCount==0)"\n肤质采样不足，使用基础肤质参数。" else ""))
         fields.gap(10)
-        note("预览强度为 100，已计入目标照和配对学习的影响。选用后替代该角色的基础风格，播放时仍可调总强度。")
+        note("保存并选用后，该风格会记住参数和锁定项。预览强度为 100，已计入目标照和配对学习的影响。选用后替代该角色的基础风格，播放时仍可调总强度。")
         if(current.locks!=0)note("标有「锁」的参数仅可手动修改。收藏或选用时一并保存锁定状态。")
         for((k,key) in BeautyPlan.keys.withIndex()){
             val line=fields.put(row(),F,48)

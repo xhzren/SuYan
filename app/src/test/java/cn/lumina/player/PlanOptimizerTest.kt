@@ -147,4 +147,34 @@ class PlanOptimizerTest{
         val frozen=base.copy(locks=4095)
         assertEquals(frozen,PlanOptimizer.adjust(frozen,doubleArrayOf(1.0,-1.0,1.0)))
     }
+
+    @Test fun acceptingAndReopeningDoesNotFeedTheWinnerBackIntoSearch(){
+        val texture=BeautyPlan(PlanStyle.TEXTURE,PlanStyle.TEXTURE.baseline).withLocks(1)
+        fun tune(current:BeautyPlan)=PlanOptimizer.search(current.searchBase()){p,_->
+            score(good.copy(lift=.03+abs(p.levels[1]-8)*.003))
+        }
+        val first=tune(texture)
+        val accepted=requireNotNull(first.suggestion())
+        assertEquals(texture,accepted.searchBase())
+        val key=TrialKey("subject",127,texture,"frames")
+        TrialCache.store(key,first)
+        assertEquals(accepted,TrialCache.find(key)!!.suggestion())
+        repeat(4){
+            val again=tune(accepted)
+            assertEquals(accepted,again.suggestion())
+            val report=again.comparedTo(accepted){error("already scored")}
+            assertNull(report.suggestion())
+            assertTrue(report.matched)
+            val cached=TrialCache.find(key.copy(current=accepted))!!
+            assertTrue(cached.cached && cached.matched)
+            assertTrue(cached.report().contains("当前已是推荐参数"))
+        }
+        for(changed in listOf(key.copy(flags=1),key.copy(subject="other"),key.copy(frames="other"),
+            key.copy(current=texture.withLocks(0)),key.copy(current=texture.edit(3,0)))){
+            assertNull(TrialCache.find(changed))
+        }
+        val changedSamples=accepted.copy(levels=accepted.edit(3,10).levels)
+        val safer=first.comparedTo(changedSamples){score(good.copy(similarity=1.0,lift=.03,detailLoss=.061))}
+        assertNull(safer.suggestion())
+    }
 }

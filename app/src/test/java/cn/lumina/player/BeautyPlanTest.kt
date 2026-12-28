@@ -226,4 +226,81 @@ class BeautyPlanTest {
         assertThrows(IllegalArgumentException::class.java){RoleCodec.decode(bits)}
         assertThrows(IllegalArgumentException::class.java){plan.regenerate(choices[2])}
     }
+
+    @Test fun eachStyleRestoresInItsOwnSlotAcrossReopenAndSwitches(){
+        val saved=choices.mapIndexed{i,plan->plan.edit(0,11+i).withLocks(1 shl i)}
+        var plans=RolePlans().toggle(choices.last())
+        for(plan in saved)plans=plans.use(plan)
+        val texture=saved.single{it.style==PlanStyle.TEXTURE}.edit(1,17)
+        plans=plans.use(texture)
+        val expected=saved.map{if(it.style==texture.style)texture else it}
+        val other=role.copy(id="2",plans=RolePlans(choices.first()))
+        val bytes=RoleCodec.encode(Catalog(listOf(role.copy(plans=plans),other),role.id))
+        assertEquals(9,bytes[3].toInt())
+        val book=RoleCodec.decode(bytes)
+        val restored=book.current!!.plans
+        assertEquals(texture,restored.active)
+        assertEquals(expected,restored.restore(choices))
+        assertEquals(choices,book.roles.last().plans.restore(choices))
+        assertEquals(listOf(choices.last()),restored.favorites)
+        assertNull(restored.pause().active)
+        assertEquals(expected,restored.pause().restore(choices))
+        assertThrows(IllegalArgumentException::class.java){RolePlans(texture,others=listOf(texture))}
+        assertThrows(IllegalArgumentException::class.java){RolePlans(texture,others=listOf(saved[0],saved[0]))}
+    }
+
+    @Test fun legacySelectionAndTunedFavoriteKeepTheirOwnOrigins(){
+        val texture=choices.single{it.style==PlanStyle.TEXTURE}
+        val old=texture.edit(0,17).withLocks(2)
+        fun reopen(plans:RolePlans):RolePlans{
+            val bytes=RoleCodec.encode(Catalog(listOf(role.copy(plans=plans)),role.id))
+            return RoleCodec.decode(bytes).current!!.plans
+        }
+        val legacy=reopen(RolePlans(old))
+        assertEquals(old,legacy.restore(choices)[texture.style.ordinal])
+        val tuned=old.copy(tunedFrom=texture.levels)
+        val restored=reopen(legacy.use(tuned).toggle(tuned).pause())
+        assertEquals(tuned,restored.selected)
+        assertEquals(tuned,restored.favorites.single())
+        assertEquals(texture.withLocks(2),restored.selected!!.searchBase())
+        assertEquals(texture.withLocks(2),tuned.regenerate(texture))
+        assertNull(tuned.edit(1,0).tunedFrom)
+        assertNull(tuned.withLocks(3).tunedFrom)
+        assertThrows(IllegalArgumentException::class.java){tuned.copy(tunedFrom=texture.edit(1,0).levels)}
+        assertThrows(IllegalArgumentException::class.java){tuned.copy(tunedFrom=listOf(3))}
+    }
+
+    @Test fun sampleOrderPrefersQualityAndDifferentAnglesIndependentlyOfPreview(){
+        val a=ref().copy(origin=origin.copy(quality=.99f))
+        val b=ref().copy(origin=origin.copy(quality=.98f))
+        val all=photos.drop(1)+a+b
+        val order=role.copy(photos=all).trialOrder()
+        assertEquals(a,order.first())
+        assertEquals(b,order.last())
+        assertEquals(3,order.take(3).distinctBy{it.view}.size)
+        assertEquals(order,role.copy(photos=all.reversed()).trialOrder())
+    }
+
+    @Test fun textureRecommendationSurvivesSavingAnotherStyleAndReopeningWithoutCache(){
+        val texture=choices.single{it.style==PlanStyle.TEXTURE}.withLocks(1)
+        fun optimize(current:BeautyPlan)=PlanOptimizer.search(current.searchBase()){plan,_->
+            val lift=.03+kotlin.math.abs(plan.levels[1]-8)*.003
+            TrialScore(listOf(TrialReading(ViewKind.FRONT,false,.985,.12,.0,lift,.008,.01,.03,false)))
+        }
+        val recommendation=requireNotNull(optimize(texture).suggestion())
+        fun saveAndReopen(plans:RolePlans,choice:BeautyPlan):RolePlans{
+            val updated=role.copy(plans=plans.use(choice))
+            return RoleCodec.decode(RoleCodec.encode(Catalog(listOf(updated),role.id))).current!!.plans
+        }
+        val first=saveAndReopen(role.plans,recommendation)
+        val next=saveAndReopen(first,choices.first().edit(0,10))
+        val loaded=next.restore(choices).single{it.style==PlanStyle.TEXTURE}
+        assertEquals(recommendation,loaded)
+        assertEquals(texture,loaded.searchBase())
+        val rerun=optimize(loaded)
+        assertEquals(recommendation,rerun.suggestion())
+        val report=rerun.comparedTo(loaded){error("same winner must not be rendered again")}
+        assertTrue(report.matched)
+        assertNull(report.suggestion())
+    }
 }

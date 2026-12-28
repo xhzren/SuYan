@@ -19,10 +19,12 @@ internal fun PlanResult.report():String=buildString{
     }
     appendLine("${photos.size} 张照片 · "+photos.map{it.view.title}.distinct().joinToString("、"))
     appendLine(if(frames>1)"已核对短片中的 $frames 个相邻帧" else "仅评估照片，未验证动态稳定性")
-    appendLine(if(segmented)"已使用皮肤分割和人脸网格" else "皮肤分割超时或不可用，仅使用人脸网格")
+    appendLine(if(cached)"已复用相同样本的 AI 皮肤分割和试调结果" else "全部样本已完成 AI 皮肤分割")
     if(before.readings.any{it.delicate})appendLine("部分画面纹理较少或较亮，已加强保护。")
     appendLine()
-    if(answer==null){
+    if(matched){
+        appendLine("当前已是推荐参数，无需重复调整。")
+    }else if(answer==null){
         appendLine(if(before.safe)"未找到更合适的参数，建议保留当前方案。"
             else "效果变化较大，未找到通过保护检查的新参数。建议手动减弱后复查。")
     }else{
@@ -41,6 +43,7 @@ internal fun PlanResult.report():String=buildString{
         metric("轮廓跳变 / 眼距"){it.jump}
         metric("帧间提亮变化"){it.flicker}
     }
+    if(cached)appendLine("以下为上次计算记录")
     appendLine("\n共试调 ${runs.sumOf{it.renders}} 组 · ${seconds(ms)}")
     for(run in runs)appendLine("${run.name}  ${run.renders} 组 · ${seconds(run.ms)} · ${mb(run.peakBytes)}")
     append("内存为进程堆采样峰值。相似度为特征向量余弦值，指标仅供对比。")

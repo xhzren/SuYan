@@ -14,7 +14,7 @@ internal class TrialFrame(val w:Int,val h:Int,val pixels:ByteBuffer,val face:Pho
     val guide=Guide.video(pixels,w,h)
     val probe=PlanProbe(pixels,w,h,face,video)
     lateinit var sample:Sample
-    var matte:SkinMatte?=null
+    lateinit var matte:SkinMatte
 }
 
 private fun checkRunning(){
@@ -116,7 +116,7 @@ internal object PlanRender{
     private fun prepare(f:TrialFrame,time:Long){
         f.sample=Sample(0,time,listOf(f.face.p),contentRect(f.pixels,f.w,f.h),f.guide)
     }
-    private fun project(ctx:Context,role:Role,frames:List<TrialFrame>){
+    private fun project(ctx:Context,role:Role,frames:List<TrialFrame>,progress:(String)->Unit){
         val shared=Any()
         val poses=RolePoseFilter()
         for((i,f) in frames.withIndex()){
@@ -127,31 +127,43 @@ internal object PlanRender{
             val p=role.project(f.face.p,f.w,f.h,pose,f.sample.content)
             f.sample=f.sample.copy(epoch=if(f.video)100 else i,faces=listOf(p),match=RoleMatch(token,pose=pose))
         }
-        val masks=TrialSegmentation.await{
+        progress("正在等待 AI 皮肤分割…")
+        TrialSegmentation.await{
             SkinModel(ctx.assets).use{model->
                 var last:SkinMatte?=null
-                frames.map{f->
+                for((i,f) in frames.withIndex()){
                     checkRunning()
+                    progress("AI 皮肤分割 · 第 ${i+1} / ${frames.size} 张")
                     val s=f.sample
                     val token=requireNotNull(s.match?.token)
                     val prior=last?.takeIf{it.token===token}
                     val bytes=model.predict(s.faces.single(),f.pixels.duplicate(),f.w,f.h,prior)
-                    SkinMatte(token,s.time,bytes,prior).also{last=it}
+                    check(bytes.remaining()==256*256)
+                    f.matte=SkinMatte(token,s.time,bytes,prior)
+                    last=f.matte
                 }
             }
         }
-        masks?.forEachIndexed{i,mask->frames[i].matte=mask}
     }
-    fun optimize(ctx:Context,role:Role,index:Int,uri:Uri?,base:BeautyPlan,progress:(String)->Unit):PlanResult{
+    private fun fingerprint(frames:List<TrialFrame>):String{
+        val hash=java.security.MessageDigest.getInstance("SHA-256")
+        for(f in frames){
+            val header=ByteBuffer.allocate(20).putInt(f.w).putInt(f.h).putLong(f.sample.time)
+                .putInt(if(f.video)1 else 0)
+            hash.update(header.array())
+            hash.update(f.pixels.duplicate())
+        }
+        return digest(hash.digest())
+    }
+    fun optimize(ctx:Context,role:Role,current:BeautyPlan,source:(String)->Uri?,progress:(String)->Unit):PlanResult{
         val start=System.nanoTime()
         val flags=ctx.enhancements()
         val subject=role.copy(plans=RolePlans())
-        val ref=role.photos[index]
-        val sorted=role.photos.sortedByDescending{it.origin?.quality?:.9f}
-        val order=(listOf(ref)+sorted).distinctBy{it.view}+sorted
+        val base=current.searchBase()
+        val order=role.trialOrder()
         val photos=mutableListOf<TrialFrame>()
         return RoleImport.openScanner(ctx).use{scanner->
-            for(photo in order.distinct()){
+            for(photo in order){
                 val info=photo.info?:continue
                 progress("核对身份照 · 已选 ${photos.size} 张")
                 val f=read(scanner,photo,false){RoleStore.readPreview(info)}?:continue
@@ -159,27 +171,42 @@ internal object PlanRender{
                 if(photos.size==3)break
             }
             if(photos.isEmpty())throw PhotoProblem("缺少匹配的清晰参考图，请补充身份照")
-            progress("检查短片与皮肤区域…")
-            val video=clip(ctx,scanner,ref,uri)
+            progress("核对固定角度的短片与参考样本…")
+            // At most one fixed center per source. A role can have pictures
+            // from several videos, of which only one may still be accessible.
+            var video=emptyList<TrialFrame>()
+            for(ref in order.distinctBy{it.origin?.source}){
+                val uri=ref.origin?.source?.let(source)?:continue
+                checkRunning()
+                video=clip(ctx,scanner,ref,uri)
+                if(video.isNotEmpty())break
+            }
             val frames=photos+video
-            progress("准备皮肤分割，等待最多 6.5 秒…")
-            project(ctx,subject,frames)
+            val key=TrialKey(digest(RoleCodec.encode(Catalog(listOf(subject)))),flags,current,fingerprint(frames))
+            checkRunning()
+            TrialCache.find(key)?.let{return it}
+            project(ctx,subject,frames,progress)
             checkRunning()
             val peak=bytes()
-            val result=offscreen{
+            val report=offscreen{
                 val renderer=TrialRenderer(ctx,flags)
-                PlanOptimizer.search(base,::bytes){plan,n->
+                fun measure(plan:BeautyPlan)=TrialScore(frames.map{f->
+                    checkRunning()
+                    val rendered=renderer.render(f,subject,plan)
+                    val v=scanner.model.vector(f.face.p,rendered,f.w,f.h)
+                    f.probe.measure(rendered,v?.let{cosine(f.vector,it).toDouble()}?:0.0,base)
+                })
+                val result=PlanOptimizer.search(base,::bytes){plan,n->
                     progress("正在试调 · ${photos.size} 张照片 · ${video.size} 帧短片\n第 $n 组，最多 ${PlanOptimizer.LIMIT} 组")
-                    TrialScore(frames.map{f->
-                        checkRunning()
-                        val rendered=renderer.render(f,subject,plan)
-                        val v=scanner.model.vector(f.face.p,rendered,f.w,f.h)
-                        f.probe.measure(rendered,v?.let{cosine(f.vector,it).toDouble()}?:0.0,base)
-                    })
+                    measure(plan)
+                }
+                result.comparedTo(current){
+                    progress("正在核对当前方案…")
+                    measure(current)
                 }
             }
-            result.copy(ms=(System.nanoTime()-start)/1_000_000,peakBytes=max(result.peakBytes,peak),
-                segmented=frames.first().matte!=null)
+            report.copy(ms=(System.nanoTime()-start)/1_000_000,peakBytes=max(report.peakBytes,peak))
+                .also{TrialCache.store(key,it)}
         }
     }
 }

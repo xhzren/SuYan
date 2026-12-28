@@ -22,7 +22,8 @@ internal enum class PlanStyle(val title:String,val hint:String,val finish:Finish
         listOf(64,44,16,24,56,41,40,27,36,32,16,43))
 }
 
-internal data class BeautyPlan(val style:PlanStyle,val levels:List<Int>,val locks:Int=0){
+internal data class BeautyPlan(val style:PlanStyle,val levels:List<Int>,val locks:Int=0,
+                               val tunedFrom:List<Int>?=null){
     companion object {
         val keys=listOf(Knob.SMOOTH,Knob.LIGHT,Knob.RED,Knob.DETAIL,Knob.CIRCLES,Knob.FOLD,
             Knob.SLIM,Knob.JAW,Knob.EYES,Knob.NOSE,Knob.BRIDGE,Knob.CONTOUR)
@@ -31,28 +32,44 @@ internal data class BeautyPlan(val style:PlanStyle,val levels:List<Int>,val lock
     init{
         require(levels.size==keys.size && levels.indices.all{levels[it] in 0..limits[it]})
         require(locks in 0 until (1 shl keys.size))
+        if(tunedFrom!=null)require(tunedFrom.size==keys.size && keys.indices.all{
+            tunedFrom[it] in 0..limits[it] && (!locked(it) || tunedFrom[it]==levels[it])
+        })
     }
     fun locked(i:Int)=locks and (1 shl i)!=0
     // Locks guard automatic edits, never the user's own slider movements.
     fun regenerate(fresh:BeautyPlan):BeautyPlan{
         require(style==fresh.style)
-        return copy(levels=levels.mapIndexed{i,n->if(locked(i))n else fresh.levels[i]})
+        return copy(tunedFrom=null,levels=levels.mapIndexed{i,n->if(locked(i))n else fresh.levels[i]})
     }
     val look=Look.from(FloatArray(Knob.entries.size).apply{
         for((i,k) in keys.withIndex())this[k.ordinal]=levels[i]/100f
     },style.finish,Makeup(contour=style.contour))
-    fun edit(index:Int,value:Int)=copy(levels=levels.toMutableList().apply{this[index]=value})
+    // Keep the pre-search recipe through adoption, saving and reopening.
+    // Explicit edits start a new search from the user's actual settings.
+    fun searchBase()=if(tunedFrom==null)this else copy(levels=tunedFrom,tunedFrom=null)
+    fun edit(index:Int,value:Int)=if(levels[index]==value)this else
+        copy(tunedFrom=null,levels=levels.toMutableList().apply{this[index]=value})
+    fun withLocks(mask:Int)=if(mask==locks)this else copy(locks=mask,tunedFrom=null)
 }
 
 internal data class RolePlans(val selected:BeautyPlan?=null,val favorites:List<BeautyPlan> = emptyList(),
-                             val enabled:Boolean=selected!=null){
+                             val enabled:Boolean=selected!=null,val others:List<BeautyPlan> = emptyList()){
     companion object { const val LIMIT=12 }
     init{
-        require(!enabled || selected!=null)
+        require(selected!=null || (!enabled && others.isEmpty()))
+        require(others.none{it.style==selected?.style} && others.distinctBy{it.style}.size==others.size)
         require(favorites.size<=LIMIT && favorites.distinct().size==favorites.size)
     }
     val active get()=selected?.takeIf{enabled}
-    fun use(plan:BeautyPlan)=copy(selected=plan,enabled=true)
+    val saved get()=listOfNotNull(selected)+others
+    val needsV9 get()=others.isNotEmpty() || selected?.tunedFrom!=null || favorites.any{it.tunedFrom!=null}
+    fun use(plan:BeautyPlan)=copy(selected=plan,enabled=true,
+        others=saved.filterNot{it.style==plan.style}.sortedBy{it.style.ordinal})
+    fun restore(fresh:List<BeautyPlan>):List<BeautyPlan>{
+        val byStyle=saved.associateBy{it.style}
+        return fresh.map{byStyle[it.style]?:it}
+    }
     fun pause()=copy(enabled=false)
     fun toggle(plan:BeautyPlan)=copy(favorites=if(plan in favorites)favorites-plan else favorites+plan)
     val empty get()=selected==null && favorites.isEmpty()

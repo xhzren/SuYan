@@ -1,27 +1,21 @@
 package cn.lumina.player
 
-import java.util.concurrent.*
+import java.util.concurrent.locks.ReentrantLock
 
-// A native inference can outlive cancellation. Never enqueue another model
-// behind it or let it publish a late mask into the middle of a comparison.
+// Already on the editor worker. Native inference can outlive cancellation,
+// so wait for the previous owner to close its model before starting another.
 internal object TrialSegmentation {
-    private val worker=ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,SynchronousQueue()){job->
-        Thread(job,"PlanSkin").apply{isDaemon=true;priority=Thread.MIN_PRIORITY}
-    }
+    private val gate=ReentrantLock(true)
 
-    fun <T> await(timeoutMs:Long=6500,compute:()->T):T?{
-        val task=try{worker.submit(Callable{compute()})}
-            catch(_:RejectedExecutionException){return null}
+    fun <T:Any> await(compute:()->T):T{
+        gate.lockInterruptibly()
         try{
-            return task.get(timeoutMs,TimeUnit.MILLISECONDS)
-        }catch(_:TimeoutException){
-            return null
-        }catch(e:ExecutionException){
-            val cause=e.cause
-            if(cause is Error)throw cause
-            return null
-        }finally{
-            task.cancel(true)
-        }
+            val result=compute()
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            return result
+        }catch(e:InterruptedException){throw e}
+        catch(_:Exception){throw PhotoProblem("AI 皮肤分割失败，已保留当前参数，请重试")}
+        catch(_:LinkageError){throw PhotoProblem("无法加载 AI 皮肤分割模型，已保留当前参数")}
+        finally{gate.unlock()}
     }
 }
