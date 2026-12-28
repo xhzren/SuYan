@@ -27,6 +27,7 @@ class MainActivity: Activity() {
     private lateinit var root:FrameLayout
     private var player:ExoPlayer?=null
     private var film:Film?=null
+    private var local:LocalBuffer?=null
     private var plain:SurfaceView?=null
     private var uri:Uri?=null
     private var titleText=""
@@ -124,7 +125,12 @@ class MainActivity: Activity() {
         val dialog=Dialog(this,android.R.style.Theme_Material_Dialog_NoActionBar)
         debugDialog=dialog
         dialog.setContentView(DebugPanel(this){dialog.dismiss()})
-        dialog.setOnDismissListener{debugDialog=null;schedule()}
+        val before=localBufferSeconds()
+        dialog.setOnDismissListener{
+            debugDialog=null
+            if(!isFinishing && !isDestroyed && before!=localBufferSeconds())checkBuffer()
+            schedule()
+        }
         dialog.setCanceledOnTouchOutside(true)
         dialog.window?.apply{
             setBackgroundDrawableResource(android.R.color.transparent)
@@ -143,11 +149,11 @@ class MainActivity: Activity() {
             if(home || !portraitMode)F else min(dp(510),(height*.54f).toInt()))
     }
     private fun roles()=startActivity(Intent(this,RoleActivity::class.java))
-    private val roleChanged:()->Unit={if(player==null)home() else controls()}
+    private val roleChanged:()->Unit={if(player==null)home() else if(!checkBuffer())controls()}
     override fun onStart(){
         super.onStart()
         RoleStore.watch(this,roleChanged)
-        if(player==null)home() else sync?.invoke()
+        if(player==null)home() else if(!checkBuffer())sync?.invoke()
     }
     override fun onStop(){
         RoleStore.unwatch(roleChanged)
@@ -166,7 +172,7 @@ class MainActivity: Activity() {
         val entry=header.put(row().tap(plum,19){roles()},88,38)
         entry.put(symbol("role","角色库",accent,17),22,32);entry.gap(4)
         entry.put(label("角色库",13,accent,true))
-        header.put(symbol("settings","设置，截图与延迟、调试显示",paper,21).tap{debugSettings()},42,44)
+        header.put(symbol("settings","设置，播放缓冲、截图与延迟、调试显示",paper,21).tap{debugSettings()},42,44)
         header.put(symbol("info","关于与许可",dim,22).tap{about()},42,44)
         stack.put(header,F,64)
         val area=row(portraitMode)
@@ -266,9 +272,47 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             AlertDialog.Builder(this).setTitle(files[i]).setMessage(assets.open("licenses/"+files[i]).bufferedReader().use{it.readText()}).setPositiveButton("关闭",null).show()
         }.show()
     }
+    private fun desiredBuffer(source:Uri)=if(source.scheme=="content" && settings.on && !editor)
+        localBufferSeconds() else 0
+
+    private fun checkBuffer():Boolean{
+        val src=uri?:return false
+        if(film==null || exporting!=null)return false
+        val current=local
+        if(desiredBuffer(src)==(current?.seconds?:0) &&
+            (current?.book==null || current.book===RoleStore.book))return false
+        restartPlayback()
+        return true
+    }
+    private fun restartPlayback(){
+        val ex=player?:return
+        val src=uri?:return
+        val speed=ex.playbackParameters.speed
+        val repeat=ex.repeatMode
+        val next=settings.copy(motion=false,original=false)
+        val window=framing
+        val editing=editor
+        val resume=resumePlay
+        val at=ex.currentPosition
+        val play=ex.playWhenReady
+        release()
+        settings=next;framing=window;resumePlay=resume
+        startPlayer(src,at,play,editing)
+        player?.repeatMode=repeat
+        player?.setPlaybackSpeed(speed)
+        film?.speed=speed
+        updateWindow(window)
+    }
+    private fun closeEditor(){
+        editor=false
+        if(!checkBuffer())controls()
+    }
     private fun open(source:Uri,at:Long=0,play:Boolean=true){
         release()
-        root.removeAllViews();root.setBackgroundColor(Color.BLACK);uri=source;editor=false;visible=true
+        startPlayer(source,at,play,false)
+    }
+    private fun startPlayer(source:Uri,at:Long,play:Boolean,editing:Boolean){
+        root.removeAllViews();root.setBackgroundColor(Color.BLACK);uri=source;editor=editing;visible=true
         titleText=if(source.scheme=="content") "本地视频" else (source.host?:"网络视频")
         if(source.scheme=="content"){
             Thread{
@@ -278,7 +322,10 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 if(n!=null)ui.post{if(uri==source)titleText=n}
             }.start()
         }
-        val ex=ExoPlayer.Builder(this).build()
+        val buffer=desiredBuffer(source).takeIf{it>0}?.let{LocalBuffer(it,settings,enhancements())}
+        local=buffer
+        val ex=if(buffer==null)ExoPlayer.Builder(this).build()
+            else ExoPlayer.Builder(this,buffer.factory(this)).build()
         player=ex
         ex.setAudioAttributes(AudioAttributes.DEFAULT,true)
         ex.setHandleAudioBecomingNoisy(true)
@@ -290,17 +337,23 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 ex.setVideoSurface(surface)
                 if(waitingSurface){waitingSurface=false;ex.prepare()}
             }
-        },{if(player===ex)toast(it)},{if(player===ex)fallback()})
+        },{if(player===ex)toast(it)},{if(player===ex){
+            if(buffer!=null)bufferError() else fallback()
+        }},packed=buffer!=null)
         film=video;video.strength=settings;add(video)
         gestures()
         ex.addListener(object:Player.Listener{
             override fun onVideoSizeChanged(s:VideoSize){
                 if(s.width<1||s.height<1)return
-                movieSize=Pair((s.width*s.pixelWidthHeightRatio).roundToInt(),s.height)
+                movieSize=when{
+                    buffer==null->Pair((s.width*s.pixelWidthHeightRatio).roundToInt(),s.height)
+                    buffer.stacked->Pair(s.width,s.height/2)
+                    else->Pair(s.width/2,s.height)
+                }
                 video.sourceSize=movieSize;video.requestRender();sizePlain()
             }
             override fun onTracksChanged(tracks:Tracks){
-                if(plain!=null)return
+                if(plain!=null || buffer!=null)return
                 for(g in tracks.groups)if(g.type==C.TRACK_TYPE_VIDEO) for(i in 0 until g.length){
                     if(!g.isTrackSelected(i))continue
                     val tr=g.getTrackFormat(i).colorInfo?.colorTransfer
@@ -320,6 +373,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             override fun onPlayerError(error:PlaybackException){
                 Log.w("Lumina","Playback error "+error.errorCodeName)
                 if(player!==ex)return
+                if(buffer!=null){bufferError();return}
                 if(error.errorCode in 4000..4999 && plain==null){
                     fallback();ex.prepare();return
                 }
@@ -343,6 +397,18 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         controls()
         ex.playWhenReady=play
         ui.post(tick)
+    }
+    private fun bufferError(){
+        player?.pause()
+        root.keepScreenOn=false
+        if(warning?.isShowing==true)return
+        warning=AlertDialog.Builder(this).setTitle("无法完成预渲染")
+            .setMessage("请确认视频为普通 SDR 格式，并检查设备解码、编码和可用内存。可缩短缓冲时间，或关闭缓冲切回实时播放。")
+            .setPositiveButton("关闭缓冲"){_,_->
+                debugPrefs().edit().putInt(LOCAL_BUFFER,0).apply()
+                restartPlayback()
+            }.setNeutralButton("设置"){_,_->debugSettings()}
+            .setNegativeButton("返回首页"){_,_->leave()}.show()
     }
     private fun fallback(msg:String="已切换到兼容播放，美颜暂不可用"){
         val ex=player?:return
@@ -384,7 +450,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         saveRecent()
         ui.removeCallbacks(tick);ui.removeCallbacks(hide)
         sync=null;bars.clear();root.keepScreenOn=false
-        val old=player;player=null
+        val old=player;player=null;local=null
         old?.release();film?.dispose();film=null;plain=null;uri=null
         movieSize=Pair(0,0);scrubbing=false;framing=VideoWindow()
         settings=settings.copy(comparison=Comparison.OFF,original=false,motion=false)
@@ -394,7 +460,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         release();home()
         if(pinned){pinned=false;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
     }
-    override fun onBackPressed(){when{editor->{editor=false;controls()};player!=null->leave();else->super.onBackPressed()}}
+    override fun onBackPressed(){when{editor->closeEditor();player!=null->leave();else->super.onBackPressed()}}
     override fun onPause(){
         resumed=false
         resumePlay=player?.playWhenReady==true;player?.pause()
@@ -445,7 +511,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             .apply{leftMargin=dp(10)})
         touch.setOnTouchListener(VideoGestures(touch,::videoSize,{framing},::updateWindow,
             {film!=null && settings.mode==Comparison.AXIS},
-            {if(editor){editor=false;controls()}else show(!visible)},::toggle,
+            {if(editor)closeEditor() else show(!visible)},::toggle,
             {held->
                 if(film!=null && (settings.on || settings.original || debugOptions().active)){
                     adjust(settings.copy(original=held))
@@ -473,7 +539,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     }
     private fun toggle(){
         val p=player?:return
-        if(p.isPlaying)p.pause() else {if(p.playbackState==Player.STATE_ENDED)p.seekToDefaultPosition();p.play()}
+        if(p.playWhenReady && p.playbackState!=Player.STATE_ENDED)p.pause() else {if(p.playbackState==Player.STATE_ENDED)p.seekToDefaultPosition();p.play()}
         show(true)
     }
     private fun stamp(ms:Long):String{
@@ -496,14 +562,14 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         top.put(symbol("back","返回首页").tap{leave()},46,46)
         val name=top.put(label(titleText,15,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,44,1f)
         val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
-        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on,comparison=Comparison.OFF));remember();schedule()}}
+        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on,comparison=Comparison.OFF));remember();checkBuffer();schedule()}}
         top.gap(4)
-        if(film!=null)top.put(symbol("settings","设置，截图与延迟、调试显示",paper,20).tap{debugSettings()},40,44)
+        if(film!=null)top.put(symbol("settings","设置，播放缓冲、截图与延迟、调试显示",paper,20).tap{debugSettings()},40,44)
         val roleKey=top.put(symbol("role","选择美颜角色").tap{roles()},40,44)
         val compare=top.put(symbol("split","切换对比模式").tap{
             if(film==null){toast("兼容播放模式");return@tap}
             val mode=settings.mode.next()
-            adjust(settings.copy(on=true,comparison=mode));remember();schedule()
+            adjust(settings.copy(on=true,comparison=mode));remember();checkBuffer();schedule()
             toast(when(mode){
                 Comparison.OFF->"已关闭对比"
                 Comparison.DUAL->if(movieSize.first>movieSize.second)"双屏 · 上原片，下美颜，拖动画面调整位置" else "双屏 · 左原片，右美颜"
@@ -531,7 +597,10 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             }
             override fun onStartTrackingTouch(v:SeekBar){scrubbing=true;ui.removeCallbacks(hide)}
             override fun onStopTrackingTouch(v:SeekBar){
-                if(ex.duration>0 && ex.isCurrentMediaItemSeekable)ex.seekTo(ex.duration*v.progress/10000)
+                if(ex.duration>0 && ex.isCurrentMediaItemSeekable){
+                    val target=ex.duration*v.progress/10000
+                    ex.seekTo(if(local==null)target else min(target,ex.duration-1))
+                }
                 scrubbing=false;schedule()
             }
         })
@@ -541,7 +610,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             put(symbol("beauty","美颜",ink,18),25,28)
             put(label("美颜",14,ink,true),42,32)
             tap(accent,21){if(film==null)toast("此视频使用兼容播放") else{
-                editor=true;adjust(settings.copy(on=true));remember();controls()
+                editor=true;adjust(settings.copy(on=true));remember();if(!checkBuffer())controls()
             }}
         }
         actions.put(edit,if(compact)72 else 90,40);if(film==null)actions.gap()
@@ -573,6 +642,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         },if(compact)44 else 50,42)
         val boost=actions.put(label("补帧",14).tap{
             if(film==null)return@tap
+            if(local!=null){debugSettings();return@tap}
             if(settings.motion)adjust(settings.copy(motion=false))
             else AlertDialog.Builder(this).setTitle("AI 补帧 · 实验功能")
                 .setMessage("适合 12–30 帧的普通视频，请使用原速。会额外消耗电量，可能出现重影或少量延迟。处理过慢时自动回到原帧率。\n\nFramegen 模型仅供个人使用和非商业研究。")
@@ -618,22 +688,38 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         }
         val loading=ProgressBar(this).apply{indeterminateTintList=ColorStateList.valueOf(accent)}
         add(loading,34,34);bars.add(loading)
+        val fill=label("",13,paper,true).apply{
+            background=shape(0xcc151322.toInt(),16)
+            setPadding(dp(14),0,dp(14),0)
+        }
+        add(fill,W,36);bars.add(fill)
+        fill.translationY=dp(46).toFloat()
         sync={
             if(titleText!=name.text.toString())name.text=titleText
-            play.glyph=if(ex.isPlaying)"pause" else "play"
+            play.glyph=if(ex.playWhenReady && ex.playbackState!=Player.STATE_ENDED)"pause" else "play"
             val length=ex.duration
             seek.isEnabled=length>0 && ex.isCurrentMediaItemSeekable
             if(!scrubbing){
                 position.text=stamp(ex.currentPosition)
                 seek.progress=if(length>0)(10000L*ex.currentPosition/length).toInt() else 0
-                seek.secondaryProgress=if(length>0)(10000L*ex.bufferedPosition/length).toInt() else 0
+                val through=local?.renderedMs?:ex.bufferedPosition
+                seek.secondaryProgress=if(length>0)(10000L*through/length).toInt() else 0
             }
             duration.text=if(ex.isCurrentMediaItemLive)"直播" else stamp(length)
-            loading.visibility=if(waitingSurface || ex.playbackState==Player.STATE_BUFFERING)View.VISIBLE else View.GONE
+            val buffer=local
+            val waiting=waitingSurface || ex.playbackState==Player.STATE_BUFFERING
+            loading.visibility=if(waiting)View.VISIBLE else View.GONE
+            fill.visibility=if(waiting && buffer!=null)View.VISIBLE else View.GONE
+            if(buffer!=null){
+                fill.text=bufferStatus(buffer.seconds,buffer.progress,buffer.frames)
+                root.keepScreenOn=ex.isPlaying || (waiting && ex.playWhenReady)
+            }
             speed.text=decimal(ex.playbackParameters.speed)+"×"
             loop.setTextColor(if(ex.repeatMode==Player.REPEAT_MODE_ONE)accent else paper)
-            boost.setTextColor(if(settings.motion)accent else paper)
+            boost.contentDescription=if(buffer==null)"补帧" else "播放缓冲 ${buffer.seconds} 秒，点按设置"
+            boost.setTextColor(if(settings.motion || buffer!=null)accent else paper)
             boost.text=when{
+                buffer!=null -> "${buffer.seconds} 秒"
                 settings.motion && settings.compare -> "已暂缓"
                 settings.motion && film?.unavailable==true -> "已降级"
                 settings.motion && film?.boosting==true -> "补帧 +"
@@ -649,6 +735,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 film==null -> "兼容播放"
                 !settings.on || settings.original || settings.amount==0 -> "原画"
                 RoleStore.failed -> "角色库异常"
+                local!=null -> preset
                 film!!.count>0 -> "✦  "+preset
                 film!!.count<0 -> "加载中"
                 role!=null -> "等待角色"
@@ -663,5 +750,5 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     private fun makePanel()=BeautyPanel(this,page,makeupLevels,
         current={settings},preset={preset},
         change={name,next->preset=name;adjust(next)},
-        save=::remember,done={editor=false;controls()})
+        save=::remember,done=::closeEditor)
 }

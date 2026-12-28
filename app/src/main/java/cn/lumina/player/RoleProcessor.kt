@@ -89,7 +89,7 @@ internal class SkinModel(assets:AssetManager):AutoCloseable {
 // Crop in the coordinate system of the two outer eye corners. Reproject it
 // with the displayed mesh so the matte moves with the head between samples.
 private class SkinWorker(private val assets:AssetManager,private val notify:(String)->Unit,
-                         private val repaint:()->Unit,private val offline:Boolean):AutoCloseable {
+                         private val repaint:()->Unit,private val offline:Boolean,private val exact:Boolean):AutoCloseable {
     private val queue=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean()
     private var model:SkinModel?=null
@@ -108,7 +108,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
             val span=hypot((p[66]-p[526])*w,(p[67]-p[527])*h)
             // Don't turn a tiny, mostly interpolated crop into a hard veto.
             (token !is SkinSlot || span>=18f) &&
-                (last==null || last.token!==token || time-last.time !in 0 until 105L)
+                (exact || last==null || last.token!==token || time-last.time !in 0 until 105L)
         }
         if(jobs.isEmpty()){busy.set(false);return}
         // Export owns its frame until all inference finishes. The live
@@ -128,14 +128,15 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                     val token=tokens[index]
                     val p=points[index]
                     val last=latest(token)
-                    val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
+                    val prior=last?.takeIf{!exact && it.token===token && time-it.time in 0..420}
                     val mask=model!!.predict(p,frame,w,h,prior)
                     val pair=SkinResults(SkinMatte(token,time,mask,prior),last)
                     history?.add(pair.newest)
                     if(token is SkinSlot)token.results=pair else results=pair
                 }
                 repaint()
-            }catch(_:Throwable){
+            }catch(e:Throwable){
+                if(exact)throw e
                 disabled=true
                 notify("AI 分割不可用，继续使用人脸网格")
             }finally{busy.set(false)}
@@ -151,7 +152,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
 }
 
 internal class RoleProcessor(private val assets:AssetManager,private val notify:(String)->Unit,
-                             private val repaint:()->Unit,private val offline:Boolean=false):AutoCloseable {
+                             private val repaint:()->Unit,private val offline:Boolean=false,private val exact:Boolean=false):AutoCloseable {
     private var role:Role?=null
     private var identity:IdentityModel?=null
     @Volatile private var skin:SkinWorker?=null
@@ -172,7 +173,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             if(!segment){association.clear();return sample}
             val next=association.assign(sample)
             if(next.slots.isNotEmpty()){
-                val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
+                val worker=skin?:SkinWorker(assets,notify,repaint,offline,exact).also{skin=it}
                 worker.submit(next.slots,sample.time,next.faces,pixels,w,h,history)
             }
             return next
@@ -189,12 +190,13 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             }?:return rejected()
             val pose=poses.observe(gate.token,sample.time,ViewPose.from(p,w,h))
             val projected=selected.project(p,w,h,pose,sample.content)
-            val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
+            val worker=skin?:SkinWorker(assets,notify,repaint,offline,exact).also{skin=it}
             worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h,history)
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null
             sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose,selected.id))
-        }catch(_:Throwable){
+        }catch(e:Throwable){
+            if(exact)throw e
             failed=true;gate.clear()
             notify("角色识别不可用，已保留原画")
             rejected()
@@ -205,3 +207,5 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
         identity?.close();identity=null
     }
 }
+
+internal fun SkinMatte?.forRender(time:Long,exact:Boolean)=this?.takeIf{!exact || it.time==time}

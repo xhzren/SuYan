@@ -98,3 +98,44 @@ internal class DelayPanel(ctx:Context,initial:Sharing):LinearLayout(ctx){
         show(ctx.captureDelay(mode))
     }
 }
+
+internal fun Context.localBufferSeconds()=bufferSeconds(debugPrefs().getInt(LOCAL_BUFFER,0))
+
+internal class LocalBufferPanel(ctx:Context):LinearLayout(ctx){
+    private val choices=linkedMapOf<Int,TextView>()
+    private val hint=ctx.label("",13,dim).apply{
+        setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(3).toFloat(),1f)
+    }
+    private fun choose(n:Int){
+        choices.forEach{(seconds,v)->
+            val active=n==seconds
+            v.isSelected=active
+            v.background=context.shape(if(active)accent else tile,13)
+            v.setTextColor(if(active)ink else paper)
+        }
+        hint.text=if(n==0)"实时播放，适合快速预览和调节美颜。选 5 秒可提前处理画面。"
+            else "先渲染 $n 秒视频再播放。缓冲用完时音画一起等待，片尾不足 $n 秒也能播完。实际等待时间取决于手机性能。"
+    }
+    init{
+        orientation=VERTICAL
+        fun option(n:Int)=ctx.label(if(n==0)"实时播放 · 关闭缓冲" else "$n 秒",14,paper,true).tap{
+            ctx.debugPrefs().edit().putInt(LOCAL_BUFFER,n).apply()
+            choose(n)
+        }
+        choices[0]=put(option(0),F,42)
+        for(group in (1..MAX_BUFFER_SECONDS).chunked(5)){
+            gap(8)
+            val line=put(ctx.row(),F,44)
+            for(n in group){
+                if(line.childCount>0)line.gap(6)
+                choices[n]=line.put(option(n),0,44,1f)
+            }
+        }
+        gap(14)
+        put(hint,F,W)
+        gap(10)
+        put(ctx.label("仅对本地 SDR 视频生效。关闭设置后从当前位置重新缓冲。调节美颜时临时实时预览，完成后重新缓冲。预渲染期间暂停补帧、超分和调试图层。",12,dim)
+            .apply{setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(3).toFloat(),1f)},F,W)
+        choose(ctx.localBufferSeconds())
+    }
+}

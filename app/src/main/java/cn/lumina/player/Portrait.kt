@@ -92,10 +92,10 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
 // Each owner constructs, runs and releases its own models on one thread.
 // Playback queues samples. Export walks the media clock without skipping work.
 internal class FaceAnalyzer(private val ctx:Context,notify:(String)->Unit,repaint:()->Unit,
-                            private val offline:Boolean=false):AutoCloseable {
+                            private val offline:Boolean=false,exact:Boolean=false):AutoCloseable {
     private var engine: FaceLandmarker?=null
     private val search=FaceSearch()
-    internal val roles=RoleProcessor(ctx.assets,notify,repaint,offline)
+    internal val roles=RoleProcessor(ctx.assets,notify,repaint,offline,exact)
     private var local:FaceLandmarker?=null
     private var localDisabled=false
     private var distant:DistantDetector?=null

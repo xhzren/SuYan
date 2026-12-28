@@ -45,7 +45,7 @@ internal fun withEncoderSurface(output:Surface,block:(submit:(Long)->Unit)->Unit
 }
 
 internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val size:VideoSizePx,
-                            private val rotation:Int):AutoCloseable {
+                            private val rotation:Int,private val exact:Boolean=false):AutoCloseable {
     private val w=size.movieW
     private val h=size.movieH
     private val scale=min(1f,480f/max(w,h))
@@ -61,7 +61,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
     private val effect=BeautyPass(ctx.assets,quad,copy,face).apply{
         resize(small.w,small.h,::Frame)
     }
-    private val analyzer=FaceAnalyzer(ctx,{throw ExportProblem(it)},{},offline=true)
+    private val analyzer=FaceAnalyzer(ctx,{throw ExportProblem(it)},{},offline=true,exact=exact)
     private var previous:Guide?=null
     private var shot=0
     private val transform=FloatArray(16)
@@ -108,7 +108,10 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
             plan.controls.copy(look=role.personalize(plan.controls.look,pose)) else plan.controls
         val valid=face.update(data,time,w,h,c.effective,guide,role?.plans?.active!=null)
         val skin=analyzer.roles.matteFor(data.match?.token,time)?:face.visibleTracks[0]?.slot?.at(time)
-        effect.paint(processed,c,valid,raw,skin,face.visibleTracks[1]?.slot?.at(time),time)
+        val extra=face.visibleTracks[1]?.slot?.at(time)
+        // A tracked-only face can still point at an old slot. Never use its
+        // matte in a buffered frame, even if the live fade would accept it.
+        effect.paint(processed,c,valid,raw,skin.forRender(time,exact),extra.forRender(time,exact),time)
         present.present(quad,size,plan.window,c.mode,raw.tex,processed.tex,effect.matte.tex,
             max(1f,min(size.w,size.h)/540f),export=true)
         check(glGetError()==GL_NO_ERROR)

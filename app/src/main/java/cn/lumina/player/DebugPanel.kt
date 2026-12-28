@@ -97,6 +97,7 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         bar.put(ctx.label("完成",15,accent,true).tap{done()},62,46)
         val tabs=put(ctx.row(),F,46)
         tabs.gap(14)
+        val local=if(mode==null)tabs.put(ctx.label("播放缓冲",14,paper,true),0,40,1f).also{tabs.gap(8)} else null
         val capture=tabs.put(ctx.label("截图与延迟",14,paper,true),0,40,1f)
         tabs.gap(8)
         val debug=tabs.put(ctx.label("调试显示",14,paper,true),0,40,1f)
@@ -104,6 +105,11 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         val scroller=put(ScrollView(ctx).apply{isVerticalScrollBarEnabled=false},F,0,1f)
         scroller.addView(list,F,W)
         list.setPadding(ctx.dp(14),ctx.dp(4),ctx.dp(14),ctx.dp(20))
+        if(local!=null){
+            heading("本地视频 · 预渲染时长")
+            list.put(LocalBufferPanel(ctx),F,W)
+        }
+        val captureStart=list.childCount
         heading("悬浮窗延迟 · 毫秒")
         list.put(DelayPanel(ctx,mode?:Sharing.IN_PLACE),F,W)
         heading("系统截图与录屏")
@@ -112,18 +118,21 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         list.put(ctx.label("开启后，系统录屏也可能记录人脸和预览画面。重新打开角色页面或结束后重新发起共享生效。受保护的视频仍可能黑屏。",12,dim)
             .apply{setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(3).toFloat(),1f)},F,W)
         val split=list.childCount
-        fun tab(settings:Boolean){
-            for(i in 0 until list.childCount)list.getChildAt(i).visibility=if((i<split)==settings)VISIBLE else GONE
-            for(button in listOf(capture,debug)){
-                val on=(button===capture)==settings
+        val pages=listOfNotNull(local,capture,debug)
+        fun tab(selection:TextView){
+            for(i in 0 until list.childCount){
+                val page=when{ i<captureStart->local; i<split->capture; else->debug }
+                list.getChildAt(i).visibility=if(page===selection)VISIBLE else GONE
+            }
+            for(button in pages){
+                val on=button===selection
                 button.isSelected=on
                 button.background=ctx.shape(if(on)accent else tile,14)
                 button.setTextColor(if(on)ink else paper)
             }
             scroller.scrollTo(0,0)
         }
-        capture.setOnClickListener{tab(true)}
-        debug.setOnClickListener{tab(false)}
+        for(button in pages)button.setOnClickListener{tab(button)}
         val header=list.put(ctx.row().tap(plum,18){master.performClick()},F,68)
         header.gap(16)
         val titles=header.put(ctx.row(true),0,W,1f)
@@ -154,7 +163,7 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         list.put(ctx.label("播放器和悬浮美颜共用设置。图形随画面更新，数据只在本机显示。开启较多图层可能增加耗电。",12,dim).apply{
             setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(4).toFloat(),1f)
         },F,W)
-        tab(true)
+        tab(pages.first())
         refresh()
     }
 }

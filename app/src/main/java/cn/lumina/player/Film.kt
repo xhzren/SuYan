@@ -20,7 +20,7 @@ internal class PlanTrial(val book:Catalog,val photo:Bitmap?,val controls:Control
 
 class Film(context:Context, private val attach:(Surface)->Unit, private val notice:(String)->Unit,
            private val failed:()->Unit, private val inPlace:Boolean=false,
-           private val priority:Boolean=false):GLSurfaceView(context), GLSurfaceView.Renderer {
+           private val priority:Boolean=false,private val packed:Boolean=false):GLSurfaceView(context), GLSurfaceView.Renderer {
     @Volatile private var closed=false
     @Volatile private var broken=false
     @Volatile var running=false
@@ -219,7 +219,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         preserveEGLContextOnPause=true
         setRenderer(this)
         renderMode=RENDERMODE_WHEN_DIRTY
-        finder=Portrait(context,::info){if(!closed && (!running || waiting || lastAnalyze<0))requestRender()}
+        if(!packed)finder=Portrait(context,::info){if(!closed && (!running || waiting || lastAnalyze<0))requestRender()}
     }
     fun configure(c:Controls){
         if(c.motion && !strength.motion && !preparingMotion && model==null){
@@ -249,7 +249,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         RoleStore.unwatch(roleChanged)
         smartPrefs.unregisterOnSharedPreferenceChangeListener(smartListener)
         debugPrefs.unregisterOnSharedPreferenceChangeListener(debugListener)
-        finder.close()
+        if(!packed)finder.close()
         queueEvent {
             st?.setOnFrameAvailableListener(null)
             diagnostics?.release();diagnostics=null
@@ -310,7 +310,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         post(object:Runnable {
             override fun run(){
                 if(closed || surface!==sink)return
-                if(!strength.on || finder.ready || SystemClock.uptimeMillis()>=deadline)attach(sink)
+                if(packed || !strength.on || finder.ready || SystemClock.uptimeMillis()>=deadline)attach(sink)
                 else postDelayed(this,16)
             }
         })
@@ -328,10 +328,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             check(max(w,h)<=limit[0]){"Shared application exceeds the GPU texture limit"}
         }
         raw=frame(w,h)
-        previous=frame(w,h)
+        previous=if(packed)raw else frame(w,h)
         // Stable sharing keeps both source frames. Only interpolation needs
         // a second full-size output, and it is never enabled for projection.
-        out=Array(if(inPlace)1 else 2){frame(w,h)}
+        out=Array(if(inPlace || packed)1 else 2){frame(w,h)}
         val s=min(1f,480f/max(w,h))
         val x=max(4,(w*s).roundToInt());val y=max(4,(h*s).roundToInt())
         small=frame(x,y)
@@ -379,7 +379,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             val superRes=shownLeft==null && Enhancement.UPSCALE.enabled(face.enhancements) && c.on && !c.original &&
                 paired && shownFaces>0 && !c.interpolate
             val original=if(shownLeft!=null && c.compare)out[1-shownIdx].tex else shownRaw
-            present.present(quad,size,window,mode,original,if(c.original && paired)shownRaw else out[shownIdx].tex,
+            present.present(quad,size,window,mode,original,if((c.original || (packed && !c.on)) && paired)shownRaw else out[shownIdx].tex,
                 effect.matte.tex,density,if(superRes)c.amount*.008f else 0f,fillScreen,inset=panelInset)
         }
         if(debug.active && !debugFailed && paired && !c.original){
@@ -470,8 +470,44 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         return requireNotNull(personalized)
     }
+    // The worker has already performed all inference and the beauty pass.
+    // Unpack the matched pair only. Repainting or panning must not run a
+    // second beauty pass or advance either half independently.
+    private fun showPacked(stream:SurfaceTexture){
+        if(lastEpoch!=epoch){
+            lastEpoch=epoch
+            outputValid=false;hasImage=false;displayed=-1
+        }
+        val fresh=pending.getAndSet(false)
+        if(fresh){
+            stream.updateTexImage()
+            stream.getTransformMatrix(transform)
+            hasImage=true
+        }
+        val (sx,sy)=sourceSize
+        if(hasImage && sx>0 && sy>0 && (fresh || !outputValid || sx!=w || sy!=h)){
+            if(sx!=w || sy!=h)resize(sx,sy)
+            val dx=if(w>h)1f else .5f
+            val dy=if(w>h).5f else 1f
+            fun unpack(target:Frame,x:Float,y:Float){
+                decode.begin(target);decode.sampler("uVideo",0,oes,true)
+                glUniform4f(decode["uSource"],x,y,dx,dy)
+                decode.v("uFootprint",0f,0f)
+                glUniformMatrix4fv(decode["uTransform"],1,false,transform,0)
+                quad.draw()
+            }
+            unpack(raw,0f,0f)
+            unpack(out[shownIdx],1f-dx,1f-dy)
+            shownRaw=raw.tex
+            displayed=stream.timestamp/1_000_000L
+            outputValid=true
+        }
+        keepDisplayed()
+    }
+
     private fun render(){
         val t=st?:return
+        if(packed)return showPacked(t)
         val clock=SystemClock.uptimeMillis()
         val preview=trial
         val photo=preview?.photo
