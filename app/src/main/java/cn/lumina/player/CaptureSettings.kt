@@ -113,8 +113,8 @@ internal class LocalBufferPanel(ctx:Context):LinearLayout(ctx){
             v.background=context.shape(if(active)accent else tile,13)
             v.setTextColor(if(active)ink else paper)
         }
-        hint.text=if(n==0)"实时播放，适合快速预览和调节美颜。选 5 秒可提前处理画面。"
-            else "先渲染 $n 秒视频再播放。缓冲用完时音画一起等待，片尾不足 $n 秒也能播完。实际等待时间取决于手机性能。"
+        hint.text=if(n==0)"优先流畅播放和调节美颜时，建议用实时播放。美颜边缘处理在两种模式下都生效。"
+            else "先逐帧处理 $n 秒视频再播放。加长缓冲会增加起播等待，不能加快处理。若音画经常停下等待，建议切回实时播放。"
     }
     init{
         orientation=VERTICAL

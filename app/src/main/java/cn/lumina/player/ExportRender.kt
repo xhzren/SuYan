@@ -50,8 +50,15 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
     private val h=size.movieH
     private val scale=min(1f,480f/max(w,h))
     private val small=Frame(max(4,(w*scale).roundToInt()),max(4,(h*scale).roundToInt()))
-    private val rgba=direct(small.w*small.h*4)
-    private val raw=Frame(w,h)
+    private inner class Decoded {
+        val raw=Frame(w,h)
+        val rgba=direct(small.w*small.h*4)
+    }
+    private var current=Decoded()
+    private var spare=if(exact)Decoded() else null
+    private val assets=ctx.assets
+    private var model:SkinModel?=null
+    private val stage=if(exact)FrameStage<Array<SkinMatte?>>{model?.close()} else null
     private val processed=Frame(w,h)
     private val quad=Quad()
     private val decode=Pass(ctx.assets,"DECODE")
@@ -80,7 +87,10 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
 
     // Exactly one decoder buffer is released for rendering at a time.
     // Await that texture before asking for another frame, even on slow devices.
-    fun render(ptsUs:Long){
+    fun render(ptsUs:Long,commit:(Long)->Unit={}){
+        val frame=current
+        val raw=frame.raw
+        val rgba=frame.rgba
         if(!ready.tryAcquire(10,TimeUnit.SECONDS))throw ExportProblem("等待解码画面超时")
         stream.updateTexImage()
         stream.getTransformMatrix(transform)
@@ -106,11 +116,47 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
         val pose=data.match?.pose
         val c=if(role!=null && pose!=null)
             plan.controls.copy(look=role.personalize(plan.controls.look,pose)) else plan.controls
+        // Decode and detect N+1 while skin inference runs on N. Finish N
+        // before mutating the shared mesh or reusing its source buffers.
+        finishPending()
         val valid=face.update(data,time,w,h,c.effective,guide,role?.plans?.active!=null)
-        val skin=analyzer.roles.matteFor(data.match?.token,time)?:face.visibleTracks[0]?.slot?.at(time)
-        val extra=face.visibleTracks[1]?.slot?.at(time)
-        // A tracked-only face can still point at an old slot. Never use its
-        // matte in a buffered frame, even if the live fade would accept it.
+        if(stage==null){
+            val skin=analyzer.roles.matteFor(data.match?.token,time)?:face.visibleTracks[0]?.slot?.at(time)
+            val extra=face.visibleTracks[1]?.slot?.at(time)
+            draw(raw,c,valid,skin,extra,time)
+            commit(ptsUs)
+            return
+        }
+        val segment=valid && c.on && c.amount!=0 && (role!=null || Enhancement.SKIN.enabled(plan.flags))
+        val points=Array(2){i->
+            // Keep the same minimum crop as the live path for an unselected face.
+            val p=face.visibleTracks[i]?.p
+            if(segment && p!=null && (role!=null ||
+                    hypot((p[66]-p[526])*small.w,(p[67]-p[527])*small.h)>=18f))p.copyOf() else null
+        }
+        val width=small.w
+        val height=small.h
+        stage.start({
+            Array<SkinMatte?>(points.size){i->
+                points[i]?.let{p->
+                    checkExport()
+                    val engine=model?:SkinModel(assets,bufferThreads(Runtime.getRuntime().availableProcessors()))
+                        .also{model=it}
+                    SkinMatte(Any(),time,engine.predict(p,rgba,width,height,null))
+                }
+            }
+        }){masks->
+            checkExport()
+            draw(raw,c,valid,masks[0],masks[1],time)
+            commit(ptsUs)
+        }
+        current=checkNotNull(spare)
+        spare=frame
+    }
+
+    fun finishPending(){stage?.finish()}
+
+    private fun draw(raw:Frame,c:Controls,valid:Boolean,skin:SkinMatte?,extra:SkinMatte?,time:Long){
         effect.paint(processed,c,valid,raw,skin.forRender(time,exact),extra.forRender(time,exact),time)
         present.present(quad,size,plan.window,c.mode,raw.tex,processed.tex,effect.matte.tex,
             max(1f,min(size.w,size.h)/540f),export=true)
@@ -118,6 +164,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
     }
 
     override fun close(){
+        stage?.close()
         stream.setOnFrameAvailableListener(null)
         callbacks.quitSafely()
         input.release()

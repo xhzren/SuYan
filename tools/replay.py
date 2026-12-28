@@ -145,13 +145,14 @@ def draw(dest, name, **args):
 
 
 def allocate(width, height):
-    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte
+    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte, coverage, horizontal
     w, h = width, height
     r = min(1, 480 / max(w, h))
     x, y = max(4, int(w * r + 0.5)), max(4, int(h * r + 0.5))
     raw, out = Frame(w, h), Frame(w, h)
     tmp, aux, mean, ab = (Frame(x, y, True) for _ in range(4))
     matte = Frame(x, y)
+    coverage, horizontal = (Frame((x+1)//2, (y+1)//2) for _ in range(2))
 
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
@@ -167,11 +168,18 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     draw(tmp, "AB_FRAG", Mean=mean, Eps=0.0014 + 0.0050 * smooth * smooth)
     draw(aux, "BOX_FRAG", Tex=tmp, Dir=(step * dx, 0))
     draw(ab, "BOX_FRAG", Tex=aux, Dir=(0, step * dy))
-    radius = max(2.8, min(22, height * 0.015))
-    draw(tmp, "NEIGHBOURS", Src=raw, Radius=(radius / w, radius / h))
     mask(matte, parts)
     first = skin_masks[0] if skin_masks else role_skin
     second = skin_masks[1] if len(skin_masks) > 1 else None
+    second_eye = pose[16:20] if len(pose) >= 20 else np.zeros(4, np.float32)
+    draw(coverage, "SKIN_SUPPORT", Mask=matte, First=first or matte, Second=second or matte,
+         SrcSize=(w, h), Spans=((role_scale or features[7]) if first else 0., features[15] if second else 0.),
+         Eyes=np.concatenate((pose[:4], second_eye)))
+    step = height * .115 / 6
+    draw(horizontal, "BOX_FRAG", Tex=coverage, Dir=(step/w, 0))
+    draw(coverage, "BOX_FRAG", Tex=horizontal, Dir=(0, step/h))
+    radius = max(2.8, min(22, height * 0.015))
+    draw(tmp, "NEIGHBOURS", Src=raw, Radius=(radius / w, radius / h))
     if occlusion is None:
         occlusion = np.concatenate([getattr(mask, "occlusion", np.zeros(4, np.float32))
                                     for mask in (first, second)])
@@ -183,6 +191,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         AB=ab,
         Mask=matte,
         Fine=tmp,
+        Support=coverage,
         RoleSkin=first if first is not None else matte,
         ExtraSkin=second if second is not None else matte,
         Skin=(features[7] if skin_masks else 0., float(bool(skin_masks) and first is not None),
@@ -228,7 +237,7 @@ def analysis_image(im, capture_filter):
 
 def face_skin(model, sample, pose, features, textures):
     """Synchronous oracle for the same 256px eye-aligned model crops.
-    Uses current displayed landmarks. Android schedules async detection instead.
+    Uses displayed landmarks like the buffer. Live detection runs asynchronously.
     """
     masks = []
     for i in range(len(pose) // 16):

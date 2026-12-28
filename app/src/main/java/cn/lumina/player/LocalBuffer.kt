@@ -51,7 +51,7 @@ internal class Packet(val pts:Long,val bytes:ByteArray,val key:Boolean=false,val
 
 // Only the Media3 playback thread reads the original SampleStream. This
 // preserves extractor edits, seek sync samples and VFR timestamps. The
-// worker exclusively owns two codecs, EGL and the synchronous analyzers.
+// render worker owns both codecs and EGL. Segmentation has one private worker.
 internal class RenderQueue(private val ctx:Context,val source:SampleStream,
                            val config:LocalBuffer,private val executor:ExecutorService):SampleStream {
     val input=ArrayBlockingQueue<Packet>(10)

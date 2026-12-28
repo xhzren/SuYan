@@ -5,7 +5,7 @@ precision highp float;
 precision highp sampler2D;
 in vec2 vUv;
 out vec4 o;
-uniform sampler2D uSrc, uMean, uAB, uMask, uFine;
+uniform sampler2D uSrc, uMean, uAB, uMask, uFine, uSupport;
 uniform vec4 uContent;
 uniform vec4 uOcclusion[2]; // broad, time-filtered left/right cheek, chin, forehead
 uniform sampler2D uRoleSkin, uExtraSkin;
@@ -361,6 +361,11 @@ void main(){
     vec2 uv=clamp((p+delta)*uOutTexel,uContent.xy+.5*uOutTexel,uContent.zw-.5*uOutTexel);
     vec3 src=texture(uSrc,uv).rgb;
     vec3 mask=texture(uMask,uv).rgb;
+    vec4 broad=texture(uSupport,uv);
+    float confidence=0.;
+    // A confident centre plus consistent neighbours. A steep AI threshold
+    // alone would imprint its contour on a uniformly lit cheek.
+    float interior=smoothstep(.45,.96,owner==0?broad.b:broad.a);
     if(uRole.x>0.){
         // Occlusion gates colour at the sampled source pixel. Never switch
         // back to an unwarped pixel along the boundary of a moving matte.
@@ -369,7 +374,7 @@ void main(){
             vec2 a=uPose[0].zw;
             vec2 at=(uv*uSrcSize-uPose[0].xy)*mat2(a,vec2(-a.y,a.x))/uRole.x+vec2(.5,.40625);
             float skinConfidence=texture(uRoleSkin,at).r;
-            visible*=mix(1.,smoothstep(.05,.58,skinConfidence),uRole.y);
+            visible*=mix(1.,min(interior,smoothstep(.05,.58,skinConfidence)),uRole.y);
         }
         if(visible<=0.){o=vec4(src,1.);return;}
     }
@@ -384,7 +389,8 @@ void main(){
             float prob=owner==0?texture(uRoleSkin,at).r:texture(uExtraSkin,at).r;
             vec2 rim=min(at,1.-at);
             float valid=smoothstep(0.,.065,min(rim.x,rim.y));
-            visible*=mix(1.,smoothstep(.045,.57,prob),valid*crop.y);
+            confidence=smoothstep(.62,.95,prob)*valid*crop.y;
+            visible*=mix(1.,min(interior,smoothstep(.045,.57,prob)),valid*crop.y);
         }
     }
     vec4 mean=texture(uMean,uv);
@@ -406,7 +412,13 @@ void main(){
     float detailEdge=smoothstep(.035,.135,abs(lum-avg));
     visible*=mix(1.,.82-.74*detailEdge,distant);
     float tissue=mask.r*mix(.25,1.,skin)*smoothstep(.12,.30,lum);
-    float tone=mask.g*skin*smoothstep(.15,.40,lum);
+    // A turned face can put the mesh perimeter across the nose. Soften
+    // the broad lift across that perimeter only on confirmed facial skin.
+    // No expansion outside the mesh without a confident AI observation.
+    float inside=smoothstep(.38,.96,broad.g/max(zone,.25));
+    float field=mix(mask.g*inside,broad.g,confidence);
+    float tone=field*skin*smoothstep(.15,.40,lum);
+    float inner=tissue*inside;
 
     // Compact dark and red spots differ from both the local guide and its
     // surroundings. Avoid filling the nostrils, specular edges and eyelashes.
@@ -501,7 +513,7 @@ void main(){
     float exposure=enabled(4)?1.-.60*smoothstep(.74,.97,max(avg,max(src.r,lum))):1.;
     col+=tone*mid*uWhiten*mix(white,vec3(.083,.119,.143),natural)*exposure;
     col+=tone*mid*cheek*uRuddy*vec3(.100,-.024,.038);
-    float safeSkin=tissue*(1.-protect)*(1.-nose)*(1.-mask.b);
+    float safeSkin=inner*(1.-protect)*(1.-nose)*(1.-mask.b);
     float headroom=1.-smoothstep(.71,.96,lum);
     if(enabled(4)){
         // Lift shadows gently and limit excess cyan/white on bright faces.

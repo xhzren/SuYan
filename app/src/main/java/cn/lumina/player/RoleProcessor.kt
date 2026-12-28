@@ -59,22 +59,31 @@ internal class SkinResults(val newest:SkinMatte,private val older:SkinMatte?){
     }
 }
 
-internal class SkinModel(assets:AssetManager):AutoCloseable {
+internal class SkinModel(assets:AssetManager,threads:Int=1):AutoCloseable {
     private val buffer=assets.open("selfie.tflite").use{it.readBytes()}.let{bytes->
         direct(bytes.size).apply{put(bytes);rewind()}
     }
-    private val model=Interpreter(buffer,Interpreter.Options().setNumThreads(1))
+    private val model=Interpreter(buffer,Interpreter.Options().setNumThreads(threads).apply{
+        if(threads>1)setUseXNNPACK(true)
+    })
     private val rgb=direct(256*256*3*4).asFloatBuffer()
     private val result=direct(256*256*6*4).asFloatBuffer()
+    private val row=FloatArray(256*6)
     fun predict(p:FloatArray,frame:ByteBuffer,w:Int,h:Int,prior:SkinMatte?):ByteBuffer{
         FaceCrop.portrait(p,w,h).sample(frame,w,h,rgb,true)
         result.clear();model.run(rgb,result);result.rewind()
         val mask=direct(256*256)
         for(i in 0 until 256*256){
             // Six logits. Evaluate only the softmax probability of face skin.
-            val face=result.get(i*6+3)
+            val offset=(i%256)*6
+            if(offset==0)result.get(row)
+            val face=row[offset+3]
             var sum=1f
-            for(c in 0..5)if(c!=3)sum+=exp((result.get(i*6+c)-face).coerceIn(-16f,16f))
+            for(c in 0..5)if(c!=3){
+                sum+=exp((row[offset+c]-face).coerceIn(-16f,16f))
+                // Remaining positive terms cannot change a rounded zero.
+                if(sum>511f)break
+            }
             val value=(255f/sum).roundToInt()
             val old=prior?.bytes?.get(i)?.toInt()?.and(255)?:value
             mask.put(((value*3+old)/4).toByte())
@@ -89,7 +98,7 @@ internal class SkinModel(assets:AssetManager):AutoCloseable {
 // Crop in the coordinate system of the two outer eye corners. Reproject it
 // with the displayed mesh so the matte moves with the head between samples.
 private class SkinWorker(private val assets:AssetManager,private val notify:(String)->Unit,
-                         private val repaint:()->Unit,private val offline:Boolean,private val exact:Boolean):AutoCloseable {
+                         private val repaint:()->Unit,private val offline:Boolean):AutoCloseable {
     private val queue=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean()
     private var model:SkinModel?=null
@@ -108,7 +117,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
             val span=hypot((p[66]-p[526])*w,(p[67]-p[527])*h)
             // Don't turn a tiny, mostly interpolated crop into a hard veto.
             (token !is SkinSlot || span>=18f) &&
-                (exact || last==null || last.token!==token || time-last.time !in 0 until 105L)
+                (last==null || last.token!==token || time-last.time !in 0 until 105L)
         }
         if(jobs.isEmpty()){busy.set(false);return}
         // Export owns its frame until all inference finishes. The live
@@ -128,7 +137,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                     val token=tokens[index]
                     val p=points[index]
                     val last=latest(token)
-                    val prior=last?.takeIf{!exact && it.token===token && time-it.time in 0..420}
+                    val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
                     val mask=model!!.predict(p,frame,w,h,prior)
                     val pair=SkinResults(SkinMatte(token,time,mask,prior),last)
                     history?.add(pair.newest)
@@ -136,7 +145,6 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                 }
                 repaint()
             }catch(e:Throwable){
-                if(exact)throw e
                 disabled=true
                 notify("AI 分割不可用，继续使用人脸网格")
             }finally{busy.set(false)}
@@ -170,10 +178,12 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             role=selected;failed=false
         }
         if(book!=null && selected==null){
-            if(!segment){association.clear();return sample}
+            // The buffered renderer segments after tracking, on the exact
+            // coordinates that will be used to sample the matte.
+            if(!segment || exact){association.clear();return sample}
             val next=association.assign(sample)
             if(next.slots.isNotEmpty()){
-                val worker=skin?:SkinWorker(assets,notify,repaint,offline,exact).also{skin=it}
+                val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
                 worker.submit(next.slots,sample.time,next.faces,pixels,w,h,history)
             }
             return next
@@ -190,8 +200,10 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             }?:return rejected()
             val pose=poses.observe(gate.token,sample.time,ViewPose.from(p,w,h))
             val projected=selected.project(p,w,h,pose,sample.content)
-            val worker=skin?:SkinWorker(assets,notify,repaint,offline,exact).also{skin=it}
-            worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h,history)
+            if(!exact){
+                val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
+                worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h,history)
+            }
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null
             sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose,selected.id))

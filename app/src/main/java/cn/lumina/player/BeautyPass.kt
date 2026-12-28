@@ -13,9 +13,12 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
     private val coeff=Pass(assets,"AB_FRAG")
     private val pores=Pass(assets,"NEIGHBOURS")
     private val mask=Pass(assets,"MASK_FRAG")
+    private val support=Pass(assets,"SKIN_SUPPORT")
     private val beauty=Pass(assets,"FINAL_FRAG")
     private lateinit var tmp:Frame
     private lateinit var aux:Frame
+    private lateinit var coverage:Frame
+    private lateinit var horizontal:Frame
     private lateinit var mean:Frame
     private lateinit var ab:Frame
     lateinit var matte:Frame
@@ -35,6 +38,8 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
                 glGetString(GL_EXTENSIONS)?.contains("color_buffer_float")==true
         tmp=frame(x,y,fp);aux=frame(x,y,fp);mean=frame(x,y,fp);ab=frame(x,y,fp)
         matte=frame(x,y,false)
+        coverage=frame((x+1)/2,(y+1)/2,false)
+        horizontal=frame(coverage.w,coverage.h,false)
     }
     private fun uploadSkin(skin:SkinMatte?){
         if(skin!=null && skin!==uploaded){
@@ -72,20 +77,34 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
         blur(tmp,aux,step*dx,0f);blur(aux,mean,0f,step*dy)
         coeff.begin(tmp);coeff.sampler("uMean",0,mean.tex);coeff.f("uEps",.0014f+.0050f*p.smooth*p.smooth);quad.draw()
         blur(tmp,aux,step*dx,0f);blur(aux,ab,0f,step*dy)
+        // Filter only the weight of broad colour changes. Half analysis
+        // resolution keeps the wide kernel inexpensive and its taps close.
+        mask.begin(matte);quad.mask(face)
+        val featherStep=face.faceHeight*.115f/6f
+        with(support){
+            begin(coverage);sampler("uMask",0,matte.tex)
+            sampler("uFirst",1,roleTexture);uploadSkin(skin)
+            sampler("uSecond",2,extraTexture);uploadExtra(extra)
+            v("uSrcSize",w.toFloat(),h.toFloat())
+            v("uSpans",if(skin!=null)face.features[7] else 0f,
+                if(extra!=null)face.features[15] else 0f)
+            glUniform4fv(get("uEyes[0]"),1,face.pose,0)
+            glUniform4fv(get("uEyes[1]"),1,face.pose,16)
+            quad.draw()
+        }
+        blur(coverage,horizontal,featherStep/w,0f);blur(horizontal,coverage,0f,featherStep/h)
         // Reuse the intermediate texture after the last guided filter pass.
         pores.begin(tmp);pores.sampler("uSrc",0,raw.tex)
         val radius=(face.faceHeight*.015f).coerceIn(2.8f,22f)
         pores.v("uRadius",radius/w,radius/h);quad.draw()
-        mask.begin(matte);quad.mask(face)
         with(beauty){
             begin(o)
             sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
+            sampler("uSupport",7,coverage.tex)
             sampler("uRoleSkin",5,roleTexture)
-            uploadSkin(skin)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
             sampler("uExtraSkin",6,extraTexture)
-            uploadExtra(extra)
             glUniform4f(get("uSkin"),face.features[7],skin?.weightAt(time)?:0f,
                 face.features[15],extra?.weightAt(time)?:0f)
             for(j in 0 until face.nf*4){

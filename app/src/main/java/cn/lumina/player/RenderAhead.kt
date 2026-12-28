@@ -71,12 +71,14 @@ private fun transcode(queue:RenderQueue,startUs:Long,decoder:MediaCodec,encoder:
     var last=-1L
     var preRoll=-1
     var preRollTime=0L
-    fun paint(index:Int,pts:Long){
-        decoder.releaseOutputBuffer(index,true)
-        renderer.render(pts)
+    fun commit(pts:Long){
         queue.ensureActive()
         submit(pts)
         pending.addLast(pts)
+    }
+    fun paint(index:Int,pts:Long){
+        decoder.releaseOutputBuffer(index,true)
+        renderer.render(pts,::commit)
         last=pts
     }
     var inputEnded=false
@@ -137,6 +139,7 @@ private fun transcode(queue:RenderQueue,startUs:Long,decoder:MediaCodec,encoder:
                 }else decoder.releaseOutputBuffer(i,false)
                 if(decoded.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0){
                     if(preRoll>=0)paint(preRoll,preRollTime)
+                    renderer.finishPending()
                     encoder.signalEndOfInputStream()
                     decoderEnded=true
                 }
