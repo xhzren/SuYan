@@ -31,7 +31,8 @@ internal class InPlaceOverlay(
     private var closed=false
     private var connected=false
     private var menu:View?=null
-    private val roles=OverlayRoles(ctx)
+    private val protection=ctx.captureFlags(overlay=true)
+    private val roles=OverlayRoles(ctx,protection)
     private var surface:Surface?=null
     private var ready=false
     private var sampling:TextView?=null
@@ -61,7 +62,7 @@ internal class InPlaceOverlay(
         // Hide the entire window while the user interacts with the original.
         val hidden=layer && !(enabled && connected && visible && task!=null && ready)
         val flags=Params.FLAG_NOT_FOCUSABLE or Params.FLAG_LAYOUT_IN_SCREEN or
-            Params.FLAG_HARDWARE_ACCELERATED or Params.FLAG_SECURE or
+            Params.FLAG_HARDWARE_ACCELERATED or protection or
             (if(hidden)Params.FLAG_NOT_TOUCHABLE else 0)
         return Params(b.w,b.h,Params.TYPE_APPLICATION_OVERLAY,flags,if(layer)PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT).apply{
             gravity=Gravity.TOP or Gravity.LEFT
@@ -76,7 +77,8 @@ internal class InPlaceOverlay(
     }
     override fun start(){
         require(sharing.inPlace && sharing.appOnly)
-        film.setSecure(true)
+        film.setSecure(protection!=0)
+        film.bindSharing(sharing)
         film.strength=controls
         film.onLayerReady={epoch->guard{
             if(connected && visible && task!=null && epoch==film.layerEpoch && !ready){
@@ -223,8 +225,8 @@ internal class InPlaceOverlay(
             wm.addView(page,params(b))
             menu=page
         }
-        option("调试设置"){
-            val page=DebugPanel(ctx){guard{dismiss()}}
+        option("设置 · 截图与延迟"){
+            val page=DebugPanel(ctx,sharing){guard{dismiss()}}
             val width=ctx.dp(336)
             val height=min(ctx.dp(540),if(safe.h>safe.w)safe.h*2/3 else safe.h)
             val b=safe.place(width,height,if(anchor.x>safe.x+safe.w/2)safe.x else safe.right-width,safe.bottom-height)

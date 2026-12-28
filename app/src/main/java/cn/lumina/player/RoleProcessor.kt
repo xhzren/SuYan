@@ -98,7 +98,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
         private set
     @Volatile private var disabled=false
 
-    fun submit(tokens:List<Any>,time:Long,points:List<FloatArray>,pixels:ByteBuffer,w:Int,h:Int){
+    fun submit(tokens:List<Any>,time:Long,points:List<FloatArray>,pixels:ByteBuffer,w:Int,h:Int,history:DelayAnalysis?){
         if(disabled || tokens.isEmpty() || !busy.compareAndSet(false,true))return
         fun latest(token:Any)=if(token is SkinSlot)token.results?.newest else results?.newest
         val jobs=tokens.indices.filter{i->
@@ -131,6 +131,7 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                     val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
                     val mask=model!!.predict(p,frame,w,h,prior)
                     val pair=SkinResults(SkinMatte(token,time,mask,prior),last)
+                    history?.add(pair.newest)
                     if(token is SkinSlot)token.results=pair else results=pair
                 }
                 repaint()
@@ -160,7 +161,8 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
     private var failed=false
     fun matteFor(token:Any?,target:Long)=skin?.results?.forFrame(token,target)
 
-    fun filter(sample:Sample,book:Catalog?,pixels:ByteBuffer,w:Int,h:Int,debug:Boolean=false,segment:Boolean=false):Sample {
+    fun filter(sample:Sample,book:Catalog?,pixels:ByteBuffer,w:Int,h:Int,debug:Boolean=false,segment:Boolean=false,
+               history:DelayAnalysis?=null):Sample {
         val selected=book?.current
         if(role!==selected){
             close()
@@ -171,7 +173,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             val next=association.assign(sample)
             if(next.slots.isNotEmpty()){
                 val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
-                worker.submit(next.slots,sample.time,next.faces,pixels,w,h)
+                worker.submit(next.slots,sample.time,next.faces,pixels,w,h,history)
             }
             return next
         }
@@ -188,7 +190,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             val pose=poses.observe(gate.token,sample.time,ViewPose.from(p,w,h))
             val projected=selected.project(p,w,h,pose,sample.content)
             val worker=skin?:SkinWorker(assets,notify,repaint,offline).also{skin=it}
-            worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h)
+            worker.submit(listOf(gate.token),sample.time,listOf(projected),pixels,w,h,history)
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null
             sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose,selected.id))

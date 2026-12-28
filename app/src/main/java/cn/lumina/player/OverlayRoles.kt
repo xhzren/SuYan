@@ -7,8 +7,8 @@ import android.view.*
 import android.view.WindowManager.LayoutParams as Params
 import android.widget.*
 
-/** A secure, bounded window. Never leave the shared task to select a role. */
-internal class OverlayRoles(private val ctx:Context) {
+/** A bounded window. Never leave the shared task to select a role. */
+internal class OverlayRoles(private val ctx:Context,private val protection:Int) {
     private val wm=ctx.getSystemService(WindowManager::class.java)
     private var panel:LinearLayout?=null
     private var saving=false
@@ -29,7 +29,7 @@ internal class OverlayRoles(private val ctx:Context) {
         }
         val w=minOf(ctx.dp(312),area.w)
         val h=minOf(ctx.dp(110+minOf(6,RoleStore.book?.roles?.size?.coerceAtLeast(1)?:1)*50),area.h)
-        val flags=Params.FLAG_SECURE or Params.FLAG_NOT_FOCUSABLE or Params.FLAG_LAYOUT_IN_SCREEN
+        val flags=protection or Params.FLAG_NOT_FOCUSABLE or Params.FLAG_LAYOUT_IN_SCREEN
         val spec=Params(w,h,Params.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT).apply{
             gravity=Gravity.TOP or Gravity.LEFT
             x=area.x+(area.w-w)/2;y=area.y+(area.h-h)/2

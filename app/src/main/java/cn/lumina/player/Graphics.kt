@@ -15,18 +15,22 @@ fun texture(target:Int=GL_TEXTURE_2D):Int {
     glTexParameteri(target,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE)
     return id
 }
-class Frame(val w:Int,val h:Int,high:Boolean=false){
+class Frame(val w:Int,val h:Int,high:Boolean=false,format:Int=GL_RGBA){
     val tex=texture()
     val fbo=obj(::glGenFramebuffers)
     init{
         fun allocate(fp:Boolean){
-            glTexImage2D(GL_TEXTURE_2D,0,if(fp)GL_RGBA16F else GL_RGBA8,w,h,0,GL_RGBA,if(fp)GL_HALF_FLOAT else GL_UNSIGNED_BYTE,null)
+            val storage=when(format){GL_RED->GL_R8;GL_RG->GL_RG8;else->if(fp)GL_RGBA16F else GL_RGBA8}
+            glTexImage2D(GL_TEXTURE_2D,0,storage,w,h,0,format,if(fp)GL_HALF_FLOAT else GL_UNSIGNED_BYTE,null)
             glBindFramebuffer(GL_FRAMEBUFFER,fbo)
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0)
         }
         allocate(high)
         if(high && glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)allocate(false)
-        check(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){"Framebuffer $w x $h"}
+        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){
+            free()
+            error("Framebuffer $w x $h")
+        }
     }
     fun bind(){glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(0,0,w,h)}
     fun read(data:ByteBuffer){

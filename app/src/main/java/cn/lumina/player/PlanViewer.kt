@@ -49,7 +49,7 @@ internal class PlanViewer(ctx:Context,role:Role,private val error:(String)->Unit
 
     init{
         setBackgroundColor(android.graphics.Color.BLACK)
-        film.setSecure(true)
+        film.setSecure(ctx.captureFlags()!=0)
         update()
         addView(film,F,F)
         addView(caption,LayoutParams(F,ctx.dp(25),Gravity.BOTTOM))

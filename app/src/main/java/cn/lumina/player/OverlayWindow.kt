@@ -36,7 +36,8 @@ internal class OverlayWindow(
     private var input=source(full.w,full.h)
     private var root:View?=null
     private var selection:RegionPicker?=null
-    private val roles=OverlayRoles(ctx)
+    private val protection=ctx.captureFlags(overlay=true)
+    private val roles=OverlayRoles(ctx,protection)
     private var roleIcon:Symbol?=null
     private val roleChanged:()->Unit={
         val selected=RoleStore.book?.current
@@ -96,7 +97,7 @@ internal class OverlayWindow(
         val focus=if(immersive)Params.FLAG_FULLSCREEN or Params.FLAG_ALT_FOCUSABLE_IM or
             Params.FLAG_KEEP_SCREEN_ON else Params.FLAG_NOT_FOCUSABLE
         val flags=focus or Params.FLAG_LAYOUT_IN_SCREEN or Params.FLAG_HARDWARE_ACCELERATED or
-            (if(single)Params.FLAG_SECURE else 0)
+            (if(single || film!=null)protection else 0)
         return Params(b.w,b.h,Params.TYPE_APPLICATION_OVERLAY,flags,PixelFormat.TRANSLUCENT).apply{
             gravity=Gravity.TOP or Gravity.LEFT
             x=b.x;y=b.y
@@ -249,11 +250,11 @@ internal class OverlayWindow(
             guard{editor(!editing)}
         },48,30)
         line.put(roleButton(),36,40)
-        debugButton=line.put(button("settings","调试设置"){
+        debugButton=line.put(button("settings","设置 · 截图与延迟"){
             if(editing)editor(false)
             if(debugPage!=null)return@button
             chrome(false)
-            val page=DebugPanel(ctx){closeDebug()}
+            val page=DebugPanel(ctx,sharing){closeDebug()}
             debugPage=page
             body.addView(page,FrameLayout.LayoutParams(min(ctx.dp(350),safeArea.w),
                 min(ctx.dp(460),if(safeArea.h>safeArea.w)safeArea.h*2/3 else safeArea.h),Gravity.BOTTOM or Gravity.END).apply{
@@ -269,7 +270,9 @@ internal class OverlayWindow(
             if(film===video)guard{attach(s)}
         },{toast(it)},{if(film===video){toast("无法初始化美颜画面");stop()}})
         film=video
-        video.setSecure(single)
+        video.setSecure(protection!=0)
+        video.bindSharing(sharing)
+        video.captureHidden=!visible
         video.strength=controls
         surface.addView(video,F,F)
         val hidden=ctx.label("请返回共享的视频应用",14,dim).apply{
@@ -490,7 +493,9 @@ internal class OverlayWindow(
     }
     override fun visibility(shown:Boolean){
         if(!single)return
+        if(visible==shown)return
         visible=shown
+        film?.let{it.captureHidden=!shown;it.flush()}
         cover?.visibility=if(shown)View.GONE else View.VISIBLE
     }
     override fun rotate(){

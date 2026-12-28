@@ -65,13 +65,14 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     }
     fun acquire(w:Int,h:Int,priority:Boolean=false):ByteBuffer? =
         if(ready)buffers.acquire(w*h*4,priority) else null
-    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false,segment:Boolean=false) {
+    @Synchronized internal fun analyze(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,debug:Boolean=false,segment:Boolean=false,history:DelayAnalysis?=null) {
         if(queue.isShutdown){buffers.release(pixels);return}
         queue.execute {
             try {
                 val start=if(debug)SystemClock.elapsedRealtime() else 0L
-                val selected=analyzer.sample(pixels,w,h,id,pts,guide,book,debug,segment)
+                val selected=analyzer.sample(pixels,w,h,id,pts,guide,book,debug,segment,history)
                 val timed=if(debug)selected.copy(analysisMs=SystemClock.elapsedRealtime()-start) else selected
+                history?.add(timed)
                 results=Results(timed,results?.newest)
                 errors=0
             }catch(e:Throwable) {
@@ -141,7 +142,7 @@ internal class FaceAnalyzer(private val ctx:Context,notify:(String)->Unit,repain
             }
     }
     fun sample(pixels:ByteBuffer,w:Int,h:Int,id:Int,pts:Long,guide:Guide,book:Catalog?,
-               debug:Boolean,segment:Boolean):Sample {
+               debug:Boolean,segment:Boolean,history:DelayAnalysis?=null):Sample {
         // Keep the model warm on repeat and seek. Epochs isolate results,
         // including a detection that was still running during a seek.
         // MediaPipe needs a strictly monotonic clock even after a backward seek.
@@ -161,7 +162,7 @@ internal class FaceAnalyzer(private val ctx:Context,notify:(String)->Unit,repain
                     emptyList()
                 }
             }
-        return roles.filter(result,book,pixels,w,h,debug,segment)
+        return roles.filter(result,book,pixels,w,h,debug,segment,history)
     }
     override fun close(){
         roles.close();distant?.close();local?.close();engine?.close()

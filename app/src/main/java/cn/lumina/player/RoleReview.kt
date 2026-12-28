@@ -76,7 +76,7 @@ internal class RoleReview(ctx:Context,title:String,hint:String,cancel:()->Unit):
                     .setTitle("${name.text}  $stamp")
                     .setView(picture(item.jpeg).apply{adjustViewBounds=true})
                     .setPositiveButton("返回选片",null).create()
-                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                dialog.window?.addFlags(context.captureFlags())
                 dialog.show()
             }
             val box=row.put(CheckBox(context),48,48)

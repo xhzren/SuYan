@@ -166,7 +166,7 @@ class MainActivity: Activity() {
         val entry=header.put(row().tap(plum,19){roles()},88,38)
         entry.put(symbol("role","角色库",accent,17),22,32);entry.gap(4)
         entry.put(label("角色库",13,accent,true))
-        header.put(symbol("settings","调试设置",paper,21).tap{debugSettings()},42,44)
+        header.put(symbol("settings","设置，截图与延迟、调试显示",paper,21).tap{debugSettings()},42,44)
         header.put(symbol("info","关于与许可",dim,22).tap{about()},42,44)
         stack.put(header,F,64)
         val area=row(portraitMode)
@@ -498,7 +498,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
         status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on,comparison=Comparison.OFF));remember();schedule()}}
         top.gap(4)
-        if(film!=null)top.put(symbol("settings","调试设置",paper,20).tap{debugSettings()},40,44)
+        if(film!=null)top.put(symbol("settings","设置，截图与延迟、调试显示",paper,20).tap{debugSettings()},40,44)
         val roleKey=top.put(symbol("role","选择美颜角色").tap{roles()},40,44)
         val compare=top.put(symbol("split","切换对比模式").tap{
             if(film==null){toast("兼容播放模式");return@tap}

@@ -173,7 +173,7 @@ internal fun Activity.captureDialog(frame:Bitmap):Dialog? {
     val root=FrameLayout(this)
     root.addView(panel,FrameLayout.LayoutParams(W,W,Gravity.CENTER))
     val window=requireNotNull(dialog.window)
-    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE or WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    window.addFlags(captureFlags() or WindowManager.LayoutParams.FLAG_DIM_BEHIND)
     window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
     window.setDimAmount(.64f)
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or

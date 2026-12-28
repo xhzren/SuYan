@@ -61,12 +61,13 @@ internal class DebugReport(
     val sample:Sample?,val target:Long,val faces:FaceMesh,val count:Int,
     val width:Int,val height:Int,val skin:SkinMatte?,val selected:Boolean,
     val fps:Int?,val playing:Boolean,val ready:Boolean,val beauty:Boolean,val shots:ShotStats?=null,
-    val submissionMs:Float?=null
+    val submissionMs:Float?=null,val bufferInfo:String?=null
 ){
     fun lines(options:DebugOptions):List<String> = buildList {
         if(Diagnostic.TIMING in options){
             val rate=if(!playing)"暂停" else "${fps?.toString()?:"—"} FPS"
             add("输入  $rate   ·   渲染 $width×$height")
+            bufferInfo?.let{add(it)}
             val cost=sample?.analysisMs?.takeIf{it>=0}?.toString()?:"—"
             val age=sample?.let{(target-it.time).coerceAtLeast(0).toString()}?:"—"
             add("分析 ${cost} ms   ·   时差 ${age} ms")

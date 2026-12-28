@@ -34,6 +34,45 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile var count=-1
     @Volatile var boosting=false
     @Volatile private var epoch=0
+    @Volatile private var mode:Sharing?=null
+    @Volatile private var requestedDelay=0
+    @Volatile internal var captureHidden=false
+    private var bufferInfo:String?=null
+    private var appliedDelay=0
+    private var delay:ProjectionDelay?=null
+    private var bufferFailed=false
+    private var dueAt:Long?=null
+    private val drainDelay=Runnable{if(!closed)requestRender()}
+    private fun wakeAt(due:Long?){
+        if(due==dueAt)return
+        removeCallbacks(drainDelay)
+        dueAt=due
+        if(due!=null && !closed)postDelayed(drainDelay,max(0L,due-SystemClock.uptimeMillis()))
+    }
+    internal fun bindSharing(sharing:Sharing){
+        mode=sharing
+        requestedDelay=context.captureDelay(sharing)
+    }
+    private fun clearDelay(){
+        wakeAt(null)
+        delay?.close();delay=null
+        bufferInfo=null
+    }
+    private fun buffer():ProjectionDelay?{
+        if(appliedDelay<=0 || bufferFailed)return null
+        delay?.let{return it}
+        val memory=context.getSystemService(android.app.ActivityManager::class.java)
+        val budget=if(memory.isLowRamDevice)40 else (memory.memoryClass/2).coerceIn(48,128)
+        val plan=BufferBudget(w,h,appliedDelay,budget)
+        check(plan.capacity<=plan.limit)
+        return ProjectionDelay(context.assets,quad,plan).also{delay=it}
+    }
+    private fun bufferError(e:Exception){
+        Log.w("Lumina","Projection buffer unavailable",e)
+        clearDelay()
+        bufferFailed=true
+        info("当前设备无法分配延迟缓冲，已切换到无缓冲预览")
+    }
     private val pending=AtomicBoolean()
     private val transform=FloatArray(16)
     private val face=FaceMesh(requireFace=inPlace)
@@ -48,7 +87,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     internal val sampleRate=SampleRate()
     private var notifiedEpoch=-1
     private var askedPriority=false
-    private val drainCapture=Runnable{if(!closed && !layerSuspended)requestRender()}
+    private val drainCapture=Runnable{if(!closed && !captureHidden && (!inPlace || !layerSuspended))requestRender()}
     private var nextCaptureFrame=0L
     private var scheduled=false
     private val drawCapture=Runnable{
@@ -124,6 +163,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile private var requestedDebug=context.debugOptions()
     private val debugListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->
         requestedDebug=context.debugOptions()
+        mode?.let{requestedDelay=context.captureDelay(it)}
         if(!closed)requestRender()
     }
     private val noDiagnostics=DebugOptions()
@@ -203,6 +243,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     fun flush(){epoch++;count=0;requestRender()}
     fun dispose(){
         closed=true
+        removeCallbacks(drainDelay)
         cancelCaptureCallbacks()
         legacy?.close()
         RoleStore.unwatch(roleChanged)
@@ -230,6 +271,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 }
             }
             surface?.release();st?.release()
+            // EGL context loss invalidates all old texture and program names.
+            delay=null;wakeAt(null);bufferInfo=null
             diagnostics=null;debugFailed=false
             fbos.clear();w=0;h=0;hasImage=false;outputValid=false;pending.set(false)
             quad=Quad()
@@ -343,9 +386,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             try{
                 val renderer=diagnostics?:DebugRenderer(context.assets,density).also{diagnostics=it}
                 val now=SystemClock.uptimeMillis()
-                val playing=if(inPlace)!frames.captureIdle(now) else running
+                val playing=if(inPlace || delay!=null)!frames.captureIdle(now) || delay?.next!=null else running
                 val report=DebugReport(shownData,displayed,face,shownFaces,w,h,shownSkin,
-                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats,submissionMs)
+                    roleBook?.current!=null,sampleRate.fps(now),playing,finder.ready,c.on && c.amount>0,shotStats,submissionMs,bufferInfo)
                 renderer.draw(debug,report,area,quad,out[shownIdx],effect.matte,effect.roleTexture,
                     screenW,screenH,panelInset,now,debugRefresh,shownRaw,if(mode==Comparison.AXIS)area.split else -1f,
                     effect.extraTexture,effect.uploadedExtra)
@@ -362,6 +405,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         try{render()}catch(e:Throwable){fail(e)}
     }
     private fun resetTracking(){
+        clearDelay()
+        bufferFailed=false
         sampleRate.reset()
         if(inPlace)running=false
         debugRefresh=true;shownFaces=0;shownSkin=null;shownData=null
@@ -461,6 +506,11 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             lastEpoch=id;hasImage=false;resetTracking()
             if(live!=null || preview!=null)outputValid=false
         }
+        if(live!=null && (requestedDelay!=appliedDelay || (delay!=null && roleBook!==book))){
+            appliedDelay=requestedDelay
+            resetTracking()
+            outputValid=false
+        }
         if(roleBook!==book){
             roleBook=book
             // Keep the paused decoded frame. Invalidate all cached analysis,
@@ -477,7 +527,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         else if(fresh){
             t.updateTexImage();t.getTransformMatrix(transform);hasImage=true
         }
-        if(inPlace && layerSuspended){
+        if(captureHidden || (inPlace && layerSuspended)){
+            hasImage=false
             glBindFramebuffer(GL_FRAMEBUFFER,0)
             glClear(GL_COLOR_BUFFER_BIT)
             return
@@ -489,33 +540,41 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val ratio=if(inPlace)1f else min(1f,1920f/max(sx,sy))
         val nw=max(1,(sx*ratio).roundToInt());val nh=max(1,(sy*ratio).roundToInt())
         val changed=nw!=w || nh!=h
-        if(changed){resize(nw,nh);resetTracking()}
+        if(changed){resetTracking();resize(nw,nh)}
+        val buffered=try{buffer()}catch(e:Exception){bufferError(e);null}
+        val autoFrame=inPlace && appliedDelay<0
         val decoded=(fresh || changed || frames.latest<0) &&
-            frames.append(if(reader==null && photo==null)t.timestamp else 0L,clock,playerRunning || inPlace)
+            frames.append(if(reader==null && photo==null)t.timestamp else 0L,clock,if(live!=null)autoFrame else playerRunning)
         if(decoded){
             serial++
             if(inPlace || debug.active)sampleRate.frame(clock)
-            if(inPlace){
+            if(inPlace || buffered!=null){
                 removeCallbacks(drainCapture)
                 postDelayed(drainCapture,FrameTimeline.IDLE_MS)
             }
             shots.append();olderGuide=guide;guide=null
-            val swap=previous;previous=raw;raw=swap
+            // In timed mode previous is the stable, unpacked display texture.
+            // A settings change can requeue a paused source without relatching.
+            if(buffered==null && (reader==null || pixelsIn!=null)){
+                val swap=previous;previous=raw;raw=swap
+            }
             if(photo!=null){
                 glBindTexture(GL_TEXTURE_2D,raw.tex)
                 android.opengl.GLUtils.texSubImage2D(GL_TEXTURE_2D,0,0,0,photo)
             }else if(pixelsIn!=null){
                 glBindTexture(GL_TEXTURE_2D,raw.tex)
                 glTexSubImage2D(GL_TEXTURE_2D,0,0,0,nw,nh,GL_RGBA,GL_UNSIGNED_BYTE,pixelsIn)
-            }else decodeVideo(raw,live)
+            }else if(reader==null)decodeVideo(raw,live)
         }
-        val playing=if(inPlace)!frames.captureIdle(clock) else playerRunning
+        val playing=if(inPlace || buffered!=null)!frames.captureIdle(clock) else playerRunning
         // Suppress redundant inference repaints while sharing is advancing.
         // The idle draw reenables the same late-result callback as pause.
         if(inPlace)running=playing
         if(!playing)frames.drain()
-        val target=frames.target
-        val input=if(frames.usePrevious)previous else raw
+        if(timing && live!=null && buffered==null){
+            val age=frames.latest-frames.target
+            bufferInfo=if(bufferFailed)"延迟缓冲不可用" else "缓冲 $age ms · "+if(autoFrame)"自动一帧" else "无缓冲"
+        }
         if(analyze && lastAnalyze!=serial && (decoded || !playing || waiting || lastAnalyze<0)){
             // Read once. When inference is busy the small image still provides
             // motion for the displayed frame, without queueing obsolete work.
@@ -543,18 +602,34 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 }
                 guide=snapshot
                 if(buffer!=null){
-                    finder.analyze(buffer,small.w,small.h,shots.latest,frames.latest,snapshot,book,debug.active,segmentNow)
+                    finder.analyze(buffer,small.w,small.h,shots.latest,frames.latest,snapshot,book,debug.active,segmentNow,buffered?.history)
                     lastAnalyze=serial
                 }
             }
         }
-        val shot=shots.forFrame(frames.usePrevious)
+        val stamp=if(buffered!=null){
+            val nextFrame=if(decoded)CaptureStamp(clock,frames.latest,shots.latest,guide) else null
+            val result=try{buffered.step(clock,nextFrame,raw,previous)}
+            catch(e:Exception){
+                bufferError(e)
+                outputValid=false
+                requestRender();keepDisplayed();return
+            }
+            wakeAt(buffered.next)
+            bufferInfo=buffered.stats
+            if(result==null){keepDisplayed();return}
+            result
+        }else null
+        val target=stamp?.time?:frames.target
+        val input=if(stamp!=null || frames.usePrevious)previous else raw
+        val shot=stamp?.shot?:shots.forFrame(frames.usePrevious)
         if(shot!=shownShot){
             // Never interpolate across a cut, even when no face is visible.
             pairValid=false;model?.reset();shownShot=shot
         }
-        val data=if(analyze)finder.results?.forFrame(shot,target) else null
-        if(c.on && !c.original && data==null && displayed<0){
+        val data=if(!analyze)null else if(buffered!=null)buffered.history.sample(shot,target)
+            else finder.results?.forFrame(shot,target)
+        if(buffered==null && c.on && !c.original && data==null && displayed<0){
             if(waitUntil<0L){
                 waitUntil=clock+350
                 postDelayed({if(!closed && waiting)requestRender()},355)
@@ -574,9 +649,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         }
         // Reuse the matched pair on pan, zoom, comparison and long press.
         // A newly available detection for the paused frame still repaints it.
-        val roleSkin=finder.roles.matteFor(data?.match?.token,target)
+        val token=data?.match?.token
+        val roleSkin=if(buffered!=null)buffered.history.skin(token,target) else finder.roles.matteFor(token,target)
         fun general(i:Int)=if(segment && data?.match==null)
-            face.visibleTracks[i]?.slot?.at(target) else null
+            face.visibleTracks[i]?.slot?.let{if(buffered!=null)buffered.history.skin(it,target) else it.at(target)} else null
         val adjusted=controls(c,book?.current,data?.match?.pose)
         val left=preview?.left
         val last=shownControls
@@ -588,7 +664,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
            shownLeft==left && last.look==adjusted.look && last.amount==c.amount && last.on==c.on && shownRaw==input.tex){
             display(false);return
         }
-        val targetGuide=if(frames.usePrevious)olderGuide else guide
+        val targetGuide=if(stamp!=null)stamp.guide else if(frames.usePrevious)olderGuide else guide
         // The screen can redraw without the selected video advancing. Only
         // reuse detection time for a still image, allowing minor codec noise.
         val unchanged=live!=null && data?.guide!=null && targetGuide!=null &&

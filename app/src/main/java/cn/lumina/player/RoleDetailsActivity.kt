@@ -18,7 +18,7 @@ class RoleDetailsActivity:Activity(){
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.addFlags(captureFlags())
         index=state?.getInt("index")?:0
         root=FrameLayout(this).apply{setBackgroundColor(ink)}
         setContentView(root)

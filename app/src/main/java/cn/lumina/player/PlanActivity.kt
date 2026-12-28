@@ -52,7 +52,7 @@ class PlanActivity:Activity(){
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.addFlags(captureFlags())
         root=FrameLayout(this).apply{setBackgroundColor(ink)}
         setContentView(root)
         if(Build.VERSION.SDK_INT>=30){

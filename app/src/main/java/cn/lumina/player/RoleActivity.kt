@@ -39,7 +39,7 @@ class RoleActivity:Activity(){
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.addFlags(captureFlags())
         pendingId=state?.getString("id")
         mode=Import.entries.getOrNull(state?.getInt("mode")?:0)?:Import.PHOTOS
         original=state?.getString("original")?.let(Uri::parse)

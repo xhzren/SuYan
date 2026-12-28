@@ -11,7 +11,7 @@ internal fun Context.debugOptions()=DebugOptions.decode(debugPrefs().getInt("opt
 // The same page is used in the home screen, the player sheet and the
 // projection menus. Only display preferences are written to disk.
 @Suppress("DEPRECATION")
-internal class DebugPanel(ctx:Context,done:()->Unit):LinearLayout(ctx){
+internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLayout(ctx){
     private var binding=false
     private var options=ctx.debugOptions()
     private val count=ctx.label("",12,accent)
@@ -72,17 +72,58 @@ internal class DebugPanel(ctx:Context,done:()->Unit):LinearLayout(ctx){
             row.put(sw,W,40)
         }
     }
+    private fun captureChoice(key:String,title:String){
+        val prefs=context.debugPrefs()
+        val sw=toggle(title){
+            prefs.edit().putBoolean(key,it).apply()
+            val message=if(key==OVERLAY_CAPTURE)"请结束后重新发起共享，截图设置才会生效" else "重新打开角色页面后生效"
+            Toast.makeText(context,message,Toast.LENGTH_SHORT).show()
+        }
+        binding=true
+        sw.isChecked=prefs.getBoolean(key,false)
+        binding=false
+        val line=list.put(context.row().tap(tile,14){sw.performClick()},F,52)
+        line.gap(12)
+        line.put(context.label(title,14,paper,true).apply{gravity=Gravity.START},0,46,1f)
+        line.put(sw,W,44);line.gap(10);list.gap(6)
+    }
     init{
         orientation=VERTICAL
         isClickable=true
         background=ctx.shape(ink,22)
         val bar=put(ctx.row(),F,54)
         bar.gap(16)
-        bar.put(ctx.label("调试设置",19,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,46,1f)
+        bar.put(ctx.label("设置",19,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,46,1f)
         bar.put(ctx.label("完成",15,accent,true).tap{done()},62,46)
+        val tabs=put(ctx.row(),F,46)
+        tabs.gap(14)
+        val capture=tabs.put(ctx.label("截图与延迟",14,paper,true),0,40,1f)
+        tabs.gap(8)
+        val debug=tabs.put(ctx.label("调试显示",14,paper,true),0,40,1f)
+        tabs.gap(14)
         val scroller=put(ScrollView(ctx).apply{isVerticalScrollBarEnabled=false},F,0,1f)
         scroller.addView(list,F,W)
         list.setPadding(ctx.dp(14),ctx.dp(4),ctx.dp(14),ctx.dp(20))
+        heading("悬浮窗延迟 · 毫秒")
+        list.put(DelayPanel(ctx,mode?:Sharing.IN_PLACE),F,W)
+        heading("系统截图与录屏")
+        captureChoice(ROLE_CAPTURE,"允许角色页面截图")
+        captureChoice(OVERLAY_CAPTURE,"允许悬浮窗截图")
+        list.put(ctx.label("开启后，系统录屏也可能记录人脸和预览画面。重新打开角色页面或结束后重新发起共享生效。受保护的视频仍可能黑屏。",12,dim)
+            .apply{setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(3).toFloat(),1f)},F,W)
+        val split=list.childCount
+        fun tab(settings:Boolean){
+            for(i in 0 until list.childCount)list.getChildAt(i).visibility=if((i<split)==settings)VISIBLE else GONE
+            for(button in listOf(capture,debug)){
+                val on=(button===capture)==settings
+                button.isSelected=on
+                button.background=ctx.shape(if(on)accent else tile,14)
+                button.setTextColor(if(on)ink else paper)
+            }
+            scroller.scrollTo(0,0)
+        }
+        capture.setOnClickListener{tab(true)}
+        debug.setOnClickListener{tab(false)}
         val header=list.put(ctx.row().tap(plum,18){master.performClick()},F,68)
         header.gap(16)
         val titles=header.put(ctx.row(true),0,W,1f)
@@ -113,6 +154,7 @@ internal class DebugPanel(ctx:Context,done:()->Unit):LinearLayout(ctx){
         list.put(ctx.label("播放器和悬浮美颜共用设置。图形随画面更新，数据只在本机显示。开启较多图层可能增加耗电。",12,dim).apply{
             setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(4).toFloat(),1f)
         },F,W)
+        tab(true)
         refresh()
     }
 }
