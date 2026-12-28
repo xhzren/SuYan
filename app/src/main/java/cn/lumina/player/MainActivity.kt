@@ -108,7 +108,13 @@ class MainActivity: Activity() {
     }
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     private fun remember()=prefs.saveLook(preset,settings,makeupLevels)
-    private fun adjust(c:Controls){settings=c;film?.configure(c);sync?.invoke()}
+    private fun adjust(c:Controls){
+        // A pan at base zoom only applies to the filled pair. Keep it
+        // during a temporary long press, clear it when switching modes.
+        if(settings.comparison!=c.comparison && !framing.enlarged && framing.canReset)
+            updateWindow(framing.reset())
+        settings=c;film?.configure(c);sync?.invoke()
+    }
     private fun add(v:View,w:Int=F,h:Int=F,align:Int=Gravity.CENTER,margin:Int=0){
         root.addView(v,FrameLayout.LayoutParams(dp(w),dp(h),align).apply{setMargins(dp(margin),0,dp(margin),0)})
     }
@@ -242,7 +248,7 @@ class MainActivity: Activity() {
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
-播放中轻点画面显示控制栏，按住看原片。点对比依次切换双屏、水平轴和关闭。水平轴可左右拖动白线。本地视频可导出原片、美颜或对比画面。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
+播放中轻点画面显示控制栏，按住看原片。点对比依次切换双屏、水平轴和关闭。横版视频上下铺满，拖动任一画面可同步调整位置。水平轴可左右拖动白线。本地视频可导出原片、美颜或对比画面。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
 
 悬浮美颜通过系统屏幕共享处理其他应用的画面。高清稳定模式仅适用于单应用共享。轻点悬浮球切换预览与原应用，长按选角色、换风格或停止。框选预览的 × 返回悬浮条。切换到敏感内容前，请从悬浮条、通知或首页结束共享。
 
@@ -413,7 +419,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
     private fun updateWindow(next:VideoWindow){
         framing=next
         film?.window=next
-        restore.visibility=if(next.enlarged)View.VISIBLE else View.GONE
+        restore.visibility=if(next.canReset)View.VISIBLE else View.GONE
         // HDR/decoder fallback has its own fitted SurfaceView.
         plain?.let { v->
             val size=videoSize()
@@ -431,7 +437,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         }
         add(touch)
         restore=label("还原",13,paper,true).apply{
-            contentDescription="还原视频大小"
+            contentDescription="还原视频大小和位置"
             visibility=View.GONE
             tap(0x85312b42.toInt(),24,0x48ffffff){updateWindow(framing.reset());schedule()}
         }
@@ -500,7 +506,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
             adjust(settings.copy(on=true,comparison=mode));remember();schedule()
             toast(when(mode){
                 Comparison.OFF->"已关闭对比"
-                Comparison.DUAL->if(movieSize.first>movieSize.second)"双屏 · 上原片，下美颜" else "双屏 · 左原片，右美颜"
+                Comparison.DUAL->if(movieSize.first>movieSize.second)"双屏 · 上原片，下美颜，拖动画面调整位置" else "双屏 · 左原片，右美颜"
                 Comparison.AXIS->"水平轴 · 左原片，右美颜，拖动白线调整"
             })
         },44,44)

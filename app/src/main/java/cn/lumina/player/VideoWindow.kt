@@ -6,6 +6,7 @@ import kotlin.math.*
 // coordinates, divider is a fraction of the *visible* width, independent of pan.
 internal data class VideoWindow(val zoom:Float=1f,val cx:Float=.5f,val cy:Float=.5f,val split:Float=.5f) {
     val enlarged get()=zoom>1f
+    val canReset get()=enlarged || abs(cx-.5f)>.00001f || abs(cy-.5f)>.00001f
     fun reset()=VideoWindow(split=split)
     fun fit(w:Int,h:Int,videoW:Int,videoH:Int,fill:Boolean=false):Crop {
         val sx=w.toFloat()/videoW
@@ -38,9 +39,16 @@ internal data class VideoSizePx(val w:Int,val h:Int,val movieW:Int,val movieH:In
     val stacked get()=dual && movieW>movieH
     private val paneW get()=if(dual && !stacked)max(1,w/2) else w
     private val paneH get()=if(stacked)max(1,h/2) else h
-    fun crop(state:VideoWindow,second:Boolean=false,fill:Boolean=false):Crop {
-        val c=state.fit(paneW,paneH,movieW,movieH,fill)
+    fun crop(state:VideoWindow,second:Boolean=false,fill:Boolean=false,export:Boolean=false):Crop {
+        // Stacked playback fills both halves. Export has a source-shaped
+        // canvas of its own and keeps the complete frames, even after alignment.
+        val tile=stacked && !export
+        val c=state.fit(paneW,paneH,movieW,movieH,fill || tile)
         if(!dual)return c
+        if(tile){
+            // Give the lower pane any odd row without changing the shared UVs.
+            return if(second)c.copy(top=paneH,height=max(1,h-paneH)) else c
+        }
         // Put any letterboxing outside the pair, never between the panes.
         return if(stacked)c.copy(top=if(second)paneH else paneH-c.height)
             else c.copy(left=if(second)paneW else paneW-c.width)
@@ -51,7 +59,8 @@ internal data class VideoSizePx(val w:Int,val h:Int,val movieW:Int,val movieH:In
     fun move(state:VideoWindow,ratio:Float,fromX:Float,fromY:Float,toX:Float,toY:Float):VideoWindow {
         if(!valid || !ratio.isFinite() || ratio<=0f)return state
         val z=(state.zoom*ratio).coerceIn(1f,6f)
-        if(z<=1f)return state.reset()
+        // A filled half-screen may already be cropped at the base zoom.
+        if(z<=1f && !stacked)return state.reset()
         val second=dual && (if(stacked)fromY>=paneH else fromX>=paneW)
         val before=crop(state,second)
         val next=state.copy(zoom=z)
@@ -60,7 +69,7 @@ internal data class VideoSizePx(val w:Int,val h:Int,val movieW:Int,val movieH:In
         // centre moving as external letterboxing shrinks, so the same
         // gesture on either copy always selects the same source region.
         val dx=if(dual && !stacked)toX-before.left+(after.width-before.width)*.5f else toX-after.left
-        val dy=if(stacked)toY-before.top+(after.height-before.height)*.5f else toY-after.top
+        val dy=toY-after.top
         val x=before.sourceX(fromX)-dx*after.du/after.width
         val y=before.sourceY(fromY)-dy*after.dv/after.height
         return next.copy(cx=x.coerceIn(0f,1f-after.du)+after.du*.5f,

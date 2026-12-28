@@ -22,12 +22,12 @@ class ComparisonTest {
         }
     }
 
-    @Test fun pairedPanesShareTheFullImageAtAnyOrientation(){
+    @Test fun exportKeepsFullFramesAndBothPanesSharePinchFocus(){
         for((w,h) in listOf(1080 to 1920,1920 to 1080,357 to 617)){
             for((x,y) in listOf(1920 to 1080,1080 to 1920,480 to 480)){
                 val size=VideoSizePx(w,h,x,y,true)
-                val first=size.crop(VideoWindow())
-                val next=size.crop(VideoWindow(),true)
+                val first=size.crop(VideoWindow(),export=true)
+                val next=size.crop(VideoWindow(),true,export=true)
                 assertEquals(first.width,next.width)
                 assertEquals(first.height,next.height)
                 assertEquals(1f,next.du,.0001f)
@@ -35,14 +35,79 @@ class ComparisonTest {
                 assertTrue(next.left+next.width<=w && next.top+next.height<=h)
                 if(x>y)assertEquals(first.top+first.height,next.top)
                 else assertEquals(first.left+first.width,next.left)
-                val a=size.move(VideoWindow(),3f,first.left+first.width*.42f,first.top+first.height*.4f,
-                    first.left+first.width*.42f,first.top+first.height*.4f)
-                val b=size.move(VideoWindow(),3f,next.left+next.width*.42f,next.top+next.height*.4f,
-                    next.left+next.width*.42f,next.top+next.height*.4f)
+                if(!size.stacked){
+                    assertEquals(first,size.crop(VideoWindow()))
+                    assertEquals(next,size.crop(VideoWindow(),true))
+                }
+                fun pinch(crop:Crop):VideoWindow {
+                    val px=crop.left+crop.width*.42f
+                    val py=crop.top+crop.height*.4f
+                    return size.move(VideoWindow(),3f,px,py,px,py)
+                }
+                val a=pinch(size.crop(VideoWindow()))
+                val b=pinch(size.crop(VideoWindow(),true))
                 assertEquals(a.cx,b.cx,.0001f)
                 assertEquals(a.cy,b.cy,.0001f)
             }
         }
+    }
+
+    @Test fun stackedPlaybackTilesTheEntireSurfaceWithOneSharedCrop(){
+        for((w,h) in listOf(1080 to 2400,2400 to 1080,1440 to 3200,357 to 617,801 to 321,1080 to 880)){
+            for((x,y) in listOf(1920 to 1080,2560 to 1080,640 to 480)){
+                val size=VideoSizePx(w,h,x,y,true)
+                for(z in listOf(1f,1.5f,6f)){
+                    val top=size.crop(VideoWindow(zoom=z))
+                    val bottom=size.crop(VideoWindow(zoom=z),true)
+                    assertEquals(0,top.top)
+                    assertEquals(0,top.left)
+                    assertEquals(w,top.width)
+                    assertEquals(h/2,top.height)
+                    assertEquals(top.copy(top=h/2,height=h-h/2),bottom)
+                    assertEquals(.5f,top.u+top.du/2,.00001f)
+                    assertEquals(.5f,top.v+top.dv/2,.00001f)
+                    // Equal sampling scale along both axes keeps faces in proportion.
+                    assertEquals(x*top.du/top.width,y*top.dv/top.height,.00001f)
+                }
+            }
+        }
+    }
+
+    @Test fun stackedDragAtBaseZoomReachesBothEdgesWithoutLosingTheDivider(){
+        val start=VideoWindow(split=.31f)
+        for((w,h) in listOf(1080 to 2400,2400 to 1080)){
+            val size=VideoSizePx(w,h,1920,1080,true)
+            val base=size.crop(start)
+            if(w<h)assertEquals(.50625f,base.du,.00001f)
+            else assertEquals(.4f,base.dv,.00001f)
+            val first=size.move(start,1f,w*.5f,h*.25f,20000f,20000f)
+            val last=size.move(first,1f,w*.5f,h*.75f,-20000f,-20000f)
+            assertFalse(first.enlarged)
+            assertTrue(first.canReset)
+            assertEquals(0f,size.crop(first).u,.00001f)
+            assertEquals(0f,size.crop(first).v,.00001f)
+            val bottom=size.crop(last,true)
+            assertEquals(1f,bottom.u+bottom.du,.00001f)
+            assertEquals(1f,bottom.v+bottom.dv,.00001f)
+            assertEquals(size.crop(last).copy(top=h/2),bottom)
+            assertEquals(start,last.reset())
+            assertFalse(last.reset().canReset)
+            val single=size.copy(dual=false)
+            assertEquals(single.crop(start),single.crop(last))
+        }
+    }
+
+    @Test fun pinchOnLowerPanePreservesTheSourcePointAndStaysInBounds(){
+        val size=VideoSizePx(1080,2399,1920,1080,true)
+        val state=VideoWindow(split=.8f)
+        val before=size.crop(state,true)
+        val zoom=size.move(state,2f,500f,1620f,540f,1660f)
+        val after=size.crop(zoom,true)
+        assertEquals(before.sourceX(500f),after.sourceX(540f),.00001f)
+        assertEquals(before.sourceY(1620f),after.sourceY(1660f),.00001f)
+        assertEquals(.8f,after.split,0f)
+        assertEquals(2399,after.top+after.height)
+        assertEquals(zoom.reset(),state)
     }
 
     @Test fun exportRemembersLookAndAxisButNeverHeldOriginalOrMotion(){

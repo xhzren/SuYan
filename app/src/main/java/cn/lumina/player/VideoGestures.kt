@@ -73,7 +73,7 @@ internal class VideoGestures(
             val crop=frame.crop(current)
             val x=if(e.x<=crop.left || e.x>=crop.left+crop.width)e.x else e.x-offset
             change(current.copy(split=crop.fraction(x)))
-        }else if(current.enlarged){
+        }else if(current.enlarged || frame.stacked){
             change(frame.move(current,1f,lastX,lastY,e.x,e.y))
         }
         lastX=e.x;lastY=e.y

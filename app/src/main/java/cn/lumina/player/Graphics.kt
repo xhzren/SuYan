@@ -128,8 +128,8 @@ internal fun Pass.present(quad:Quad,size:VideoSizePx,window:VideoWindow,mode:Com
             area.width.toFloat(),area.height.toFloat(),density)
         quad.draw()
     }
-    val output=size.crop(window,second=true,fill=fill)
-    if(mode==Comparison.DUAL)draw(size.crop(window,fill=fill),original,0f)
+    val output=size.crop(window,second=true,fill=fill,export=export)
+    if(mode==Comparison.DUAL)draw(size.crop(window,fill=fill,export=export),original,0f)
     val scale=output.width/(size.movieW*output.du)
     draw(output,processed,((scale-1f)*1.6f).coerceIn(0f,1f)*upscale)
     return output
