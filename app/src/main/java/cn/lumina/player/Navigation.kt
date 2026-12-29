@@ -114,6 +114,9 @@ internal fun LinearLayout.settingsPage(go:(AppPage)->Unit){
     item(AppPage.CAPTURE,"设置截图权限和各模式的预览延迟")
     item(AppPage.DEBUG,if(debug.active)"已开启 "+Integer.bitCount(debug.bits)+" 项" else "已关闭")
     items.gap(12)
+    items.groupTitle("扩展")
+    items.option("folder","插件中心","管理内置插件与独立设置"){ PluginCenterActivity.open(context) }
+    items.gap(12)
     items.groupTitle("应用信息")
     item(AppPage.ABOUT,"版本 "+BuildConfig.VERSION_NAME+"  ·  使用说明与开源许可")
 }

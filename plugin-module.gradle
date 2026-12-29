@@ -1,0 +1,7 @@
+// These modules compile without Android or any app classes on the classpath.
+apply plugin: 'java-library'
+apply plugin: 'org.jetbrains.kotlin.jvm'
+
+kotlin { jvmToolchain(17) }
+dependencies { testImplementation 'junit:junit:4.13.2' }
+tasks.register('testDebugUnitTest') { dependsOn tasks.named('test') }

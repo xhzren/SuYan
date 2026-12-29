@@ -1,0 +1,2 @@
+apply from: rootProject.file('plugin-module.gradle')
+dependencies { api project(':plugin-api') }

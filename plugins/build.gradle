@@ -1,0 +1,6 @@
+apply from: rootProject.file('plugin-module.gradle')
+dependencies {
+    api project(':plugin-api')
+    implementation project(':plugins:recipes')
+    implementation project(':plugins:shortcuts')
+}
