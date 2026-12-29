@@ -190,7 +190,7 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 
 ## 0.26.0 构建核对
 
-对应开发版本号 49。安装和签名流程不变。先执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleRelease`、`python3 -m unittest tools.test_release` 和 `sha256sum -c SHA256SUMS`。离线构建要求依赖已缓存，首次构建去掉 `--offline`。
+对应版本号 49。安装和签名流程不变。先执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleRelease`、`python3 -m unittest tools.test_release` 和 `sha256sum -c SHA256SUMS`。离线构建要求依赖已缓存，首次构建去掉 `--offline`。
 
 ### 美白单项回放
 
@@ -207,7 +207,30 @@ python3 tools/check_skin_edges.py
 
 `--source-pts` 用 ffprobe 的显示时间戳，首帧归零，毫秒取整后须严格递增。`--whiten-only` 禁止套用风格、妆容或角色，在网格计算前清空其他滑杆，用标准底色并关闭附加增强。`--skin` 仍完整执行可用的同帧分割，便于检查分割边缘对输出有无影响。应用内已有设置和 AI 分割策略不变。
 
-### 两端逐帧对照
+### 仅开美白的滑杆录屏
+
+[逐帧工具](tools/whitening_sweep.py) 需要 NumPy、OpenCV 和前面生成的 100 档 PNG。先按画面结构寻找近似源帧，再核对帧对和滑杆，最后重放每一个实际档位。报告以独占方式新建，重复运行请换输出文件名。下列参数对应 1440×3200、210 帧的单项录屏，源片为 638×1166。换片请重测裁切、坐标和时差。
+
+```sh
+python3 tools/whitening_sweep.py "$SOURCE" "$REFERENCE" "$OUT/pairs.csv" \
+    --full "$OUT/100" --limit 425 --crop 192,370,1056,1894 \
+    --transform 1.2106 -.495 -.10 --slider 90 1210 2540 --lag 2
+
+# 核对 CSV 帧号与档位。匹配不可靠时先校正坐标和时间差，再生成配对表。
+python3 tools/replay.py "$SOURCE" "$OUT/sweep" --source-pts --skin \
+    --whiten-only 100 --whiten-steps "$OUT/pairs.csv"
+
+python3 tools/whitening_sweep.py "$SOURCE" "$REFERENCE" "$OUT/actual.csv" \
+    --steps "$OUT/sweep/steps" --limit 425 --crop 192,370,1056,1894 \
+    --transform 1.2106 -.495 -.10 --slider 90 1210 2540 --lag 2
+```
+
+- `--limit` 限定从片头开始搜索的原片帧数，不可大于片长。`--crop` 指定录屏内视频区域。`--transform` 把半尺寸裁切画面的坐标乘以比例后加上 X、Y 偏移，得到原片像素坐标。以 128×224 灰度高通图的归一化相关度配对。重复画面、遮挡和切镜可能造成误配，应核查相关度低、帧号倒退或重复的记录。
+- `--slider` 填写滑杆两端的水平坐标及中心行。工具读取白色滑块中心，`--lag` 填入实测的录屏画面滞后帧数。CSV 中 `slider` 是当帧控件位置，`level` 是校正后待渲染的档位。该值不进入安卓播放缓冲。
+- 首轮 `--full` 由原片与满档结果线性估算，供筛查。第二轮 `--whiten-steps` 按 CSV 中从 0 开始的连续录屏帧号、源帧号与档位，在相同网格和分割输入上执行着色器。`--steps` 按录屏帧号读取实际结果。两轮须使用相同几何与时间校正参数。分析时另行排除无法确认的帧。
+- `Y_MAE` 与 `RGB_MAE` 是每帧采样点的平均绝对误差。先对对齐画面做 9×9、σ 为 1.7 的高斯预滤波，再从 (4,4) 开始每 6 像素取样。亮度按 0.299 R + 0.587 G + 0.114 B 计算。录屏、PNG、CSV 和帧对只留本地。
+
+### 固定档位与区域对照
 
 先在本地核对抖音单项配置。将已复核的配对写入仓库外的 CSV，表头为 `reference_frame,source_frame,level`，依次是录屏帧号、原片帧号和美白档位。帧号从 0 开始，每个录屏帧只记录一次，避开拖动滑杆和转场。以下为本次竖版样本的取景示例，换片要重新测量。
 

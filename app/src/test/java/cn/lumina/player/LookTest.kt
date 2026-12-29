@@ -7,6 +7,20 @@ import org.junit.Test
 class LookTest {
     private val native=Look.looks.getValue("原生")
 
+    @Test fun whiteningIsolationExcludesEveryOtherControl(){
+        val only=Look.from(floatArrayOf(0f,1f))
+        assertTrue(only.whiteningOnly)
+        assertTrue(only.scaled(25).whiteningOnly)
+        assertFalse(only.scaled(0).whiteningOnly)
+        for(key in Knob.entries.filterNot{it==Knob.LIGHT}){
+            val slot=MakeupSlot.forKnob(key)
+            val mixed=if(slot!=null)only.withStyle(slot.options.first{it.code>0},1)
+                else only.edit(key.ordinal,.01f)
+            assertFalse(key.name,mixed.whiteningOnly)
+        }
+        for(look in Look.looks.values)assertFalse(look.whiteningOnly)
+    }
+
     @Test fun nativeAtFullStrength(){
         val recorded=mapOf("磨皮" to 30,"美白" to 50,"瘦脸" to 0,"小脸" to 0,"窄脸" to 0,
             "瘦颧骨" to 20,"下颌" to 20,"小头" to 40,"额头" to -25,"法令纹" to 30,

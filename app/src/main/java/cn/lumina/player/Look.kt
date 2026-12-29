@@ -67,6 +67,8 @@ data class Look(
         it[23]=finish.palette
     }
     internal val extended=extra.any{it!=0f}
+    internal val whiteningOnly get()=light>0f && !extended && smooth==0f && blush==0f &&
+        slim==0f && eyes==0f && nose==0f && detail==0f && lips==0f
     val eye get()=makeup.eye
     val shadow get()=strength(Knob.SHADOW)
     fun strength(key:Knob)=if(key.ordinal>=8)extra[key.ordinal-8] else values()[key.ordinal]

@@ -5,7 +5,7 @@ precision highp float;
 precision highp sampler2D;
 in vec2 vUv;
 out vec4 o;
-uniform sampler2D uSrc, uMean, uAB, uMask, uFine, uSupport;
+uniform sampler2D uSrc, uMean, uAB, uMask, uFine, uSupport, uWarm;
 uniform vec4 uContent;
 uniform vec4 uOcclusion[2]; // broad, time-filtered left/right cheek, chin, forehead
 uniform sampler2D uRoleSkin, uExtraSkin;
@@ -13,7 +13,7 @@ uniform vec4 uSkin; // crop span and age weight for each unrestricted track
 uniform vec2 uRole; // aligned crop width in pixels, temporal reliability
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
-uniform bool uExtended;
+uniform bool uExtended, uWhiteningOnly;
 uniform int uEnhance;
 uniform vec4 uAdaptive[4]; // shape gains, then pose and mouth aperture
 bool enabled(int flag){return (uEnhance & flag)!=0;}
@@ -26,20 +26,31 @@ const int CLASSIC=1, ICE=2, MOCHA=3, MANHWA=4;
 uniform vec4 uEyes[4], uPose[8], uLids[4];
 
 float luma(vec3 c) { return dot(c, vec3(.299,.587,.114)); }
-// Pointwise transfer in decoded RGB. Equal colours get the same lift on both
-// sides of a moving mesh, including in the five-point profile fallback.
-vec3 whitening(vec3 c) {
+// The response is the product of a local chroma weight, a low frequency
+// colour field and three tone curves. No tracked outline in this calculation.
+vec3 whitening(vec3 c, vec2 uv) {
+    if(uWhiten<=0.)return vec3(0.);
+    float rg=c.r-c.g, gb=c.g-c.b;
+    float warmth=c.r-c.b-.17*(c.r-.41);
+    float weight=smoothstep(-.02,.231,warmth)*smoothstep(-.032,.106,rg)
+                *smoothstep(-.176,.151,gb)*smoothstep(.0,.055,c.r-c.b)
+                *(1.-smoothstep(.35,.57,rg))*(1.-smoothstep(.20,.44,gb));
+    if(weight<=0.)return vec3(0.);
+    weight*=mix(.18,1.,smoothstep(0.,1.,texture(uWarm,uv).r));
+    // Protect narrow dark lines (frames of glasses, lashes) without
+    // masking out broad areas of darker skin.
     float y=luma(c);
-    float warm=smoothstep(.025,.215,c.r-c.b)*smoothstep(-.025,.081,c.r-c.g);
-    float skinHue=(1.-smoothstep(.24,.49,c.r-c.g))*(1.-smoothstep(.12,.32,c.g-c.b))
-                 *smoothstep(-.17,-.025,c.g-c.b);
-    float shadow=mix(.275,.13,smoothstep(.16,.30,c.r-c.b));
-    float range=smoothstep(shadow,.435,y)*(1.-smoothstep(.61,.98,y));
-    // Avoid a blue cast in the shadows. Leave black, saturated colours and
-    // highlight detail alone, even with all auxiliary passes switched off.
-    vec3 gain=mix(vec3(.087,.083,.067),vec3(.080,.093,.098),smoothstep(.32,.46,y));
-    vec3 lift=gain*(warm*skinHue*range*uWhiten);
-    return lift*(1.-smoothstep(vec3(.75),vec3(.98),c));
+    if(y<.42){
+        vec2 d=1.5*uOutTexel;
+        vec3 ring=texture(uSrc,uv+d).rgb+texture(uSrc,uv-d).rgb
+                 +texture(uSrc,uv+vec2(d.x,-d.y)).rgb+texture(uSrc,uv+vec2(-d.x,d.y)).rgb;
+        weight*=1.-smoothstep(.045,.205,luma(.25*ring)-y)*(1.-smoothstep(.32,.42,y));
+    }
+    // Midtones respond most. Bound the fitted slopes outside the observed
+    // range and reserve headroom in the highlights.
+    vec3 t=clamp(c-.45,-.4,.18);
+    vec3 gain=vec3(.098,.113,.118)+t*(vec3(-.068,0.,-.136)+t*vec3(.014,.243,-.587));
+    return uWhiten*weight*4.*c*(1.-c)*gain*(1.-smoothstep(vec3(.72),vec3(.98),c));
 }
 float skinProb(vec3 c) {
     float cb=.5+dot(c,vec3(-.168736,-.331264,.5));
@@ -168,6 +179,12 @@ void main(){
     vec2 hi=(uContent.zw-vUv)*uSrcSize;
     if(uFaceCount==0 || min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
 
+    // A pure unrestricted whitening trial has no warp or local makeup.
+    // Never use this shortcut for a role, even with all other sliders zero.
+    if(uWhiteningOnly && uRole.x==0.){
+        o.rgb+=whitening(original,vUv);
+        return;
+    }
     // For each pixel use the closest face in normalized portrait coordinates.
     // Faces that overlap must never apply the same deformation twice.
     float relief=0.,glint=0.;
@@ -369,7 +386,7 @@ void main(){
         delta=rot*local*smoothstep(-.82,-.75,y);
     }
     if(zone<=0.){
-        if(uRole.x==0. && uWhiten>0.)o.rgb+=whitening(original);
+        if(uRole.x==0. && uWhiten>0.)o.rgb+=whitening(original,vUv);
         return;
     }
     // Suppress movements towards a black strip while keeping its edge straight.
@@ -378,12 +395,6 @@ void main(){
     delta*=border*inversesqrt(vec2(.25)+border*border+3.8*delta*delta);
     vec2 uv=clamp((p+delta)*uOutTexel,uContent.xy+.5*uOutTexel,uContent.zw-.5*uOutTexel);
     vec3 src=texture(uSrc,uv).rgb;
-    // Geometry is already applied. A single whitening trial needs no local
-    // retouching, regardless of the enabled smart enhancement switches.
-    if(uRole.x==0. && !uExtended && max(max(uSmooth,uSharpen),max(uLip,uRuddy))==0.){
-        o=vec4(src+whitening(src),1.);
-        return;
-    }
     vec3 mask=texture(uMask,uv).rgb;
     vec4 broad=texture(uSupport,uv);
     float confidence=0.;
@@ -591,7 +602,7 @@ void main(){
         // Only an explicit role needs a spatial restriction. Keep the
         // existing identity/occlusion barrier and taper inside its support.
         float weight=uRole.x>0.?visible*broad.g:1.;
-        result+=whitening(src)*weight;
+        result+=whitening(src,uv)*weight;
     }
     o=vec4(clamp(result,0.,1.),1.);
 }

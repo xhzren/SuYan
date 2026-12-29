@@ -3,7 +3,7 @@ The Android decoder, asynchronous scheduler and screen output are intentionally
 outside this test. MeshStream uses Kotlin code from the current Gradle build.
 """
 
-import argparse, os, pathlib, struct, subprocess
+import argparse, csv, os, pathlib, struct, subprocess
 from contextlib import nullcontext
 
 os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
@@ -145,12 +145,14 @@ def draw(dest, name, **args):
 
 
 def allocate(width, height):
-    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte, coverage, horizontal
+    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte, coverage, horizontal, warm, warm_x
     w, h = width, height
     r = min(1, 480 / max(w, h))
     x, y = max(4, int(w * r + 0.5)), max(4, int(h * r + 0.5))
     raw, out = Frame(w, h), Frame(w, h)
     tmp, aux, mean, ab = (Frame(x, y, True) for _ in range(4))
+    scale = min(1., 36/min(x,y), 120/max(x,y))
+    warm, warm_x = (Frame(max(1,int(x*scale+.5)), max(1,int(y*scale+.5))) for _ in range(2))
     matte = Frame(x, y)
     coverage, horizontal = (Frame((x+1)//2, (y+1)//2) for _ in range(2))
 
@@ -163,6 +165,10 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     dy = 1 / y
     step = max(0.35, min(48, max(4, height * 0.035)) * x / w / 6)
     draw(tmp, "DOWN_FRAG", Src=raw, Step=(dx / 3, dy / 3))
+    if light > 0:
+        draw(warm, "WHITEN_FIELD", Src=tmp, Step=(1/(3*warm.w), 1/(3*warm.h)))
+        draw(warm_x, "BOX_FRAG", Tex=warm, Dir=(1/warm.w, 0))
+        draw(warm, "BOX_FRAG", Tex=warm_x, Dir=(0, 1/warm.h))
     draw(aux, "BOX_FRAG", Tex=tmp, Dir=(step * dx, 0))
     draw(mean, "BOX_FRAG", Tex=aux, Dir=(0, step * dy))
     draw(tmp, "AB_FRAG", Mean=mean, Eps=0.0014 + 0.0050 * smooth * smooth)
@@ -192,6 +198,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Mask=matte,
         Fine=tmp,
         Support=coverage,
+        Warm=warm,
         RoleSkin=first if first is not None else matte,
         ExtraSkin=second if second is not None else matte,
         Skin=(features[7] if skin_masks else 0., float(bool(skin_masks) and first is not None),
@@ -203,6 +210,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         OutTexel=(1 / w, 1 / h),
         Smooth=smooth,
         Whiten=light,
+        WhiteningOnly=int(light > 0 and np.count_nonzero(look[:30]) == 1),
         Ruddy=blush,
         Lip=lip,
         Sharpen=detail,
@@ -272,7 +280,19 @@ def face_skin(model, sample, pose, features, textures):
 
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
         check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None,
-        whiten_only=None, source_pts=False):
+        whiten_only=None, source_pts=False, whiten_steps=None):
+    steps = {}
+    if whiten_steps is not None:
+        if whiten_only != 100 or track_only or check_layer:
+            raise ValueError("Use --whiten-steps with --whiten-only 100 and rendering enabled")
+        with whiten_steps.open(encoding="utf-8-sig") as table:
+            for index, row in enumerate(csv.DictReader(table)):
+                source, level = int(row["source_frame"]), int(row["level"])
+                if int(row["reference_frame"]) != index or source < 0 or not 0 <= level <= 100:
+                    raise ValueError("Expected sequential reference frames, nonnegative source frames and levels 0..100")
+                steps.setdefault(source, []).append((index, level))
+        if not steps:
+            raise ValueError("Empty whitening sweep")
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -326,6 +346,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     if max(w, h) > limit:
         raise ValueError(f"Use an SDR input with long edge <={limit}px")
     dest.mkdir(parents=True, exist_ok=False)
+    if steps:
+        (dest / "steps").mkdir()
     opts = vision.FaceLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(
             model_asset_path=str(folder.parent / "face_landmarker.task")
@@ -459,21 +481,32 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                     j.stdin.flush()
                 count_faces = get(">i")
             j.stdin.flush()
-            if get(">?"):
+            valid = get(">?")
+            source_im = im
+            if valid:
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
                 skin_only = int(pose[15] < 0)
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
-                    im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
-                               *styles, adaptive=adaptive, skin_masks=masks, enhance=0 if whiten_only is not None else 895,
-                               role_scale=features[7] if role_frames else 0.,
-                               role_skin=masks[0] if role_frames and masks else None)
+                    geometry = (height, parts, eyes, pose, bounds, features, lids, *styles)
+                    params = dict(adaptive=adaptive, skin_masks=masks, enhance=0 if whiten_only is not None else 895,
+                                  role_scale=features[7] if role_frames else 0.,
+                                  role_skin=masks[0] if role_frames and masks else None)
+                    im = paint(im, look, *geometry, **params)
                 second = f"{pose[16]},{pose[17]}" if len(pose) > 16 else ","
                 log.write(f"{t},{detection_ms},{len(pose)//16-skin_only},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)},{second},{skin_only}\n")
             else:
                 log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)},,,0\n")
+            # More than one recording frame can show the same decoded source
+            # at different strengths. Keep the exact same geometry and masks.
+            for ref_index, level in steps.pop(count, ()):
+                result = im
+                if valid and level != 100:
+                    result = paint(source_im, look*(level/100), *geometry, **params)
+                if not cv2.imwrite(str(dest / "steps" / f"{ref_index:06d}.png"), result):
+                    raise OSError("Cannot write whitening step")
             if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1
@@ -481,6 +514,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         j.stdin.flush()
     if j.returncode:
         raise RuntimeError("JVM exited with error")
+    if steps:
+        raise ValueError(f"Missing source frames starting at {min(steps)}")
     if times is not None and count != len(times):
         raise ValueError("Decoded frame count differs from ffprobe")
     print(count, "frames at", fps, "fps")
@@ -496,6 +531,7 @@ if __name__ == "__main__":
         "--preset", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     looks.add_argument("--whiten-only", type=int, metavar="0..100", help="neutral palette, all other sliders and enhancements off")
+    ap.add_argument("--whiten-steps", type=pathlib.Path, help="render the levels in a reviewed whitening_sweep CSV")
     ap.add_argument("--source-pts", action="store_true", help="drive variable-rate replay with ffprobe timestamps")
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--role-frames", type=int, nargs="+", help="enroll this video’s frame indices in memory with SFace")
@@ -539,4 +575,4 @@ if __name__ == "__main__":
         ap.error("--whiten-only expects 0..100 without makeup or role selection")
     run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or args.check_layer,
         args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames,
-        args.whiten_only, args.source_pts)
+        args.whiten_only, args.source_pts, args.whiten_steps)

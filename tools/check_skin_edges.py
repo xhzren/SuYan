@@ -42,12 +42,12 @@ def render(mesh_x, ai_x, selected):
 # moving geometry boundary must leave a uniform warm input spatially flat.
 reference = render(80, None, False)
 assert np.ptp(reference, axis=(0, 1)).max() == 0
-np.testing.assert_allclose(reference[136, 128], [98, 124, 167], atol=1)
+np.testing.assert_allclose(reference[136, 128], [99, 126, 168], atol=1)
 for role in (False, True):
     for mesh_x, ai_x in ((80, 0), (0, 80), (80, None), (80, 80)):
         output = render(mesh_x, ai_x, role)
         lift = output[136, :, 1].astype(int) - src[136, :, 1]
-        assert 18 <= lift[128] <= 20, "cheek lift outside the calibrated range"
+        assert 20 <= lift[128] <= 22, "cheek lift outside the calibrated range"
         if role:
             assert np.abs(lift[58:120]-lift[54:116]).max() <= 11
             np.testing.assert_array_equal(output[18:238, 18:80], src[18:238, 18:80])
@@ -106,3 +106,20 @@ look[14] = .25  # nasolabial fill is invisible outside the mesh
 mixed = render(100, 80, False)
 np.testing.assert_array_equal(mixed[:, :60], full[:, :60])
 print("Whitening strength, neutral colours, saturation and highlights passed")
+
+# Identical centre colour, different surrounding colours. The warm field
+# should fall off around a small patch without leaking into cool neighbours.
+look[:] = 0
+src[:] = [74, 88, 144]
+broad = trial(100)
+src[:] = [58, 37, 33]
+src[108:148, 108:148] = [74, 88, 144]
+patch = trial(100)
+assert 88 < patch[128, 128, 1] < broad[128, 128, 1] - 5
+np.testing.assert_array_equal(patch[:108], src[:108])
+np.testing.assert_array_equal(trial(0), src)
+np.testing.assert_array_equal(trial(100), patch)
+# Changing face scale must not resize the source colour field.
+pose[4:6] = 38, 46
+np.testing.assert_array_equal(render(100, 105, False), patch)
+print("Whitening neighbourhood, neutral surround and scale invariance passed")

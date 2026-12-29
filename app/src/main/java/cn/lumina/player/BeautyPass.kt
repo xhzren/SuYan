@@ -9,6 +9,7 @@ import kotlin.math.*
 internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val copy:Pass,
                           private val face:FaceMesh){
     private val shrink=Pass(assets,"DOWN_FRAG")
+    private val whitenField=Pass(assets,"WHITEN_FIELD")
     private val box=Pass(assets,"BOX_FRAG")
     private val coeff=Pass(assets,"AB_FRAG")
     private val pores=Pass(assets,"NEIGHBOURS")
@@ -16,6 +17,8 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
     private val support=Pass(assets,"SKIN_SUPPORT")
     private val beauty=Pass(assets,"FINAL_FRAG")
     private lateinit var tmp:Frame
+    private lateinit var warm:Frame
+    private lateinit var warmX:Frame
     private lateinit var aux:Frame
     private lateinit var coverage:Frame
     private lateinit var horizontal:Frame
@@ -37,6 +40,11 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
         val fp=glGetString(GL_EXTENSIONS)?.contains("color_buffer_half_float")==true ||
                 glGetString(GL_EXTENSIONS)?.contains("color_buffer_float")==true
         tmp=frame(x,y,fp);aux=frame(x,y,fp);mean=frame(x,y,fp);ab=frame(x,y,fp)
+        // Fixed screen-space radius. Do not let a moving jaw resize the
+        // colour neighbourhood. Keep the two small targets in the GL pool.
+        val scale=min(1f,min(36f/min(x,y),120f/max(x,y)))
+        warm=frame(max(1,(x*scale).roundToInt()),max(1,(y*scale).roundToInt()),false)
+        warmX=frame(warm.w,warm.h,false)
         matte=frame(x,y,false)
         coverage=frame((x+1)/2,(y+1)/2,false)
         horizontal=frame(coverage.w,coverage.h,false)
@@ -74,6 +82,11 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             box.v("uDir",x,y);quad.draw()
         }
         shrink.begin(tmp);shrink.sampler("uSrc",0,raw.tex);shrink.v("uStep",dx/3,dy/3);quad.draw()
+        if(p.light>0f){
+            whitenField.begin(warm);whitenField.sampler("uSrc",0,tmp.tex)
+            whitenField.v("uStep",1f/(3*warm.w),1f/(3*warm.h));quad.draw()
+            blur(warm,warmX,1f/warm.w,0f);blur(warmX,warm,0f,1f/warm.h)
+        }
         blur(tmp,aux,step*dx,0f);blur(aux,mean,0f,step*dy)
         coeff.begin(tmp);coeff.sampler("uMean",0,mean.tex);coeff.f("uEps",.0014f+.0050f*p.smooth*p.smooth);quad.draw()
         blur(tmp,aux,step*dx,0f);blur(aux,ab,0f,step*dy)
@@ -102,6 +115,7 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
             sampler("uSupport",7,coverage.tex)
+            sampler("uWarm",8,warm.tex)
             sampler("uRoleSkin",5,roleTexture)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
             sampler("uExtraSkin",6,extraTexture)
@@ -120,6 +134,7 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             i("uLipStyle",p.makeup.lip.code)
             i("uBlushStyle",p.makeup.blush.code)
             i("uContourStyle",p.makeup.contour.code)
+            i("uWhiteningOnly",if(p.whiteningOnly)1 else 0)
             i("uExtended",if(p.extended)1 else 0)
             i("uEnhance",face.enhancements)
             glUniform4fv(get("uAdaptive[0]"),face.nf*2,face.adaptive,0)
