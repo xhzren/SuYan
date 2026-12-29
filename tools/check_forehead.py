@@ -34,9 +34,12 @@ for selected in (False, True):
         assert np.array_equal(result[39:48, 110:146], image[39:48, 110:146])
         assert render(selected, matte, light=0)[70, 127, 1] > image[70, 127, 1]
         assert np.array_equal(render(selected, matte, 0, 0), image)
-        # The independent eye-light pass is outside the forehead.
-        assert np.array_equal(render(selected, matte, covered=False)[:125], image[:125])
-    assert np.array_equal(render(selected, black)[60:90, 108:148], image[60:90, 108:148])
+        # Smoothing remains local. Only the unrestricted colour curve can
+        # cross an empty mesh or a fully occluded segmentation.
+        expected = image if selected else render(False, None, smooth=0)
+        assert np.array_equal(render(selected, matte, covered=False)[:125], expected[:125])
+        assert np.array_equal(render(selected, matte, light=0, covered=False)[:125], image[:125])
+    assert np.array_equal(render(selected, black)[60:90, 108:148], expected[60:90, 108:148])
 print("Upper forehead, hair, empty masks, role and zero-strength checks passed")
 
 # A few dark pixels at this scale can represent a frame of glasses.

@@ -271,7 +271,8 @@ def face_skin(model, sample, pose, features, textures):
 
 
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
-        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None):
+        check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None,
+        whiten_only=None, source_pts=False):
     root = pathlib.Path(__file__).resolve().parents[1]
     cache = pathlib.Path(
         os.environ.get("GRADLE_USER_HOME", pathlib.Path.home() / ".gradle")
@@ -286,6 +287,10 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     ort = os.environ.get("LUMINA_ORT_JAR")
     if ort:
         cp += os.pathsep + ort
+    if whiten_only is not None:
+        if not 0 <= whiten_only <= 100 or eye is not None or cosmetics or strength is not None or role_frames:
+            raise ValueError("Use whitening alone at 0..100, without a role or makeup")
+        preset = f"whiten-only={whiten_only}"
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
     if ort:
         args.insert(1, f"-Dlumina.distant={model_path}")
@@ -307,6 +312,13 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     if not cap.isOpened():
         raise ValueError("Cannot open input")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    times = None
+    if source_pts:
+        raw = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", str(path)], text=True)
+        times = [round(1000*float(line.split(",")[0])) for line in raw.splitlines() if line.strip()]
+        if not times or any(b <= a for a, b in zip(times, times[1:])):
+            raise ValueError("Expected increasing presentation times at millisecond precision")
     allocate(
         int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     )
@@ -359,6 +371,11 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y,skin_only\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
+        if whiten_only is not None:
+            expected = np.zeros_like(look)
+            expected[1] = whiten_only/100
+            if any(styles) or not np.array_equal(look, expected):
+                raise RuntimeError("Whitening trial contains other effects")
         if role_frames:
             j.stdin.write(struct.pack(">i", len(role_frames)))
             for index in role_frames:
@@ -379,7 +396,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             ok, im = cap.read()
             if not ok:
                 break
-            t = round(1000 * count / fps)
+            t = times[count] - times[0] if times is not None else round(1000 * count / fps)
             sample = analysis_image(im, capture_filter)
             update = t - last >= sample_ms
             miss = miss_cycle and count % miss_cycle[0] >= miss_cycle[0] - miss_cycle[1]
@@ -450,7 +467,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
                     im = paint(im, look, height, parts, eyes, pose, bounds, features, lids,
-                               *styles, adaptive=adaptive, skin_masks=masks,
+                               *styles, adaptive=adaptive, skin_masks=masks, enhance=0 if whiten_only is not None else 895,
                                role_scale=features[7] if role_frames else 0.,
                                role_skin=masks[0] if role_frames and masks else None)
                 second = f"{pose[16]},{pose[17]}" if len(pose) > 16 else ","
@@ -464,6 +481,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         j.stdin.flush()
     if j.returncode:
         raise RuntimeError("JVM exited with error")
+    if times is not None and count != len(times):
+        raise ValueError("Decoded frame count differs from ffprobe")
     print(count, "frames at", fps, "fps")
     cap.release()
 
@@ -472,9 +491,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("video", type=pathlib.Path)
     ap.add_argument("output_dir", type=pathlib.Path)
-    ap.add_argument(
-        "--preset", default="高级", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
+    looks = ap.add_mutually_exclusive_group()
+    looks.add_argument(
+        "--preset", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
+    looks.add_argument("--whiten-only", type=int, metavar="0..100", help="neutral palette, all other sliders and enhancements off")
+    ap.add_argument("--source-pts", action="store_true", help="drive variable-rate replay with ffprobe timestamps")
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
     ap.add_argument("--role-frames", type=int, nargs="+", help="enroll this video’s frame indices in memory with SFace")
     ap.add_argument("--skin", action="store_true", help="run synchronous AI face-skin masks when rendering")
@@ -513,5 +535,8 @@ if __name__ == "__main__":
         ap.error("--miss-cycle expects PERIOD > EMPTY > 0")
     if (args.miss_cycle or args.delay_one_frame) and not args.check_layer:
         ap.error("use --check-layer with simulated misses or delay")
-    run(args.video, args.output_dir, args.preset, args.sample_ms, args.track_only or args.check_layer,
-        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames)
+    if args.whiten_only is not None and (args.eye or cosmetics or args.role_frames or not 0 <= args.whiten_only <= 100):
+        ap.error("--whiten-only expects 0..100 without makeup or role selection")
+    run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or args.check_layer,
+        args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames,
+        args.whiten_only, args.source_pts)

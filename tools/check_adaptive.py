@@ -65,7 +65,7 @@ black.upload(np.zeros((256, 256, 3), np.uint8))
 
 def pair(left, right, flags=895, slim=0., power=1.):
     look = np.zeros(32, np.float32)
-    look[:2] = [.75*power, .65*power]
+    look[0] = .75*power  # Only local smoothing is gated by the two mattes.
     pose, both_eyes, data = [], [], []
     for cx in (64, 192):
         pose.extend([cx, 54, 1, 0, 106, 98, slim, 0, cx, 79, cx, 99, 0, 1, 1, 42])
@@ -128,7 +128,7 @@ assert np.array_equal(straight, render(64))
 print("Local occlusion, opposite cheek and guard reset checks passed")
 
 # Five-point profiles have no valid geometry. Even stale warp values must
-# be ignored. Only the permitted skin pixels may change.
+# be ignored. Whitening retains the same colour response across the fallback.
 def profile(light, warp=0., masked=True):
     look = np.zeros(32, np.float32)
     look[1] = light
@@ -141,5 +141,5 @@ def profile(light, warp=0., masked=True):
 assert np.any(profile(.6) != image)
 assert np.array_equal(profile(.6, 1), profile(.6))
 assert np.array_equal(profile(0., 1), image)
-assert np.array_equal(profile(.6, masked=False), image)
+assert np.array_equal(profile(.6, masked=False), profile(.6))
 print("Profile skin mask, disabled warps and zero strength passed")

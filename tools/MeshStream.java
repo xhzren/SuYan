@@ -54,7 +54,14 @@ public class MeshStream {
   public static void main(String[] args) throws IOException {
     var input = new DataInputStream(new BufferedInputStream(System.in));
     var look= new Look();
-    if(args.length>0)look=Look.Companion.getLooks().get(args[0]);
+    if(args.length>0 && args[0].startsWith("whiten-only=")){
+      int level=Integer.parseInt(args[0].substring("whiten-only=".length()));
+      if(args.length!=1 || level<0 || level>100)throw new IllegalArgumentException("Whitening only: 0..100");
+      // Zero the look before mesh.update: slim, nose and eyes are baked into the pose.
+      float[] levels=new float[Knob.values().length];
+      levels[Knob.LIGHT.ordinal()]=level/100f;
+      look=Look.Companion.from(levels,Finish.STANDARD,new Makeup());
+    }else if(args.length>0)look=Look.Companion.getLooks().get(args[0]);
     for(int i=1;i<args.length;i+=3){
       var slot=MakeupSlot.valueOf(args[i]);
       String name=args[i+1];

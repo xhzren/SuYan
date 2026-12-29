@@ -26,6 +26,21 @@ const int CLASSIC=1, ICE=2, MOCHA=3, MANHWA=4;
 uniform vec4 uEyes[4], uPose[8], uLids[4];
 
 float luma(vec3 c) { return dot(c, vec3(.299,.587,.114)); }
+// Pointwise transfer in decoded RGB. Equal colours get the same lift on both
+// sides of a moving mesh, including in the five-point profile fallback.
+vec3 whitening(vec3 c) {
+    float y=luma(c);
+    float warm=smoothstep(.025,.215,c.r-c.b)*smoothstep(-.025,.081,c.r-c.g);
+    float skinHue=(1.-smoothstep(.24,.49,c.r-c.g))*(1.-smoothstep(.12,.32,c.g-c.b))
+                 *smoothstep(-.17,-.025,c.g-c.b);
+    float shadow=mix(.275,.13,smoothstep(.16,.30,c.r-c.b));
+    float range=smoothstep(shadow,.435,y)*(1.-smoothstep(.61,.98,y));
+    // Avoid a blue cast in the shadows. Leave black, saturated colours and
+    // highlight detail alone, even with all auxiliary passes switched off.
+    vec3 gain=mix(vec3(.087,.083,.067),vec3(.080,.093,.098),smoothstep(.32,.46,y));
+    vec3 lift=gain*(warm*skinHue*range*uWhiten);
+    return lift*(1.-smoothstep(vec3(.75),vec3(.98),c));
+}
 float skinProb(vec3 c) {
     float cb=.5+dot(c,vec3(-.168736,-.331264,.5));
     float cr=.5+dot(c,vec3(.5,-.418688,-.081312));
@@ -151,7 +166,7 @@ void main(){
     vec2 p=vUv*uSrcSize;
     vec2 lo=(vUv-uContent.xy)*uSrcSize;
     vec2 hi=(uContent.zw-vUv)*uSrcSize;
-    if(min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
+    if(uFaceCount==0 || min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
 
     // For each pixel use the closest face in normalized portrait coordinates.
     // Faces that overlap must never apply the same deformation twice.
@@ -353,13 +368,22 @@ void main(){
         }
         delta=rot*local*smoothstep(-.82,-.75,y);
     }
-    if(zone<=0.)return;
+    if(zone<=0.){
+        if(uRole.x==0. && uWhiten>0.)o.rgb+=whitening(original);
+        return;
+    }
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
     // A saturating displacement has bounded slope at the crop edge.
     delta*=border*inversesqrt(vec2(.25)+border*border+3.8*delta*delta);
     vec2 uv=clamp((p+delta)*uOutTexel,uContent.xy+.5*uOutTexel,uContent.zw-.5*uOutTexel);
     vec3 src=texture(uSrc,uv).rgb;
+    // Geometry is already applied. A single whitening trial needs no local
+    // retouching, regardless of the enabled smart enhancement switches.
+    if(uRole.x==0. && !uExtended && max(max(uSmooth,uSharpen),max(uLip,uRuddy))==0.){
+        o=vec4(src+whitening(src),1.);
+        return;
+    }
     vec3 mask=texture(uMask,uv).rgb;
     vec4 broad=texture(uSupport,uv);
     float confidence=0.;
@@ -430,8 +454,7 @@ void main(){
     float edge=smoothstep(.12,.25,abs(diff))*(1.-spot*skinProb(src));
     float keep=max(edge,nose*smoothstep(.022,.112,abs(diff)));
     float amount=clamp(uSmooth*1.035,0.,1.)*tissue*(1.-smoothstep(.86,.97,lum));
-    // The native preset uses a warmer white point. Boost isolated blemishes
-    // more than flat skin at low slider positions, keeping zero neutral.
+    // Boost isolated blemishes more than flat skin at low smoothing levels.
     amount+=nativeCurve*uSmooth*(1.-uSmooth)*tissue*(.64+1.60*spot)*(1.-smoothstep(.86,.97,lum));
     amount=min(1.,amount)*(1.-.58*distant);
     float varLocal=max(0.,mean.a-avg*avg);
@@ -505,31 +528,23 @@ void main(){
     float high=clamp(lum-luma(near4),-.09,.09);
     col+=high*uSharpen*(1.80*crisp+.25*tissue*(1.-amount));
     float gleam=smoothstep(.19,.60,lum);
-    col+=zone*eye*(uSharpen*.062+uWhiten*.033)*mix(-.18,1.,gleam);
+    col+=zone*eye*uSharpen*.062*mix(-.18,1.,gleam);
     col+=under*amount*vec3(.020,.026,.027);
     float mid=clamp(4.*lum*(1.-lum),0.,1.);
-    vec3 white=mix(vec3(.105,.193,.199),vec3(.087,.115,.148),nativeCurve);
-    // Reserve channel headroom for highlights under strong warm lighting.
-    float exposure=enabled(4)?1.-.60*smoothstep(.74,.97,max(avg,max(src.r,lum))):1.;
-    col+=tone*mid*uWhiten*mix(white,vec3(.083,.119,.143),natural)*exposure;
     col+=tone*mid*cheek*uRuddy*vec3(.100,-.024,.038);
     float safeSkin=inner*(1.-protect)*(1.-nose)*(1.-mask.b);
     float headroom=1.-smoothstep(.71,.96,lum);
     if(enabled(4)){
-        // Lift shadows gently and limit excess cyan/white on bright faces.
-        float shade=1.-smoothstep(.35,.69,avg);
-        col+=safeSkin*mid*uWhiten*(vec3(.076,.059,.048)*shade
-            -vec3(.043,.067,.082)*(1.-headroom));
         float redness=clamp(mean.r-mean.g-.105,0.,.15);
         col+=safeSkin*uSmooth*redness*vec3(-.17,.105,.060);
     }
     if(enabled(2)){
         float lift=mix(1.22,.72,smoothstep(.26,.78,avg));
         col+=safeSkin*relief*mid*mix(1.,headroom,step(0.,relief))
-            *max(uSmooth,uWhiten)*lift;
+            *uSmooth*lift;
     }
     if(enabled(8)){
-        float clarity=max(uSharpen,.54*max(uSmooth,uWhiten));
+        float clarity=max(uSharpen,.54*uSmooth);
         col+=zone*clarity*mid*(eye*.48*high+glint*clamp(lum-.12,0.,.53)*.17);
     }
     float lip=mask.b*uLip*smoothstep(.10,.28,lum)*(1.-smoothstep(.65,.83,lum))
@@ -571,5 +586,12 @@ void main(){
         vec3 positive=max(col-src,vec3(0.));
         col-=positive*smoothstep(vec3(.73),vec3(.98),src)*.82;
     }
-    o=vec4(mix(src,clamp(col,0.,1.),visible),1.);
+    vec3 result=mix(src,clamp(col,0.,1.),visible);
+    if(uWhiten>0.){
+        // Only an explicit role needs a spatial restriction. Keep the
+        // existing identity/occlusion barrier and taper inside its support.
+        float weight=uRole.x>0.?visible*broad.g:1.;
+        result+=whitening(src)*weight;
+    }
+    o=vec4(clamp(result,0.,1.),1.);
 }

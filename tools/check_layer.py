@@ -32,8 +32,15 @@ original = src[:, :, ::-1]
 treated = render()
 assert (treated[:, :, 3] == 255).all()
 assert np.count_nonzero(treated[:, :, :3] != original) > 1000
+whitening = np.zeros_like(look)
+whitening[1] = look[1]
+neutral = pose.copy()
+neutral[[6, 7, 12]] = 0
+transfer = render(recipe=whitening, geometry=neutral)
+local = render(recipe=look-whitening)
 for region in [slice(0, 32), slice(-32, None)]:
-    np.testing.assert_array_equal(treated[:, region, :3], original[:, region])
+    np.testing.assert_array_equal(local[:, region, :3], original[:, region])
+    np.testing.assert_array_equal(treated[:, region], transfer[:, region])
 absent = render(False)
 assert (absent[:, :, 3] == 255).all()
 np.testing.assert_array_equal(absent[:, :, :3], original)
@@ -46,8 +53,6 @@ role = gl.Frame(256, 256)
 mask = np.zeros((256, 256, 3), np.uint8)
 mask[:, :128] = 255
 role.upload(mask)
-neutral = pose.copy()
-neutral[[6, 7, 12]] = 0
 colour = render(geometry=neutral, role_skin=role, role_scale=256.)
 np.testing.assert_array_equal(colour[:, 162:, :3], original[:, 162:])
 selected = render(role_skin=role, role_scale=256.)
