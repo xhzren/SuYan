@@ -47,7 +47,7 @@ internal class OverlayLaunch(private val host:Activity) {
             list.option("overlay","直接预览","显示所选应用的完整画面"){explainApp(Sharing.APP)}
         }
         list.option("split","兼容框选","共享整个屏幕，在选区外预览"){explainDisplay()}
-        list.noteLine("单指拖动小窗，双指调整窗口大小，轻点可放大预览。")
+        list.noteLine("单指拖动小窗，双指调整窗口大小，轻点可放大预览。长按「美颜」可刷新画面。")
         list.gap(16)
         if(app){
             list.groupTitle("高级")

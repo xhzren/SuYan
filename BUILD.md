@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.27.0
+# 构建和安装映柔 0.27.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.27.0`，版本号为 `51`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.27.1`，版本号为 `52`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.27.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.27.1'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.27.0 使用 51，后续发布请使用大于 51 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.27.1 使用 52，后续发布请使用大于 52 的版本号。
 
-| 配置项 | 0.4.0 至 0.27.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.27.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,10 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.27.1 构建核对
+
+版本号 52，沿用原签名、模型和权限。执行 `./gradlew testDebugUnitTest assembleRelease`，离线环境需提前缓存依赖。单独检查恢复逻辑可运行 `./gradlew :app:testDebugUnitTest --tests cn.lumina.player.PreviewRecoveryTest`。补充运行 `python3 tools/check_capture.py`、`python3 tools/check_delay.py`、`python3 tools/check_layer.py`。在 Android 14 以上使用真实单应用共享按[恢复流程](DEVELOPMENT.md#0271-切回视频应用后恢复小窗)复测。
 
 ## 0.27.0 构建核对
 

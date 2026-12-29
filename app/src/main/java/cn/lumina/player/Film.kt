@@ -82,6 +82,8 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile private var capture:CaptureInput?=null
     @Volatile private var legacy:LegacyCapture?=null
     internal var onLayerReady:((Int)->Unit)?=null
+    @Volatile private var receivedEpoch=-1
+    internal val receivedCapture get()=receivedEpoch==epoch
     internal val layerEpoch get()=epoch
     @Volatile internal var layerSuspended=true
     internal val sampleRate=SampleRate()
@@ -106,7 +108,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         cancelCaptureCallbacks()
         st?.setDefaultBufferSize(input.bufferW,input.bufferH)
         capture=input
-        legacy=if(Build.VERSION.SDK_INT<=28)LegacyCapture(input,{
+        legacy=if(Build.VERSION.SDK_INT<=28 && mode==Sharing.SCREEN_REGION)LegacyCapture(input,{
             if(!closed && !pending.getAndSet(true))requestRender()
         },::fail) else null
         flush()
@@ -569,6 +571,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             glClear(GL_COLOR_BUFFER_BIT)
             return
         }
+        if(live!=null && fresh && receivedEpoch!=id)receivedEpoch=id
         val size=sourceSize
         val sx=photo?.width ?: live?.videoW ?: size.first
         val sy=photo?.height ?: live?.videoH ?: size.second
@@ -747,11 +750,14 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             }
         }
         display(middle)
-        if(inPlace && notifiedEpoch!=id){
+        if(live!=null && notifiedEpoch!=id){
             // Reveal only after the first complete frame of this generation,
             // including an unmodified frame when no valid face is available.
             notifiedEpoch=id
-            postOnAnimation{if(!closed && epoch==id && !layerSuspended)onLayerReady?.invoke(id)}
+            postOnAnimation{
+                if(!closed && epoch==id && !captureHidden && (!inPlace || !layerSuspended))
+                    onLayerReady?.invoke(id)
+            }
         }
         if(moving){
             boosting=middle

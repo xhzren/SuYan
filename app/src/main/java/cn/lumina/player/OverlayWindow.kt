@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.view.*
 import android.view.WindowManager.LayoutParams as Params
 import android.widget.*
@@ -51,6 +52,7 @@ internal class OverlayWindow(
     private var picker:AppPicker?=null
     private var status:TextView?=null
     private var cover:TextView?=null
+    private var recovery:PreviewRecovery?=null
     private var panel:BeautyPanel?=null
     private var header:LinearLayout?=null
     private var fit:TextView?=null
@@ -136,6 +138,8 @@ internal class OverlayWindow(
             if(sink!=null || picker!=null)disconnect()
             picker?.release();picker=null
             sink=null
+            recovery=null
+            film?.onLayerReady=null
             film?.dispose()
             debugButton=null;debugPage=null
             film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
@@ -251,7 +255,13 @@ internal class OverlayWindow(
         }.also{line.put(it,44,40)}
         line.put(ctx.label("美颜",13,ink,true).tap(accent,14){
             guard{editor(!editing)}
-        },48,30)
+        },48,30).apply{
+            contentDescription="美颜，长按刷新预览"
+            setOnLongClickListener{
+                if(isAttachedToWindow && visible && !editing && !resizing)guard{restartPreview()}
+                true
+            }
+        }
         line.put(roleButton(),36,40)
         debugButton=line.put(button("settings","设置 · 截图与延迟"){
             if(editing)editor(false)
@@ -283,12 +293,19 @@ internal class OverlayWindow(
             visibility=if(visible)View.GONE else View.VISIBLE
         }
         cover=hidden
+        video.onLayerReady={id->
+            if(film===video && visible && video.layerEpoch==id && recovery?.presented(id)==true){
+                recovery=null
+                hidden.visibility=View.GONE
+            }
+        }
         surface.addView(hidden,F,F)
         drag(label,{room},scalable=true){label.performClick()}
         drag(surface,{room},scalable=true){
             when{
                 debugPage!=null->closeDebug()
                 editing->editor(false)
+                recovery?.manual==true->restartPreview()
                 large->chrome(header?.visibility!=View.VISIBLE)
                 else->toggleSize()
             }
@@ -322,7 +339,29 @@ internal class OverlayWindow(
         if(sink!=null)disconnect()
         val target=video.prepareCapture(input,surface)
         sink=target
-        if(!pausedForPanel && !resizing)connect(input,target)
+        video.captureHidden=!visible
+        if(!pausedForPanel && !resizing)connectPreview(target)
+    }
+    private fun connectPreview(target:Surface){
+        val video=film?:return
+        connect(input,target)
+        recovery?.attached(video.layerEpoch,SystemClock.uptimeMillis())
+    }
+    private fun restartPreview(attempt:PreviewRecovery=PreviewRecovery()){
+        val video=film?:return
+        if(!visible)return
+        recovery=attempt
+        cover?.apply{text="正在恢复预览…";visibility=View.VISIBLE}
+        // Keep the same grant, VirtualDisplay, GL renderer and window. A
+        // detached input may still have callbacks in flight from the old task.
+        video.captureHidden=true
+        if(sink!=null){
+            disconnect()
+            sink=null
+            video.renewCapture()
+        }
+        // If there is no sink yet, the pending attach will bind the latest
+        // input and arm the timeout, even after rapid app switches.
     }
     private fun previewBox(anchor:Box?):Box {
         if(large)return sharing.viewingArea(full,room)
@@ -440,7 +479,7 @@ internal class OverlayWindow(
             current.postOnAnimation {
                 if(revision==id && root===current)guard {
                     resizing=false
-                    if(!pausedForPanel)sink?.let{connect(input,it)}
+                    if(!pausedForPanel)sink?.let{connectPreview(it)}
                 }
             }
         }
@@ -479,6 +518,14 @@ internal class OverlayWindow(
     }
     override fun refresh(){
         val video=film?:return
+        val attempt=recovery
+        if(attempt!=null && visible && !resizing && !pausedForPanel && sink!=null){
+            when(attempt.check(SystemClock.uptimeMillis(),ctx.captureDelay(sharing),video.receivedCapture)){
+                PreviewRecovery.Action.RECONNECT->restartPreview(attempt)
+                PreviewRecovery.Action.SHOW_RETRY->cover?.text="画面尚未恢复，轻点重试"
+                PreviewRecovery.Action.NONE->Unit
+            }
+        }
         status?.apply{
             val on=controls.on && controls.amount>0
             val title=when{
@@ -512,8 +559,17 @@ internal class OverlayWindow(
         if(!single)return
         if(visible==shown)return
         visible=shown
-        film?.let{it.captureHidden=!shown;it.flush()}
-        cover?.visibility=if(shown)View.GONE else View.VISIBLE
+        val video=film?:return
+        if(shown){
+            restartPreview()
+        }else{
+            // Keep draining the virtual display while hidden. Do not reveal
+            // stale frames or run detection until a fresh input is attached.
+            recovery=null
+            cover?.apply{text="请返回共享的视频应用";visibility=View.VISIBLE}
+            video.captureHidden=true
+            video.flush()
+        }
     }
     override fun rotate(){
         val next=displayBounds()
