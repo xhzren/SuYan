@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.LinearLayout
 import android.widget.Toast
 
 // Only the visible activity requests consent. Never persist or replay a grant.
@@ -23,28 +24,35 @@ internal class OverlayLaunch(private val host:Activity) {
     private val inPlace=415
     private val rootPriority=416
     var mode=Sharing.SCREEN_REGION
-    fun open(){
+    fun page(body:LinearLayout){
+        body.pageTitle("悬浮美颜")
+        val list=body.pageList()
         if(OverlayService.active){
-            AlertDialog.Builder(host).setTitle("悬浮美颜正在运行")
-                .setMessage("可以在悬浮窗内调节美颜，也可以在这里结束共享。")
-                .setPositiveButton("结束共享"){_,_->host.stopService(Intent(host,OverlayService::class.java))}
-                .setNegativeButton("继续使用",null).show()
+            list.groupTitle("正在共享")
+            list.noteLine("切回视频应用即可继续观看。切换应用或模式前，请先结束本次共享。",14,paper)
+            list.gap(24)
+            list.put(host.action("结束共享","exit",true){
+                host.stopService(Intent(host,OverlayService::class.java))
+            },F,54)
             return
         }
-        val dialog=AlertDialog.Builder(host).setTitle("悬浮美颜")
-            .setNegativeButton("取消",null)
-        if(Build.VERSION.SDK_INT>=34){
-            dialog.setItems(arrayOf("高清稳定模式  ·  免 Root","框选区域  ·  单个应用，可全屏","单个应用  ·  直接预览",
-                "兼容框选  ·  共享整个屏幕","高清稳定模式  ·  Root 线程调度")){_,index->
-                when(index){
-                    0->explainLayer(Sharing.IN_PLACE)
-                    1->explainApp(Sharing.APP_REGION)
-                    2->explainApp(Sharing.APP)
-                    3->explainDisplay()
-                    4->explainLayer(Sharing.ROOT_PRIORITY)
-                }
-            }.show()
-        }else explainDisplay()
+        val app=Build.VERSION.SDK_INT>=34
+        if(app){
+            list.groupTitle("高清稳定模式")
+            list.option("beauty","免 Root","全屏观看，轻点画面切回原应用",true){explainLayer(Sharing.IN_PLACE)}
+        }
+        list.groupTitle("小窗预览")
+        if(app){
+            list.option("expand","框选区域","在单个应用内选择视频区域"){explainApp(Sharing.APP_REGION)}
+            list.option("overlay","直接预览","显示所选应用的完整画面"){explainApp(Sharing.APP)}
+        }
+        list.option("split","兼容框选","共享整个屏幕，在选区外预览"){explainDisplay()}
+        list.noteLine("单指拖动小窗，双指调整窗口大小，轻点可放大预览。")
+        list.gap(16)
+        if(app){
+            list.groupTitle("高级")
+            list.option("settings","Root 线程调度","仅提高高清模式的渲染线程优先级"){explainLayer(Sharing.ROOT_PRIORITY)}
+        }else list.noteLine("单个应用共享和高清稳定模式需要 Android 14 或更高版本。")
     }
 
     private fun explainLayer(choice:Sharing){
@@ -63,19 +71,20 @@ internal class OverlayLaunch(private val host:Activity) {
             else "点画面进入全屏，轻点唤出控制栏。点 × 结束共享。"
         AlertDialog.Builder(host).setTitle(if(choice.framed)"应用内框选" else "单个应用")
             .setMessage("下一步请只共享播放视频的应用，才能全屏美颜。如果系统只支持整个屏幕，请取消并选「兼容框选」。\n\n"+
-                instructions+"画面仅在本机处理，不保存、不上传。受保护的内容可能黑屏。")
+                instructions+"小窗支持单指拖动、双指调整大小。画面仅在本机处理，不保存、不上传。受保护的内容可能黑屏。")
             .setPositiveButton("选择应用"){_,_->begin(choice)}
             .setNegativeButton("取消",null).show()
     }
 
     private fun explainDisplay(){
         AlertDialog.Builder(host).setTitle("框选区域")
-            .setMessage("此模式会共享整个屏幕。切到视频 App，点悬浮条「框选」，拖出选框，调整好边界后点「确认」。为避免重复录入预览，净屏时只在选区外放大。\n\n预览的 × 返回框选条。点悬浮条的 × 或通知中的停止才会结束共享。画面不保存、不上传。受保护的视频可能黑屏。")
+            .setMessage("此模式会共享整个屏幕。切到视频 App，点悬浮条「框选」，拖出选框，调整好边界后点「确认」。为避免重复录入预览，双指调整小窗和净屏放大均限于选区外。\n\n预览的 × 返回框选条。点悬浮条的 × 或通知中的停止才会结束共享。画面不保存、不上传。受保护的视频可能黑屏。")
             .setPositiveButton("框选区域"){_,_->begin(Sharing.SCREEN_REGION)}
             .setNegativeButton("取消",null).show()
     }
 
     private fun begin(choice:Sharing){
+        if(OverlayService.active){toast("请先结束当前共享");return}
         mode=choice
         if(Settings.canDrawOverlays(host)){afterOverlay();return}
         toast("请允许映柔显示在其他应用上层，完成后返回")
@@ -127,7 +136,7 @@ internal class OverlayLaunch(private val host:Activity) {
                     }
                     host.startForegroundService(Intent(host,OverlayService::class.java)
                         .putExtra("grant",data).putExtra("sharing",granted.name))
-                }.onFailure{toast("无法启动悬浮美颜，请从映柔首页重试")}
+                }.onFailure{toast("无法启动悬浮美颜，请从「悬浮美颜」重试")}
             }
         }
     }

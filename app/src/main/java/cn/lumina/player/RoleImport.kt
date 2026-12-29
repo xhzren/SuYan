@@ -6,7 +6,6 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -92,8 +91,7 @@ internal object RoleImport {
 
     private fun detector(ctx:Context):FaceLandmarker {
         val options=FaceLandmarker.FaceLandmarkerOptions.builder().setNumFaces(2)
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()).build()
-        return FaceLandmarker.createFromOptions(ctx,options)
+        return checkNotNull(FaceModels.create(ctx,options))
     }
 
     // Run only on demand, one private preview at a time. Reuse the same

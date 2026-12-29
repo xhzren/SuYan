@@ -11,7 +11,7 @@ internal fun Context.debugOptions()=DebugOptions.decode(debugPrefs().getInt("opt
 // The same page is used in the home screen, the player sheet and the
 // projection menus. Only display preferences are written to disk.
 @Suppress("DEPRECATION")
-internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLayout(ctx){
+internal class DebugPanel(ctx:Context,mode:Sharing?=null,section:AppPage?=null,done:()->Unit):LinearLayout(ctx){
     private var binding=false
     private var options=ctx.debugOptions()
     private val count=ctx.label("",12,accent)
@@ -96,6 +96,7 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         bar.put(ctx.label("设置",19,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,46,1f)
         bar.put(ctx.label("完成",15,accent,true).tap{done()},62,46)
         val tabs=put(ctx.row(),F,46)
+        if(section!=null){bar.visibility=GONE;tabs.visibility=GONE}
         tabs.gap(14)
         val local=if(mode==null)tabs.put(ctx.label("播放缓冲",14,paper,true),0,40,1f).also{tabs.gap(8)} else null
         val capture=tabs.put(ctx.label("截图与延迟",14,paper,true),0,40,1f)
@@ -105,18 +106,12 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         val scroller=put(ScrollView(ctx).apply{isVerticalScrollBarEnabled=false},F,0,1f)
         scroller.addView(list,F,W)
         list.setPadding(ctx.dp(14),ctx.dp(4),ctx.dp(14),ctx.dp(20))
-        if(local!=null){
+        if(local!=null && (section==null || section==AppPage.BUFFER)){
             heading("本地视频 · 预渲染时长")
             list.put(LocalBufferPanel(ctx),F,W)
         }
         val captureStart=list.childCount
-        heading("悬浮窗延迟 · 毫秒")
-        list.put(DelayPanel(ctx,mode?:Sharing.IN_PLACE),F,W)
-        heading("系统截图与录屏")
-        captureChoice(ROLE_CAPTURE,"允许角色页面截图")
-        captureChoice(OVERLAY_CAPTURE,"允许悬浮窗截图")
-        list.put(ctx.label("开启后，系统录屏也可能记录人脸和预览画面。重新打开角色页面或结束后重新发起共享生效。受保护的视频仍可能黑屏。",12,dim)
-            .apply{setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(3).toFloat(),1f)},F,W)
+        if(section==null || section==AppPage.CAPTURE)captureSettings(ctx,mode)
         val split=list.childCount
         val pages=listOfNotNull(local,capture,debug)
         fun tab(selection:TextView){
@@ -133,6 +128,26 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
             scroller.scrollTo(0,0)
         }
         for(button in pages)button.setOnClickListener{tab(button)}
+        if(section==null || section==AppPage.DEBUG)debugSettings(ctx)
+        tab(when(section){
+            AppPage.CAPTURE->capture
+            AppPage.DEBUG->debug
+            else->pages.first()
+        })
+        refresh()
+    }
+
+    private fun captureSettings(ctx:Context,mode:Sharing?){
+        heading("悬浮窗延迟 · 毫秒")
+        list.put(DelayPanel(ctx,mode?:Sharing.IN_PLACE),F,W)
+        heading("系统截图与录屏")
+        captureChoice(ROLE_CAPTURE,"允许角色页面截图")
+        captureChoice(OVERLAY_CAPTURE,"允许悬浮窗截图")
+        list.put(ctx.label("开启后，系统录屏也可能记录人脸和预览画面。重新打开角色页面或结束后重新发起共享生效。受保护的视频仍可能黑屏。",12,dim)
+            .apply{setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(3).toFloat(),1f)},F,W)
+    }
+
+    private fun debugSettings(ctx:Context){
         val header=list.put(ctx.row().tap(plum,18){master.performClick()},F,68)
         header.gap(16)
         val titles=header.put(ctx.row(true),0,W,1f)
@@ -163,7 +178,5 @@ internal class DebugPanel(ctx:Context,mode:Sharing?=null,done:()->Unit):LinearLa
         list.put(ctx.label("播放器和悬浮美颜共用设置。图形随画面更新，数据只在本机显示。开启较多图层可能增加耗电。",12,dim).apply{
             setSingleLine(false);gravity=Gravity.START;setLineSpacing(ctx.dp(4).toFloat(),1f)
         },F,W)
-        tab(pages.first())
-        refresh()
     }
 }

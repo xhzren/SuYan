@@ -66,6 +66,8 @@ internal class OverlayWindow(
     private var visible=true
     private var position:Box?=null
     private var lastPreview:Box?=null
+    private var outline:View?=null
+    private var narrow=false
     private var canResume=false
     private var unregisterBack:(()->Unit)?=null
     private val hide=Runnable{if(large && !editing)chrome(false)}
@@ -118,8 +120,10 @@ internal class OverlayWindow(
         if(!force && b==position)return
         position=b
         wm.updateViewLayout(current,params(b))
+        if(film!=null)fitToolbar(b)
     }
     private fun detach(){
+        clearOutline()
         selection=null
         val old=root
         root=null
@@ -169,7 +173,7 @@ internal class OverlayWindow(
     }
 
     private fun compact(){
-        if(canResume && film!=null && !large && !pausedForPanel)lastPreview=position
+        if((canResume || !sharing.framed) && film!=null && !large && !editing)lastPreview=position
         detach()
         large=false;fill=true
         val area=available()
@@ -219,14 +223,14 @@ internal class OverlayWindow(
         show(app,full)
     }
 
-    private fun preview(){
+    private fun preview(forEditor:Boolean=false){
         detach()
         room=if(single)safeArea else dock() ?: run{
             canResume=false
             compact()
             return
         }
-        val body=FrameLayout(ctx)
+        val body=FrameLayout(ctx).apply{isMotionEventSplittingEnabled=false}
         val line=ctx.row()
         header=line
         val label=ctx.label(name,13,accent,true)
@@ -238,7 +242,6 @@ internal class OverlayWindow(
             refresh()
             chrome(true)
         }
-        drag(label,{room}){label.performClick()}
         line.put(label,0,40,1f)
         fit=ctx.label("完整",13,paper,true).tap{
             fill=!fill
@@ -281,7 +284,8 @@ internal class OverlayWindow(
         }
         cover=hidden
         surface.addView(hidden,F,F)
-        drag(surface,{room}){
+        drag(label,{room},scalable=true){label.performClick()}
+        drag(surface,{room},scalable=true){
             when{
                 debugPage!=null->closeDebug()
                 editing->editor(false)
@@ -304,9 +308,13 @@ internal class OverlayWindow(
                 true
             }
         }
+        narrow=false
         refresh()
-        show(body,previewBox(lastPreview))
+        val box=previewBox(if(forEditor)null else lastPreview)
+        show(body,box)
+        fitToolbar(box)
         presentation()
+        if(forEditor)editor(true,keepPreview=true)
     }
 
     private fun attach(surface:Surface){
@@ -319,6 +327,7 @@ internal class OverlayWindow(
     private fun previewBox(anchor:Box?):Box {
         if(large)return sharing.viewingArea(full,room)
         val area=room
+        if(!editing && anchor!=null)return area.place(anchor.w,anchor.h,anchor.x,anchor.y)
         if(fixed){
             val width=min(area.w,ctx.dp(300))
             val height=(rail+(width.toFloat()*input.videoH/input.videoW).roundToInt())
@@ -420,7 +429,7 @@ internal class OverlayWindow(
         }
     }
     private fun layoutPreview(resume:Boolean=false,force:Boolean=false){
-        val box=previewBox(if(force)lastPreview else position)
+        val box=previewBox(if(editing)position else lastPreview)
         if(box==position && !resizing && !pausedForPanel && !resume && !force)return
         val current=root?:return
         val id=++revision
@@ -437,7 +446,12 @@ internal class OverlayWindow(
         }
     }
     private fun dock()=safeArea.dock(input.region,ctx.dp(10),ctx.dp(210),minDockH)
-    private fun editor(open:Boolean){
+    private fun editor(open:Boolean,keepPreview:Boolean=false){
+        // A replacement surface for the panel must not overwrite the user's small window.
+        if(open && !editing && !large && !keepPreview){
+            lastPreview=position
+            if(fixed && (position?.h?:0)<minDockH){preview(forEditor=true);return}
+        }
         if(!open && editing)prefs.saveLook(name,controls,levels)
         if(open && large && !single && room.h<rail+ctx.dp(BeautyPanel.HEIGHT))toggleSize()
         val resume=pausedForPanel && !open
@@ -452,6 +466,7 @@ internal class OverlayWindow(
         film?.panelInset=if(open)height+bottom else 0
         film?.fillScreen=large && fill && !editing
         chrome(true)
+        if(fixed && !large && !open && lastPreview!=null && position!=lastPreview){preview();return}
         if(fixed || large)return
         pausedForPanel=open && !single && room.h<rail+ctx.dp(BeautyPanel.HEIGHT+72)
         if(pausedForPanel){
@@ -471,16 +486,18 @@ internal class OverlayWindow(
                 video.count>0->"✦ "+name
                 else->name
             }
-            if(text.toString()!=title)text=title
+            val shown=if(narrow)if(on)"开" else "关" else title
+            if(text.toString()!=shown)text=shown
             setTextColor(if(on && video.count>0)accent else dim)
         }
     }
     override fun resizeApp(w:Int,h:Int){
         if(!single || (input.width==w && input.height==h))return
         val hadCrop=sharing.framed && canResume
+        lastPreview=null
         input=source(w,h)
         if(hadCrop){
-            canResume=false;lastPreview=null
+            canResume=false
             if(picker==null){
                 compact()
                 toast("共享应用尺寸已变化，请重新框选")
@@ -520,26 +537,64 @@ internal class OverlayWindow(
         }
     }
     private fun toast(msg:String)=Toast.makeText(ctx,msg,Toast.LENGTH_SHORT).show()
-    private fun drag(view:View,bounds:()->Box,click:()->Unit){
-        val slop=ViewConfiguration.get(ctx).scaledTouchSlop
-        var downX=0f;var downY=0f;var moved=false
-        var original:Box?=null
-        view.setOnTouchListener{_,e->
-            when(e.actionMasked){
-                MotionEvent.ACTION_DOWN->{
-                    downX=e.rawX;downY=e.rawY;original=position;moved=false
-                }
-                MotionEvent.ACTION_MOVE->{
-                    val dx=e.rawX-downX;val dy=e.rawY-downY
-                    if(abs(dx)>slop || abs(dy)>slop)moved=true
-                    if(moved && !large)original?.let{b->guard{
-                        move(bounds().place(b.w,b.h,b.x+dx.roundToInt(),b.y+dy.roundToInt()))
-                    }}
-                }
-                MotionEvent.ACTION_UP->if(!moved)guard(click)
-                MotionEvent.ACTION_CANCEL->original=null
+    private fun fitToolbar(box:Box){
+        val line=header?:return
+        val compact=!large && box.w<ctx.dp(242)
+        if(narrow==compact)return
+        narrow=compact
+        for(i in 1 until line.childCount){
+            val key=line.getChildAt(i)
+            val width=when{
+                key===fit->continue
+                key is Symbol->if(compact)30 else 36
+                else->if(compact)40 else 48
             }
-            true
+            key.layoutParams=key.layoutParams.apply{this.width=ctx.dp(width)}
         }
+        refresh()
+    }
+
+    // Android 8–9 cannot resize a live mirrored SurfaceView. Show a
+    // non-touchable outline and swap the surface once, after pointer-up.
+    private fun clearOutline(){
+        outline?.let{wm.removeViewImmediate(it)}
+        outline=null
+    }
+    private fun resizeWindow(box:Box){
+        if(!fixed){
+            // Only change the output window. The capture buffer, region
+            // and GL input stay bound throughout the gesture.
+            move(box)
+            lastPreview=box
+            return
+        }
+        val lp=params(box).apply{flags=flags or Params.FLAG_NOT_TOUCHABLE}
+        val border=outline
+        if(border==null){
+            val view=View(ctx).apply{background=ctx.shape(0x20c3a7ff,10,accent)}
+            wm.addView(view,lp)
+            outline=view
+        }else wm.updateViewLayout(border,lp)
+    }
+    private fun drag(view:View,bounds:()->Box,scalable:Boolean=false,click:()->Unit){
+        val owner=film
+        var initial:CaptureInput?=null
+        fun ready()=owner!=null && film===owner && !large && !editing && debugPage==null && !resizing
+        fun current()=ready() && initial===input
+        view.setOnTouchListener(WindowDrag(ViewConfiguration.get(ctx).scaledTouchSlop,
+            {position},bounds,
+            {box->if(!large)guard{move(box)}},
+            {box,pair->if(scalable && ready()){
+                initial=input
+                PreviewPinch(box,pair,room,rail,ctx.dp(184),ctx.dp(64))
+            }else null},
+            {box->if(current() && box.inside(room))guard{resizeWindow(box)}},
+            {box->if(fixed)guard{
+                clearOutline()
+                if(box!=null && box!=position && current() && box.inside(room)){
+                    view.post{if(current())guard{lastPreview=box;preview()}}
+                }
+            }},
+            {guard(click)}))
     }
 }

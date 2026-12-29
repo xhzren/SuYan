@@ -26,8 +26,13 @@ internal interface OverlaySession {
 @Suppress("DEPRECATION")
 class OverlayService:Service() {
     companion object {
+        internal val observers=mutableSetOf<()->Unit>()
         var active=false
-            private set
+            private set(value){
+                if(field==value)return
+                field=value
+                observers.toList().forEach{it()}
+            }
         private const val STOP="cn.lumina.player.STOP_PROJECTION"
         private const val CHANNEL="floating_beauty"
     }

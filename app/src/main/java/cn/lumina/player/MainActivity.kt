@@ -35,6 +35,10 @@ class MainActivity: Activity() {
     private var settings=Controls(Look())
     private var preset=Look.defaultName
     private val overlayLaunch=OverlayLaunch(this)
+    private var section=AppPage.PLAY
+    private var address:EditText?=null
+    private val roleTab=78
+    private val sharingChanged:()->Unit={if(player==null && section==AppPage.OVERLAY)home()}
     private val page=BeautyPage()
     private val makeupLevels by lazy { MakeupLevels(prefs.all) }
     private var framing=VideoWindow()
@@ -67,11 +71,13 @@ class MainActivity: Activity() {
         root.setOnApplyWindowInsetsListener { view,insets ->
             if(Build.VERSION.SDK_INT>=30){
                 val a=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(a.left,a.top,a.right,a.bottom)
+                val keyboard=if(section==AppPage.NETWORK)insets.getInsets(WindowInsets.Type.ime()).bottom else 0
+                view.setPadding(a.left,a.top,a.right,max(a.bottom,keyboard))
             }else view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
             insets
         }
         root.requestApplyInsets()
+        section=AppPage.entries.find{it!=AppPage.ROLES && it.name==state?.getString("section")}?:AppPage.PLAY
         overlayLaunch.mode=Sharing.entries.find{it.name==state?.getString("sharingMode")}?:Sharing.SCREEN_REGION
         portraitMode=resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE
         val (name,look)=Look.restore(prefs.all)
@@ -96,6 +102,7 @@ class MainActivity: Activity() {
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)
+        out.putString("section",section.name)
         out.putString("sharingMode",overlayLaunch.mode.name)
         out.putString("current",uri?.toString())
         out.putLong("time",player?.currentPosition?:0);out.putBoolean("play",player?.playWhenReady==true)
@@ -149,63 +156,90 @@ class MainActivity: Activity() {
             if(home || !portraitMode)F else min(dp(510),(height*.54f).toInt()))
     }
     private fun roles()=startActivity(Intent(this,RoleActivity::class.java))
-    private val roleChanged:()->Unit={if(player==null)home() else if(!checkBuffer())controls()}
+    private val roleChanged:()->Unit={
+        if(player==null){if(section==AppPage.PLAY)home()}else if(!checkBuffer())controls()
+    }
     override fun onStart(){
         super.onStart()
         RoleStore.watch(this,roleChanged)
-        if(player==null)home() else if(!checkBuffer())sync?.invoke()
+        OverlayService.observers.add(sharingChanged)
+        if(player==null){
+            if(section==AppPage.PLAY || section==AppPage.OVERLAY || section==AppPage.SETTINGS)home()
+        }else if(!checkBuffer())sync?.invoke()
     }
     override fun onStop(){
+        OverlayService.observers.remove(sharingChanged)
         RoleStore.unwatch(roleChanged)
         super.onStop()
     }
+    private fun navigate(next:AppPage){
+        if(next==AppPage.ROLES){
+            startActivityForResult(Intent(this,RoleActivity::class.java).putExtra(AppPage.ROLE_TAB,true),roleTab)
+            overridePendingTransition(0,0)
+            return
+        }
+        if(section==AppPage.NETWORK)closeAddress()
+        section=next
+        home()
+    }
+    private fun closeAddress(){
+        address?.let{getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(it.windowToken,0)}
+        address=null
+    }
     private fun home(){
         root.removeAllViews();root.setBackgroundColor(ink)
-        val stack=row(true)
-        val header=row()
+        val stack=root.pageShell(section,section==AppPage.PLAY && !portraitMode,::navigate)
+        when(section){
+            AppPage.PLAY->landing(stack)
+            AppPage.NETWORK->link(stack)
+            AppPage.OVERLAY->overlayLaunch.page(stack)
+            AppPage.SETTINGS->stack.settingsPage(::navigate)
+            AppPage.BUFFER,AppPage.CAPTURE,AppPage.DEBUG->
+                stack.put(DebugPanel(this,section=section){navigate(AppPage.SETTINGS)},F,0,1f)
+            AppPage.ABOUT->about(stack)
+            AppPage.LICENSES->licenses(stack)
+            AppPage.ROLES->error("RoleActivity owns this page")
+        }
+        root.requestApplyInsets()
+    }
+    private fun landing(stack:LinearLayout){
+        val header=stack.put(row(),F,if(portraitMode)64 else 48)
+        header.gap(20)
         header.put(ImageView(this).apply{setImageResource(R.drawable.mark)},32,32)
         header.gap(10);header.put(label("映柔",21,paper,true))
-        if(resources.configuration.screenWidthDp>=400 && resources.configuration.fontScale<=1.15f){
-            header.gap(10);header.put(label("LUMINA",10,dim,true).apply{letterSpacing=.18f})
-        }
+        header.gap(10);header.put(label("LUMINA",10,dim,true).apply{letterSpacing=.18f})
         header.gap()
-        val entry=header.put(row().tap(plum,19){roles()},88,38)
-        entry.put(symbol("role","角色库",accent,17),22,32);entry.gap(4)
-        entry.put(label("角色库",13,accent,true))
-        header.put(symbol("settings","设置，播放缓冲、截图与延迟、调试显示",paper,21).tap{debugSettings()},42,44)
-        header.put(symbol("info","关于与许可",dim,22).tap{about()},42,44)
-        stack.put(header,F,64)
-        val area=row(portraitMode)
-        val art=Halo(this).apply{contentDescription="选择本地视频";setOnClickListener{choose()} }
-        area.put(art,if(portraitMode) F else 0,if(portraitMode)0 else F,1f)
+        header.put(label("本机处理",12,dim))
+        header.gap(20)
+        val area=stack.put(row(portraitMode),F,0,1f)
+        area.setPadding(dp(24),0,dp(24),0)
+        val art=Halo(this).apply{contentDescription="选择本地视频";setOnClickListener{choose()}}
+        area.put(art,if(portraitMode)F else 0,if(portraitMode)0 else F,1f)
         val buttons=row(true)
         buttons.put(label("打开视频",26,paper,true),F,42)
         val scope=RoleStore.book?.current?.let{"仅美颜 · "+it.name}
-        buttons.put(label(scope?:if(RoleStore.failed)"角色库异常 · 保留原画" else "播放时自动美颜，原片保持不变",
-            14,if(scope!=null)accent else dim).tap{roles()},F,30)
-        buttons.gap(if(portraitMode)28 else 13)
-        buttons.put(action("打开本地视频","folder",true){choose()},F,55)
+        val hint=scope?:if(RoleStore.failed)"角色库异常 · 保留原画" else "播放时自动美颜，原片保持不变"
+        buttons.put(label(hint,14,if(scope!=null)accent else dim).apply{
+            if(scope!=null || RoleStore.failed)tap{navigate(AppPage.ROLES)}
+        },F,32)
+        buttons.gap(if(portraitMode)24 else 12)
+        buttons.put(action("打开本地视频","folder",true){choose()},F,54)
         buttons.gap(12)
-        buttons.put(action("播放网络视频","link",false){link()},F,55)
-        buttons.gap(10)
-        buttons.put(action("悬浮美颜","overlay",false){overlayLaunch.open()},F,52)
+        buttons.put(action("播放网络视频","link",false){navigate(AppPage.NETWORK)},F,54)
         val recent=prefs.getString("recent",null)
-        if(recent!=null && portraitMode && resources.configuration.screenHeightDp>600){
-            buttons.gap(18)
-            val resume=row()
+        if(recent!=null){
+            buttons.gap(14)
+            val resume=buttons.put(row(),F,48)
             resume.put(symbol("time","最近播放",dim,17),26,30)
             resume.gap(4)
             resume.put(label("继续播放  "+prefs.getString("title",""),13,dim).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL},0,44,1f)
             resume.tap{open(Uri.parse(recent),prefs.getLong("pos",0))}
-            resume.put(symbol("exit","删除记录",dim,16).tap{forget(recent);prefs.edit().remove("recent").remove("title").remove("pos").apply();home()},42,44)
-            buttons.put(resume,F,44)
+            resume.put(symbol("exit","删除记录",dim,16).tap{forget(recent);prefs.edit().remove("recent").remove("title").remove("pos").apply();home()},44,44)
         }
-        buttons.gap(if(portraitMode)30 else 6)
-        if(portraitMode)area.put(buttons,F,W)
-        else area.put(ScrollView(this).apply{isFillViewport=true;addView(buttons)},0,F,1f)
-        stack.put(area,F,0,1f)
-        if(portraitMode)stack.put(label("本机处理   ·   无需登录",12,0xff928da5.toInt()),F,42)
-        add(stack,min(if(portraitMode)424 else 790,resources.configuration.screenWidthDp-48),F)
+        buttons.gap(if(portraitMode)32 else 12)
+        val scroll=ScrollView(this).apply{isFillViewport=true;addView(buttons,F,W)}
+        if(portraitMode)area.put(scroll,F,W) else area.put(scroll,0,F,1f)
     }
     private fun choose(){
         try{ startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -223,6 +257,11 @@ class MainActivity: Activity() {
             exporting?.destination(if(result==RESULT_OK)data?.data else null)
             return
         }
+        if(code==roleTab){
+            val destination=data?.getStringExtra(AppPage.RESULT_PAGE)
+            navigate(AppPage.tabs.find{it!=AppPage.ROLES && it.name==destination}?:AppPage.PLAY)
+            return
+        }
         overlayLaunch.result(code,result,data)
         if(code==77 && result==RESULT_OK){
             val u=data?.data?:return
@@ -231,46 +270,63 @@ class MainActivity: Activity() {
             open(u)
         }
     }
-    private fun link(){
+    private fun link(stack:LinearLayout){
+        val list=stack.pageList()
+        list.groupTitle("视频直链")
         val input=EditText(this).apply{
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             hint="https://…/video.mp4";textSize=16f;setSingleLine()
             setTextColor(paper);setHintTextColor(dim);setPadding(dp(12),dp(10),dp(12),dp(10))
             background=shape(tile,12,0x40ffffff)
         }
-        val d=AlertDialog.Builder(this).setTitle("播放网络视频")
-            .setMessage("粘贴 HTTP 或 HTTPS 视频直链，支持 MP4、M3U8 和 DASH。普通网页链接无法直接播放。")
-            .setView(row().apply{setPadding(dp(22),dp(8),dp(22),dp(8));put(input,F,54)})
-            .setNegativeButton("取消",null).setPositiveButton("播放",null).show()
-        d.getButton(-1).setOnClickListener{
+        input.setText(address?.text)
+        input.setSelection(input.length())
+        input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_GO
+        address=input
+        list.put(input,F,54)
+        list.gap(12)
+        list.noteLine("支持 HTTP 或 HTTPS 的 MP4、M3U8 和 DASH 直链。普通网页链接无法直接播放。")
+        list.gap(24)
+        fun play(){
             val u=Uri.parse(input.text.toString().trim()).normalizeScheme()
-            if(!valid(u) || u.scheme=="content"){input.error="请输入有效的视频直链";return@setOnClickListener}
-            d.dismiss();open(u)
+            if(!valid(u) || u.scheme=="content"){input.error="请输入有效的视频直链";return}
+            closeAddress()
+            section=AppPage.PLAY
+            root.requestApplyInsets()
+            open(u)
         }
-        input.requestFocus()
+        input.setOnEditorActionListener{_,id,_->
+            (id==android.view.inputmethod.EditorInfo.IME_ACTION_GO).also{go->if(go)play()}
+        }
+        list.put(action("开始播放","play",true,::play),F,54)
     }
-    private fun about(){
+    private fun about(stack:LinearLayout){
         val note="""映柔  ${BuildConfig.VERSION_NAME}  ·  个人自用版
 
 本地文件通过系统选择器打开。人脸检测与美颜在本机运行，不上传画面。网络播放会连接填写的媒体服务器，建议使用 HTTPS。仅记忆上一条可持久读取的本地视频，可从首页删除。
 
 播放中轻点画面显示控制栏，按住看原片。点对比依次切换双屏、水平轴和关闭。横版视频上下铺满，拖动任一画面可同步调整位置。水平轴可左右拖动白线。本地视频可导出原片、美颜或对比画面。双指缩放，放大后单指移动，点左侧还原。人脸过小、侧面或被遮挡时效果会减弱。建议使用 SDR 视频。暂不支持受保护的内容。
 
-悬浮美颜通过系统屏幕共享处理其他应用的画面。高清稳定模式仅适用于单应用共享。轻点悬浮球切换预览与原应用，长按选角色、换风格或停止。框选预览的 × 返回悬浮条。切换到敏感内容前，请从悬浮条、通知或首页结束共享。
+悬浮美颜通过系统屏幕共享处理其他应用的画面。高清稳定模式仅适用于单应用共享。轻点悬浮球切换预览与原应用，长按选角色、换风格或停止。双指调整预览小窗大小，单指拖动位置。框选预览的 × 返回悬浮条。切换到敏感内容前，请从悬浮条、通知或「悬浮美颜」页结束共享。
 
 实验性补帧使用 Framegen 的运动估计网络。仅限个人使用与非商业研究，禁止销售或打包进付费产品。请保留原始模型及许可。
 
 远景小脸由 YuNet 辅助定位。通用美颜和角色美颜使用 MediaPipe 自拍分割模型。角色库另用 SFace 核验身份。YuNet 与 SFace 在手机上用 ONNX Runtime 运行。在本机加密保存身份照、目标照和配对的缩略图、肤质光影统计、已存方案、人脸特征、角度、检测数据、轮廓和头像，可在角色库中删除。
 
 AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器与定位算法改编自柔光和 Face Beautifier。"""
-        AlertDialog.Builder(this).setTitle("关于映柔").setMessage(note)
-            .setNeutralButton("开源许可"){_,_->licenses()}.setPositiveButton("知道了",null).show()
+        val list=stack.pageList()
+        list.option("folder",AppPage.LICENSES.title){navigate(AppPage.LICENSES)}
+        list.gap(10)
+        list.noteLine(note,14,paper)
     }
-    private fun licenses(){
-        val files=assets.list("licenses")?:return
-        AlertDialog.Builder(this).setTitle("开源与模型许可").setItems(files){_,i->
-            AlertDialog.Builder(this).setTitle(files[i]).setMessage(assets.open("licenses/"+files[i]).bufferedReader().use{it.readText()}).setPositiveButton("关闭",null).show()
-        }.show()
+    private fun licenses(stack:LinearLayout){
+        val list=stack.pageList()
+        for(file in assets.list("licenses").orEmpty()){
+            list.option("info",file){
+                val text=assets.open("licenses/"+file).bufferedReader().use{it.readText()}
+                AlertDialog.Builder(this).setTitle(file).setMessage(text).setPositiveButton("关闭",null).show()
+            }
+        }
     }
     private fun desiredBuffer(source:Uri)=if(source.scheme=="content" && settings.on && !editor)
         localBufferSeconds() else 0
@@ -460,7 +516,14 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         release();home()
         if(pinned){pinned=false;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
     }
-    override fun onBackPressed(){when{editor->closeEditor();player!=null->leave();else->super.onBackPressed()}}
+    override fun onBackPressed(){
+        when{
+            editor->closeEditor()
+            player!=null->leave()
+            section!=AppPage.PLAY->navigate(requireNotNull(section.back))
+            else->super.onBackPressed()
+        }
+    }
     override fun onPause(){
         resumed=false
         exporting?.foreground(false)

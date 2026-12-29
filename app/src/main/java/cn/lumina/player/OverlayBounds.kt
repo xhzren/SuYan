@@ -94,3 +94,24 @@ internal enum class Sharing(val appOnly:Boolean,val framed:Boolean) {
     fun closePreview()=if(framed)PreviewExit.PICK_AGAIN else PreviewExit.STOP
 }
 internal enum class PreviewExit { PICK_AGAIN, STOP }
+
+// Coordinates are screen pixels. When the window moves, local touch
+// coordinates move with it. Scale from the initial span, never the last frame.
+internal data class FingerPair(val x:Float,val y:Float,val span:Float)
+
+internal class PreviewPinch(private val start:Box,private val fingers:FingerPair,
+                           private val room:Box,private val rail:Int,
+                           private val minWidth:Int,private val minVideoHeight:Int){
+    fun at(now:FingerPair):Box {
+        val height=start.h-rail
+        if(height<=0 || room.h<=rail || fingers.span<=0f)return start
+        val limit=min(room.w.toFloat()/start.w,(room.h-rail).toFloat()/height)
+        val floor=max(minWidth.toFloat()/start.w,minVideoHeight.toFloat()/height)
+        val factor=(now.span/fingers.span).coerceIn(minOf(floor,limit,1f),limit)
+        val w=(start.w*factor).roundToInt()
+        val h=(height*factor).roundToInt()
+        val x=now.x-(fingers.x-start.x)*w/start.w
+        val y=now.y-rail-(fingers.y-start.y-rail)*h/height
+        return room.place(w,h+rail,x.roundToInt(),y.roundToInt())
+    }
+}

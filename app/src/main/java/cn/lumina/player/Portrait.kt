@@ -8,6 +8,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import java.nio.*
+import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
 import kotlin.math.*
 
@@ -48,6 +49,24 @@ fun contentRect(pixels:ByteBuffer,w:Int,h:Int):FloatArray {
     return rect
 }
 
+// Quick window rebuilds can start multiple landmarker graphs while earlier
+// ones are still opening. Do not let them rewrite the same native cache file.
+// Map the uncompressed APK entry once. Each graph gets its own buffer cursor.
+internal object FaceModels {
+    private var asset:ByteBuffer?=null
+    @Synchronized fun create(ctx:Context,options:FaceLandmarker.FaceLandmarkerOptions.Builder,
+                             cancelled:()->Boolean={false}):FaceLandmarker? {
+        if(cancelled())return null
+        val data=asset ?: ctx.assets.openFd("face_landmarker.task").use{fd->
+            fd.createInputStream().use{stream->
+                stream.channel.map(FileChannel.MapMode.READ_ONLY,fd.startOffset,fd.declaredLength)
+            }
+        }.also{asset=it}
+        val base=BaseOptions.builder().setModelAssetBuffer(data.duplicate()).build()
+        return FaceLandmarker.createFromOptions(ctx,options.setBaseOptions(base).build())
+    }
+}
+
 // The GL thread lends a small RGBA buffer only when the worker is idle.
 class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit) {
     private val analyzer=FaceAnalyzer(context.applicationContext,notify,repaint)
@@ -59,7 +78,10 @@ class Portrait(context:Context, val notify:(String)->Unit, val repaint:()->Unit)
     @Volatile internal var results:Results?=null
     init {
         queue.execute {
-            try { analyzer.open(); ready=true; repaint() }
+            try {
+                analyzer.open{queue.isShutdown}
+                if(!queue.isShutdown){ready=true;repaint()}
+            }
             catch (e:Throwable) {Log.e("Lumina","Face model",e); notify("人脸模型加载失败，播放原画")}
         }
     }
@@ -114,14 +136,13 @@ internal class FaceAnalyzer(private val ctx:Context,notify:(String)->Unit,repain
     }
     private var patch:ByteBuffer?=null
     private var lastTime=0L
-    private fun make(mode:RunningMode=RunningMode.VIDEO):FaceLandmarker {
-        val base=BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()
-        return FaceLandmarker.createFromOptions(ctx,FaceLandmarker.FaceLandmarkerOptions.builder()
-            .setBaseOptions(base).setRunningMode(mode).setNumFaces(2)
-            .setMinFaceDetectionConfidence(if(mode==RunningMode.IMAGE).48f else .50f).setMinFacePresenceConfidence(.50f)
-            .setMinTrackingConfidence(.5f).build())
+    private fun options(mode:RunningMode)=FaceLandmarker.FaceLandmarkerOptions.builder()
+        .setRunningMode(mode).setNumFaces(2)
+        .setMinFaceDetectionConfidence(if(mode==RunningMode.IMAGE).48f else .50f).setMinFacePresenceConfidence(.50f)
+        .setMinTrackingConfidence(.5f)
+    fun open(cancelled:()->Boolean={false}){
+        engine=FaceModels.create(ctx,options(RunningMode.VIDEO),cancelled)
     }
-    fun open(){engine=make()}
     private fun detect(pixels:ByteBuffer,w:Int,h:Int,tile:Tile?):List<FloatArray>{
         val data=if(tile==null)pixels.duplicate() else {
             val bytes=tile.side*tile.side*4
@@ -131,7 +152,7 @@ internal class FaceAnalyzer(private val ctx:Context,notify:(String)->Unit,repain
         return ByteBufferImageBuilder(data,tile?.side?:w,tile?.side?:h,MPImage.IMAGE_FORMAT_RGBA)
             .build().use { img ->
                 val found=if(tile==null)engine!!.detectForVideo(img,lastTime) else {
-                    if(local==null)local=make(RunningMode.IMAGE)
+                    if(local==null)local=checkNotNull(FaceModels.create(ctx,options(RunningMode.IMAGE)))
                     local!!.detect(img)
                 }
                 found.faceLandmarks().mapNotNull { face ->

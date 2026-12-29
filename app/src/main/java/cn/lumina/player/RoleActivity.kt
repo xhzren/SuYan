@@ -91,16 +91,22 @@ class RoleActivity:Activity(){
         root.removeAllViews()
         val book=RoleStore.book
         val selected=book?.current
-        val page=row(true)
-        root.addView(page,FrameLayout.LayoutParams(dp(min(540,resources.configuration.screenWidthDp)),F,Gravity.CENTER))
-        val bar=page.put(row(),F,62)
-        bar.gap(6)
-        bar.put(symbol("back","返回").tap{finish()},48,48)
-        bar.put(label("角色库",21,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,48,1f)
+        val tab=intent.getBooleanExtra(AppPage.ROLE_TAB,false)
+        val page=if(tab)root.pageShell(AppPage.ROLES){destination->
+            setResult(RESULT_OK,Intent().putExtra(AppPage.RESULT_PAGE,destination.name))
+            finish()
+            overridePendingTransition(0,0)
+        }else row(true).also{
+            root.addView(it,FrameLayout.LayoutParams(dp(min(540,resources.configuration.screenWidthDp)),F,Gravity.CENTER))
+        }
+        val bar=if(tab)page.pageTitle("角色库") else page.put(row(),F,62).apply{
+            gap(6)
+            put(symbol("back","返回").tap{finish()},48,48)
+            put(label("角色库",21,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,48,1f)
+        }
         if(book!=null)bar.put(label("＋  新建",14,accent,true).tap(plum,18){editName(null)},90,38)
         bar.gap(18)
-        val list=row(true).apply{setPadding(dp(18),dp(6),dp(18),dp(24))}
-        page.put(ScrollView(this).apply{addView(list)},F,0,1f)
+        val list=page.pageList()
         if(book==null){
             list.put(note(if(RoleStore.failed)"读取失败，已暂停角色美颜并保留原画。" else "正在打开角色库…"),F)
             if(RoleStore.failed){
@@ -128,8 +134,8 @@ class RoleActivity:Activity(){
         card.gap(4)
         card.put(note(if(selected!=null)"未匹配时显示原画。匹配后，美白也可能提亮手、颈部和暖色背景，其他效果仅用于该角色。"
             else "选择角色后，仅在匹配时启用美颜。美白与普通模式使用相同的提亮方式。"),F)
-        card.gap(8)
-        card.put(note("点头像或「详情」生成智能美颜方案，普通身份照即可。点「•••」可补图或配对学习。"),F)
+        if(book.roles.isNotEmpty())card.gap(8)
+        if(book.roles.isNotEmpty())card.put(note("点头像或「详情」生成智能美颜方案，普通身份照即可。点「•••」可补图或配对学习。"),F)
         list.gap(22)
         val title=list.put(row(),F,36)
         title.put(label("我的角色",16,paper,true));title.gap(8);title.put(label(book.roles.size.toString(),13,dim))
