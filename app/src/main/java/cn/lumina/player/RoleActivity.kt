@@ -126,8 +126,8 @@ class RoleActivity:Activity(){
         card.put(label(selected?.let{"仅  "+it.name+(it.plans.active?.let{p->" · "+p.style.title}?:"")}?:"全部人脸",23,paper,true)
             .apply{gravity=Gravity.CENTER_VERTICAL},F,42)
         card.gap(4)
-        card.put(note(if(selected!=null)"播放器和悬浮美颜只处理选中的角色。未匹配时显示原画。"
-            else "选中一个角色后，播放器和悬浮美颜将只处理该角色。"),F)
+        card.put(note(if(selected!=null)"未匹配时显示原画。匹配后，美白也可能提亮手、颈部和暖色背景，其他效果仅用于该角色。"
+            else "选择角色后，仅在匹配时启用美颜。美白与普通模式使用相同的提亮方式。"),F)
         card.gap(8)
         card.put(note("点头像或「详情」生成智能美颜方案，普通身份照即可。点「•••」可补图或配对学习。"),F)
         list.gap(22)

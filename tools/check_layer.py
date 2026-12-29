@@ -47,19 +47,29 @@ np.testing.assert_array_equal(absent[:, :, :3], original)
 np.testing.assert_array_equal(render(), treated)
 print("Opaque portrait, original background, empty face and static redraw passed")
 
-# The occluder must suppress makeup on the warped source. With geometry
-# disabled, the occluded half is exactly the original image.
+# The occluder suppresses local makeup on the warped source. Whitening
+# uses the same colour transfer even on the fully occluded side.
 role = gl.Frame(256, 256)
 mask = np.zeros((256, 256, 3), np.uint8)
 mask[:, :128] = 255
 role.upload(mask)
 colour = render(geometry=neutral, role_skin=role, role_scale=256.)
-np.testing.assert_array_equal(colour[:, 162:, :3], original[:, 162:])
-selected = render(role_skin=role, role_scale=256.)
+np.testing.assert_array_equal(colour[:, 162:], transfer[:, 162:])
+selected = render(recipe=look-whitening, role_skin=role, role_scale=256.)
 unpainted = render(recipe=np.zeros_like(look), role_scale=256.)
 np.testing.assert_array_equal(selected[:, 162:], unpainted[:, 162:])
 assert np.count_nonzero(selected[:, :158] != unpainted[:, :158]) > 500
-without_matte = render(role_scale=256.)
+without_matte = render(recipe=look-whitening, role_scale=256.)
+# A role using a complete recipe must sample whitening after the warp.
+# Remove all local colour controls while keeping the same geometry.
+geometry_light = whitening.copy()
+geometry_light[3:6] = look[3:6]
+warped_colour = render(recipe=geometry_light, role_skin=role, role_scale=256.)
+mixed = render(role_skin=role, role_scale=256.)
+np.testing.assert_array_equal(mixed[:, 162:], warped_colour[:, 162:])
+np.testing.assert_array_equal(mixed[:, :72], transfer[:, :72])
+np.testing.assert_array_equal(mixed[196:], transfer[196:])
+assert np.count_nonzero(mixed[:, 162:] != selected[:, 162:]) > 500
 for frame in (selected, without_matte):
     np.testing.assert_array_equal(frame[196:, :, :3], original[196:])
     np.testing.assert_array_equal(frame[:, :72, :3], original[:, :72])

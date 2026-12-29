@@ -101,6 +101,32 @@ class RoleLearningTest {
         assertTrue(Controls(after,amount=0).effective.values().all{it==0f})
     }
 
+    @Test fun referencesCannotEnableWhiteningAtZeroOrContaminateAnIsolatedSweep(){
+        val trained=role.copy(targets=listOf(stats().copy(light=.82f)),pairs=listOf(pair()))
+        val off=base.edit(Knob.LIGHT.ordinal,0f)
+        assertEquals(0f,trained.personalize(off).light,0f)
+        assertTrue(trained.personalize(off).slim>off.slim)
+        for(n in listOf(0,25,50,75,100)){
+            val only=Look.from(floatArrayOf(0f,n/100f))
+            for(pose in listOf(left,front,right))assertEquals(only,trained.personalize(only,pose))
+        }
+    }
+
+    @Test fun everyRolePlanAndPreviewUseTheSameWhiteningLevel(){
+        val trained=role.copy(targets=listOf(stats()),pairs=listOf(pair()))
+        for(style in PlanStyle.entries){
+            val plan=BeautyPlan(style,style.baseline)
+            for(n in listOf(0,25,65)){
+                val draft=plan.edit(1,n)
+                val saved=trained.copy(plans=RolePlans(draft))
+                val preview=trained.personalize(draft.look,left)
+                assertEquals(preview,saved.personalize(base,left))
+                if(n==0)assertEquals(0f,preview.light,0f)
+                assertEquals(preview.light*.4f,Controls(preview,amount=40).effective.light,.00001f)
+            }
+        }
+    }
+
     @Test fun mismatchedPairOrUnchangedPhotoIsRejected(){
         val raw=stats()
         fun rejected(other:MeasuredPhoto){

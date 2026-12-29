@@ -26,6 +26,45 @@ class RoleTest {
         assertNull(gate.select(listOf(a,b),g,66,1){if(it===a).71f else .74f})
         assertNull(gate.select(listOf(b),g,99,1){.41f})
     }
+    @Test fun whiteningExcludesOnlyTheOtherFaceAndExpiresOnTheDisplayClock(){
+        val gate=RoleGate();val g=image();val mesh=FaceMesh()
+        val a=face(.22f);val b=face(.76f)
+        val look=Look.from(floatArrayOf(0f,1f))
+        fun matched(faces:List<FloatArray>,time:Long,epoch:Int=1):Sample{
+            assertSame(a,gate.select(faces,g,time,epoch){if(it===a).87f else .1f})
+            return Sample(epoch,time,listOf(a),guide=g,match=RoleMatch(gate.token,otherFace=gate.otherFace))
+        }
+        fun draw(s:Sample,time:Long=s.time):Float{
+            assertTrue(mesh.update(s,time,800,600,look))
+            return mesh.otherFace[4]
+        }
+        val first=matched(listOf(a,b),0)
+        assertEquals(1f,draw(first),0f)
+        assertArrayEquals(floatArrayOf(.76f,.455f,.14f,.225f,1f),mesh.otherFace,.0001f)
+        assertEquals(1f,draw(matched(listOf(b,a),50)),0f)
+        assertEquals(.76f,mesh.otherFace[0],.0001f)
+        assertEquals(1f,draw(matched(listOf(a),220)),0f)
+        val gap=matched(listOf(a),350)
+        assertEquals(.5f,draw(gap),.0001f)
+        assertEquals(.5f,draw(gap),.0001f)
+        assertEquals(0f,draw(matched(listOf(a),450)),0f)
+        assertEquals(1f,draw(matched(listOf(a,b),500)),0f)
+        assertEquals(0f,draw(matched(listOf(a),510,2)),0f)
+        assertEquals(1f,draw(matched(listOf(a,b),540,2)),0f)
+        assertEquals(0f,draw(matched(listOf(a),10,2)),0f)
+        assertEquals(1f,draw(matched(listOf(a,b),50,2)),0f)
+        assertEquals(0f,draw(Sample(3,100,listOf(a,b),guide=g)),0f)
+        assertTrue(mesh.otherFace.all{it==0f})
+    }
+    @Test fun rejectedOrReplacedRoleCannotCarryAnotherFacesBox(){
+        val gate=RoleGate();val g=image();val a=face(.23f);val b=face(.76f)
+        assertSame(a,gate.select(listOf(a,b),g,0,1){if(it===a).82f else .1f})
+        assertNotNull(gate.otherFace)
+        assertNull(gate.select(listOf(a,b),g,50,1){.7f})
+        assertNull(gate.otherFace)
+        assertSame(b,gate.select(listOf(b),g,90,1){.82f})
+        assertNull(gate.otherFace)
+    }
     @Test fun recheckAfterCutSeekOrTimeout(){
         val gate=RoleGate();val g=image();val a=face()
         fun checkFrame(time:Long,id:Int=1,guide:Guide=g,score:Float=.7f)=

@@ -118,6 +118,8 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             sampler("uWarm",8,warm.tex)
             sampler("uRoleSkin",5,roleTexture)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
+            glUniform4fv(get("uOtherFace"),1,face.otherFace,0)
+            f("uOtherWeight",face.otherFace[4])
             sampler("uExtraSkin",6,extraTexture)
             glUniform4f(get("uSkin"),face.features[7],skin?.weightAt(time)?:0f,
                 face.features[15],extra?.weightAt(time)?:0f)

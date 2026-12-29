@@ -158,7 +158,8 @@ def allocate(width, height):
 
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
-          role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=(), occlusion=None):
+          role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=(), occlusion=None,
+          other_face=(0., 0., 0., 0., 0.)):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -204,6 +205,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Skin=(features[7] if skin_masks else 0., float(bool(skin_masks) and first is not None),
               features[15] if second else 0., float(second is not None)),
         Role=(role_scale, 1.0 if role_skin is not None else 0.0),
+        OtherFace=tuple(other_face[:4]), OtherWeight=float(other_face[4]),
         Occlusion=occlusion,
         Content=tuple(bounds),
         SrcSize=(w, h),
@@ -308,8 +310,8 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     if ort:
         cp += os.pathsep + ort
     if whiten_only is not None:
-        if not 0 <= whiten_only <= 100 or eye is not None or cosmetics or strength is not None or role_frames:
-            raise ValueError("Use whitening alone at 0..100, without a role or makeup")
+        if not 0 <= whiten_only <= 100 or eye is not None or cosmetics or strength is not None:
+            raise ValueError("Use whitening alone at 0..100, without makeup")
         preset = f"whiten-only={whiten_only}"
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
     if ort:
@@ -487,11 +489,13 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
+                other = arr() if role_frames else np.zeros(5, np.float32)
                 skin_only = int(pose[15] < 0)
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
                     geometry = (height, parts, eyes, pose, bounds, features, lids, *styles)
-                    params = dict(adaptive=adaptive, skin_masks=masks, enhance=0 if whiten_only is not None else 895,
+                    params = dict(adaptive=adaptive, skin_masks=masks, other_face=other,
+                                  enhance=0 if whiten_only is not None else 895,
                                   role_scale=features[7] if role_frames else 0.,
                                   role_skin=masks[0] if role_frames and masks else None)
                     im = paint(im, look, *geometry, **params)
@@ -571,8 +575,8 @@ if __name__ == "__main__":
         ap.error("--miss-cycle expects PERIOD > EMPTY > 0")
     if (args.miss_cycle or args.delay_one_frame) and not args.check_layer:
         ap.error("use --check-layer with simulated misses or delay")
-    if args.whiten_only is not None and (args.eye or cosmetics or args.role_frames or not 0 <= args.whiten_only <= 100):
-        ap.error("--whiten-only expects 0..100 without makeup or role selection")
+    if args.whiten_only is not None and (args.eye or cosmetics or not 0 <= args.whiten_only <= 100):
+        ap.error("--whiten-only expects 0..100 without makeup")
     run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or args.check_layer,
         args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames,
         args.whiten_only, args.source_pts, args.whiten_steps)

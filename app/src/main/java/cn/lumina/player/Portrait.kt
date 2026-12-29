@@ -229,6 +229,8 @@ class FaceMesh(requireFace:Boolean=false) {
     private var returnedAt=-1L
     var roleScale=0f
         private set
+    // Centre, half extents and strength in the displayed sample's coordinates.
+    val otherFace=FloatArray(5)
     // The display pass reads these on the GL thread, using only [0, nf).
     internal val visibleTracks=arrayOfNulls<Track>(2)
     internal val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
@@ -263,6 +265,8 @@ class FaceMesh(requireFace:Boolean=false) {
             locked=if(token==null)null else Tracking(true)
         }
         roleScale=0f
+        otherFace.fill(0f)
+        if(match?.token!=null)match.otherFace?.writeTo(otherFace,pts)
         val tracking=locked?:ordinary
         val points=if(match!=null && token==null)emptyList() else tracking.resolve(s,pts,w,h,target)
         content=tracking.rect

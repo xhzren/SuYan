@@ -133,7 +133,7 @@ public class MeshStream {
             return v==null?-1f:role.score(v);
           });
           var pose=face==null?null:poses.observe(gate.getToken(),pts,ViewPose.Companion.from(face,sw,sh));
-          match=new RoleMatch(face==null?null:gate.getToken(),null,null,pose,role.getId());
+          match=new RoleMatch(face==null?null:gate.getToken(),null,null,pose,role.getId(),gate.getOtherFace());
           faces=face==null?List.of():List.of(role.project(face,sw,sh,pose,content));
         }
         s=role==null && n==0 ? observed : new Sample(epoch,pts,faces,content,guide,match);
@@ -158,6 +158,7 @@ public class MeshStream {
         write(mesh.getContent());write(Arrays.copyOf(mesh.getFeatures(),8*mesh.getNf()));
         write(Arrays.copyOf(mesh.getLids(),8*mesh.getNf()));
         write(Arrays.copyOf(mesh.getAdaptive(),8*mesh.getNf()));
+        if(role!=null)write(mesh.getOtherFace());
       }
       out.flush();
     }

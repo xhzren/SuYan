@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.26.0
+# 构建和安装映柔 0.26.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.26.0`，版本号为 `49`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.26.1`，版本号为 `50`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.26.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.26.1'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.26.0 使用 49，后续发布请使用大于 49 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.26.1 使用 50，后续发布请使用大于 50 的版本号。
 
-| 配置项 | 0.4.0 至 0.26.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.26.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -188,6 +188,29 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
 
+## 0.26.1 构建核对
+
+版本号 50。沿用原签名、模型和角色数据格式。执行上一节的正式版流程。单项回放使用 [0.26.0 的桌面环境](#美白单项回放)，指定角色还需要 ONNX Runtime Java 1.20.0。更新 Kotlin 后先重新编译，确保 `MeshStream.java` 和 `replay.py` 使用同一版协议。
+
+```sh
+./gradlew --offline --max-workers=3 testDebugUnitTest assembleRelease
+python3 -m unittest tools.test_release
+sha256sum -c SHA256SUMS
+python3 tools/verify_shaders.py
+for check in skin_edges layer forehead adaptive debug capture display delay youth
+do
+    python3 "tools/check_$check.py" || exit 1
+done
+
+export LUMINA_ORT_JAR=/path/to/onnxruntime-1.20.0.jar
+python3 tools/replay.py "$SOURCE" "$OUT/common" --skin --source-pts --whiten-only 100
+python3 tools/replay.py "$SOURCE" "$OUT/role" --skin --source-pts --whiten-only 100 --role-frames 80 12 42
+```
+
+- 参考帧号从 0 开始，示例适用于本次原片。换片要重新选择单人清晰帧。临时角色只在内存中建档。两次命令均可追加 `--whiten-steps "$OUT/pairs.csv"`，表格按[滑杆录屏步骤](#仅开美白的滑杆录屏)生成。
+- 对照 `tracking.csv` 的时间戳、`detected` 和 `faces`。单人连续匹配且无其他人保护区域时，比较同档 PNG 解码后的 RGB。用 `steps` 核对录屏对应档位。未匹配帧与解码原片比对。另测双人同框时选中人物、另一张脸和切镜后的原画，避免只看整幅平均值。
+- 角色自动调参可用单人恒定帧率短片执行 `python3 tools/check_plans.py "$CLIP" --refs 0 7 12 --center 13 --style TEXTURE`。真机还须核对方案预览、选用后播放、悬浮窗、预渲染和导出。详见[本版实测](DEVELOPMENT.md#0261-统一角色美白)。
+
 ## 0.26.0 构建核对
 
 对应版本号 49。安装和签名流程不变。先执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleRelease`、`python3 -m unittest tools.test_release` 和 `sha256sum -c SHA256SUMS`。离线构建要求依赖已缓存，首次构建去掉 `--offline`。
@@ -205,7 +228,7 @@ done
 python3 tools/check_skin_edges.py
 ```
 
-`--source-pts` 用 ffprobe 的显示时间戳，首帧归零，毫秒取整后须严格递增。`--whiten-only` 禁止套用风格、妆容或角色，在网格计算前清空其他滑杆，用标准底色并关闭附加增强。`--skin` 仍完整执行可用的同帧分割，便于检查分割边缘对输出有无影响。应用内已有设置和 AI 分割策略不变。
+`--source-pts` 用 ffprobe 的显示时间戳，首帧归零，毫秒取整后须严格递增。`--whiten-only` 禁止套用其他风格和妆容。自 0.26.1 起可与 `--role-frames` 一起使用。该选项在网格计算前清空其他滑杆，用标准底色并关闭附加增强。`--skin` 仍完整执行可用的同帧分割，便于检查分割边缘对输出有无影响。应用内已有设置和 AI 分割策略不变。
 
 ### 仅开美白的滑杆录屏
 

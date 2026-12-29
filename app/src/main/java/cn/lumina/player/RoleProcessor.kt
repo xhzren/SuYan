@@ -12,7 +12,7 @@ import kotlin.math.*
 // rejected: the mesh must drop its old track even on a same-position cut.
 class RoleMatch @JvmOverloads internal constructor(internal val token:Any?,
     internal val captured:FloatArray?=null,internal val score:Float?=null,
-    internal val pose:ViewPose?=null,internal val roleId:String?=null)
+    internal val pose:ViewPose?=null,internal val roleId:String?=null,internal val otherFace:OtherFace?=null)
 internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer,prior:SkinMatte?=null){
     // The eye-aligned crop has outer corners (88,104) and (168,104).
     // Sample interiors away from eyes/lips. A globally uncertain mask is
@@ -206,7 +206,7 @@ internal class RoleProcessor(private val assets:AssetManager,private val notify:
             }
             // A bridged gap is a tracked position, not a fresh detection.
             val captured=if(debug && sample.faces.any{it===p})p else null
-            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose,selected.id))
+            sample.copy(faces=listOf(projected),match=RoleMatch(gate.token,captured,best,pose,selected.id,gate.otherFace))
         }catch(e:Throwable){
             if(exact)throw e
             failed=true;gate.clear()

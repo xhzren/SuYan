@@ -11,6 +11,8 @@ uniform vec4 uOcclusion[2]; // broad, time-filtered left/right cheek, chin, fore
 uniform sampler2D uRoleSkin, uExtraSkin;
 uniform vec4 uSkin; // crop span and age weight for each unrestricted track
 uniform vec2 uRole; // aligned crop width in pixels, temporal reliability
+uniform vec4 uOtherFace; // non-selected face centre and half extents in source UV
+uniform float uOtherWeight;
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
 uniform bool uExtended, uWhiteningOnly;
@@ -171,20 +173,10 @@ vec3 lipColor(float lum){
     return vec3(0.);
 }
 
-void main(){
-    vec3 original=texture(uSrc,vUv).rgb;
-    o=vec4(original,1.);
+// Early exits here skip only the local adjustments. Return the very same
+// source sample and UV to the common colour pass, even behind an occluder.
+vec3 localBeauty(vec2 lo, vec2 hi, inout vec2 uv, inout vec3 src){
     vec2 p=vUv*uSrcSize;
-    vec2 lo=(vUv-uContent.xy)*uSrcSize;
-    vec2 hi=(uContent.zw-vUv)*uSrcSize;
-    if(uFaceCount==0 || min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
-
-    // A pure unrestricted whitening trial has no warp or local makeup.
-    // Never use this shortcut for a role, even with all other sliders zero.
-    if(uWhiteningOnly && uRole.x==0.){
-        o.rgb+=whitening(original,vUv);
-        return;
-    }
     // For each pixel use the closest face in normalized portrait coordinates.
     // Faces that overlap must never apply the same deformation twice.
     float relief=0.,glint=0.;
@@ -274,7 +266,7 @@ void main(){
             // when multiplied into a large displacement. Anchor the falloff
             // to the tracked eye line and chin, independent of segmentation.
             float radius=length(vec2(q.x*1.93,(q.y-.17)*1.15));
-            if(radius>=1.10 && forehead<=0.)return; // selected mode has a single face
+            if(radius>=1.10 && forehead<=0.)return src; // selected mode has a single face
             float taper=1.-smoothstep(.54,1.10,radius);
             // Smoothly cap the combined face/head shift at 1/8 of a face
             // unit before tapering. Compose local features on this new map.
@@ -385,16 +377,13 @@ void main(){
         }
         delta=rot*local*smoothstep(-.82,-.75,y);
     }
-    if(zone<=0.){
-        if(uRole.x==0. && uWhiten>0.)o.rgb+=whitening(original,vUv);
-        return;
-    }
+    if(zone<=0.)return src;
     // Suppress movements towards a black strip while keeping its edge straight.
     vec2 border=mix(lo,hi,step(vec2(0.),delta));
     // A saturating displacement has bounded slope at the crop edge.
     delta*=border*inversesqrt(vec2(.25)+border*border+3.8*delta*delta);
-    vec2 uv=clamp((p+delta)*uOutTexel,uContent.xy+.5*uOutTexel,uContent.zw-.5*uOutTexel);
-    vec3 src=texture(uSrc,uv).rgb;
+    uv=clamp((p+delta)*uOutTexel,uContent.xy+.5*uOutTexel,uContent.zw-.5*uOutTexel);
+    src=texture(uSrc,uv).rgb;
     vec3 mask=texture(uMask,uv).rgb;
     vec4 broad=texture(uSupport,uv);
     float confidence=0.;
@@ -411,7 +400,7 @@ void main(){
             float skinConfidence=texture(uRoleSkin,at).r;
             visible*=mix(1.,min(interior,smoothstep(.05,.58,skinConfidence)),uRole.y);
         }
-        if(visible<=0.){o=vec4(src,1.);return;}
+        if(visible<=0.)return src;
     }
     if(enabled(256) && uRole.x==0.){
         // Choose the same track as the inverse warp. Skin confidence gates
@@ -597,12 +586,28 @@ void main(){
         vec3 positive=max(col-src,vec3(0.));
         col-=positive*smoothstep(vec3(.73),vec3(.98),src)*.82;
     }
-    vec3 result=mix(src,clamp(col,0.,1.),visible);
-    if(uWhiten>0.){
-        // Only an explicit role needs a spatial restriction. Keep the
-        // existing identity/occlusion barrier and taper inside its support.
-        float weight=uRole.x>0.?visible*broad.g:1.;
-        result+=whitening(src,uv)*weight;
-    }
+    return mix(src,clamp(col,0.,1.),visible);
+}
+
+// Protect the other detected person, without tracing the selected jaw or
+// multiplying the whitening curve by the selected face's segmentation.
+float whiteningScope(vec2 uv){
+    if(uOtherWeight<=0.)return 1.;
+    vec2 d=abs(uv-uOtherFace.xy)/max(uOtherFace.zw,uOutTexel);
+    float outside=length(max(d-1.14,vec2(0.)));
+    return mix(1.,smoothstep(0.,.50,outside),uOtherWeight);
+}
+
+void main(){
+    vec2 uv=vUv;
+    vec3 src=texture(uSrc,uv).rgb;
+    o=vec4(src,1.);
+    vec2 lo=(uv-uContent.xy)*uSrcSize;
+    vec2 hi=(uContent.zw-uv)*uSrcSize;
+    if(uFaceCount==0 || min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
+
+    vec3 result=src;
+    if(!uWhiteningOnly)result=localBeauty(lo,hi,uv,src);
+    if(uWhiten>0.)result+=whitening(src,uv)*whiteningScope(uv);
     o=vec4(clamp(result,0.,1.),1.);
 }

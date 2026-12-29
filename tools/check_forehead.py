@@ -34,9 +34,9 @@ for selected in (False, True):
         assert np.array_equal(result[39:48, 110:146], image[39:48, 110:146])
         assert render(selected, matte, light=0)[70, 127, 1] > image[70, 127, 1]
         assert np.array_equal(render(selected, matte, 0, 0), image)
-        # Smoothing remains local. Only the unrestricted colour curve can
-        # cross an empty mesh or a fully occluded segmentation.
-        expected = image if selected else render(False, None, smooth=0)
+        # Both modes retain the colour transfer, but not local smoothing,
+        # across an empty mesh or a fully occluded segmentation.
+        expected = render(False, None, smooth=0)
         assert np.array_equal(render(selected, matte, covered=False)[:125], expected[:125])
         assert np.array_equal(render(selected, matte, light=0, covered=False)[:125], image[:125])
     assert np.array_equal(render(selected, black)[60:90, 108:148], expected[60:90, 108:148])

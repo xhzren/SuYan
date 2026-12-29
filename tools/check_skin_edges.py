@@ -25,7 +25,7 @@ def edge(left):
     return [np.float32(a+b+c+c+b+d+c+d+e+e+d+f), empty, empty]
 
 
-def render(mesh_x, ai_x, selected):
+def render(mesh_x, ai_x, selected, **kwargs):
     mask = None
     if ai_x is not None:
         values = np.zeros_like(src)
@@ -35,7 +35,7 @@ def render(mesh_x, ai_x, selected):
     args = dict(role_skin=mask, role_scale=256) if selected else dict(skin_masks=(mask,))
     return replay.paint(src, look, 185, edge(mesh_x), eyes, pose, [0, 0, 1, 1],
                         features, np.zeros(8, np.float32), 0, 0, 0, 0,
-                        adaptive=np.ones(8, np.float32), **args)
+                        adaptive=np.ones(8, np.float32), **args, **kwargs)
 
 
 # Only whitening is enabled. Even a completely stale segmentation or a
@@ -48,15 +48,25 @@ for role in (False, True):
         output = render(mesh_x, ai_x, role)
         lift = output[136, :, 1].astype(int) - src[136, :, 1]
         assert 20 <= lift[128] <= 22, "cheek lift outside the calibrated range"
-        if role:
-            assert np.abs(lift[58:120]-lift[54:116]).max() <= 11
-            np.testing.assert_array_equal(output[18:238, 18:80], src[18:238, 18:80])
-        else:
-            np.testing.assert_array_equal(output, reference)
+        np.testing.assert_array_equal(output, reference)
         np.testing.assert_array_equal(output, render(mesh_x, ai_x, role))
-    expected = src if role else reference
-    np.testing.assert_array_equal(render(0, 256, role)[18:238, 18:238], expected[18:238, 18:238])
+    np.testing.assert_array_equal(render(0, 256, role), reference)
 print("Moving mesh, segmentation, role and repeated whitening passed")
+
+# Only protect a detected bystander. The subject, the edge of the subject's
+# matte and the rest of the image must see the very same colour transfer.
+def with_other(weight):
+    return render(80, 256, True, other_face=(.75, .5, .125, .16, weight))
+
+protected = with_other(1.)
+np.testing.assert_array_equal(protected[88:168, 160:224], src[88:168, 160:224])
+np.testing.assert_array_equal(protected[:, :138], reference[:, :138])
+np.testing.assert_array_equal(protected[:50], reference[:50])
+assert np.abs(np.diff(protected[128, :, 1].astype(int))).max() <= 3
+np.testing.assert_allclose(with_other(.5), (reference.astype(int)+protected)/2, atol=1)
+np.testing.assert_array_equal(with_other(0.), reference)
+np.testing.assert_array_equal(render(80, 256, False), reference)
+print("Other face protection, soft transition, expiry and deselection passed")
 
 # In isolation, local controls still follow independent segmentation.
 look[1] = 0
@@ -90,7 +100,9 @@ for k, rgb in enumerate(((138, 110, 89), (144, 88, 74), (33, 37, 58), (130, 130,
     src[k*32:(k+1)*32] = rgb[::-1]
 def trial(level):
     look[1] = level/100
-    return render(72, 52, False).astype(int)
+    common = render(72, 52, False)
+    np.testing.assert_array_equal(render(150, 256, True), common)
+    return common.astype(int)
 
 np.testing.assert_array_equal(trial(0), src)
 full = trial(100)
@@ -105,6 +117,10 @@ look[1] = 1
 look[14] = .25  # nasolabial fill is invisible outside the mesh
 mixed = render(100, 80, False)
 np.testing.assert_array_equal(mixed[:, :60], full[:, :60])
+# Local effect masked off in one run, enabled in another. Both the early
+# return outside the selected face and a fully hidden cheek see the curve.
+np.testing.assert_array_equal(render(100, 256, True), full)
+np.testing.assert_array_equal(render(100, 0, True)[:, :60], full[:, :60])
 print("Whitening strength, neutral colours, saturation and highlights passed")
 
 # Identical centre colour, different surrounding colours. The warm field

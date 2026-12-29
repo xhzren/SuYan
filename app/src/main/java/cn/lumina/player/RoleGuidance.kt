@@ -79,6 +79,9 @@ internal object RoleGuidance {
     fun apply(base:Look,target:TargetGuide?,pairs:List<PhotoPair>,pose:ViewPose):Look {
         if(target==null && pairs.isEmpty())return base
         val v=base.values()
+        // A whitening sweep must stay isolated, including its zero endpoint.
+        // A paired reference must not silently enable unrelated controls here.
+        if(base.whiteningOnly || v.all{it==0f})return base
         // Only reduce the role-specific geometry. The common style, the
         // adaptive renderer and the user's total-strength slider stay intact.
         val geometry=1f-.55f*pose.side*pose.side-.25f*pose.pitch*pose.pitch
@@ -94,7 +97,8 @@ internal object RoleGuidance {
             val strength=when(knob){
                 Knob.SLIM,Knob.JAW,Knob.SMOOTH,Knob.RED->65
                 Knob.EYES,Knob.NOSE->60
-                Knob.LIGHT,Knob.CIRCLES->50
+                Knob.LIGHT->if(base.light==0f)continue else 50
+                Knob.CIRCLES->50
                 Knob.CONTOUR->if(base.makeup.contour==ContourStyle.NONE)continue else 50
                 else->continue
             }

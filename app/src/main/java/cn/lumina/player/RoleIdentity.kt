@@ -83,6 +83,23 @@ internal class IdentityModel(model:ByteArray):AutoCloseable{
     override fun close()=session.close()
 }
 
+// The detector supplies at most two faces. Retain only a coarse normalized
+// box for the non-selected one, never a second identity or a moving skin edge.
+internal class OtherFace(points:FloatArray, val time:Long) {
+    private val left=contour.minOf{points[2*it]}
+    private val right=contour.maxOf{points[2*it]}
+    private val top=contour.minOf{points[2*it+1]}
+    private val bottom=contour.maxOf{points[2*it+1]}
+
+    fun writeTo(box:FloatArray,pts:Long){
+        if(pts<time || pts-time>=400L || right<=left || bottom<=top)return
+        box[0]=(left+right)*.5f;box[1]=(top+bottom)*.5f
+        box[2]=(right-left)*.5f;box[3]=(bottom-top)*.5f
+        // Hold through a short missed detection, then release on the video clock.
+        box[4]=((400L-(pts-time))/200f).coerceAtMost(1f)
+    }
+}
+
 // Never recycle a confirmed identity just because a different face moved
 // into the same rectangle. Recheck cuts, competing faces and weak matches.
 internal class RoleGate {
@@ -97,7 +114,9 @@ internal class RoleGate {
     private var epoch=-1
     var token=Any()
         private set
-    fun clear(){anchor=null;image=null;verified=-1;detected=-1;established=false;rejected=null;token=Any()}
+    var otherFace:OtherFace?=null
+        private set
+    fun clear(){anchor=null;image=null;verified=-1;detected=-1;established=false;rejected=null;token=Any();otherFace=null}
 
     fun select(faces:List<FloatArray>,guide:Guide,time:Long,id:Int,score:(FloatArray)->Float):FloatArray?{
         if(epoch!=id || time<observed)clear()
@@ -161,7 +180,8 @@ internal class RoleGate {
             return null
         }
         established=continuing
-        if(!continuing)token=Any()
+        if(!continuing){token=Any();otherFace=null}
+        if(ranked.size>1)otherFace=OtherFace(ranked[1].first,time)
         anchor=p;image=guide;verified=time;detected=time
         return p
     }
