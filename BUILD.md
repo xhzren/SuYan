@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.25.1
+# 构建和安装映柔 0.26.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.25.1`，版本号为 `48`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.26.0`，版本号为 `49`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.25.1'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.26.0'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.25.1 使用 48，后续发布请使用大于 48 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.26.0 使用 49，后续发布请使用大于 49 的版本号。
 
-| 配置项 | 0.4.0 至 0.25.1 的发布配置 |
+| 配置项 | 0.4.0 至 0.26.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,39 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.26.0 构建核对
+
+对应开发版本号 49。安装和签名流程不变。先执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleRelease`、`python3 -m unittest tools.test_release` 和 `sha256sum -c SHA256SUMS`。离线构建要求依赖已缓存，首次构建去掉 `--offline`。
+
+### 美白单项回放
+
+在已安装 Mesa EGL、Python、NumPy、OpenCV、MediaPipe、PyOpenGL、FFmpeg 和 JDK 17 的 Linux 测试机上执行。使用原始 SDR 视频，长边不超过 1920，结果目录放在仓库外，子目录不能已存在。每档写入全部 PNG 帧和跟踪表，长片可先取短片。
+
+```sh
+./gradlew compileDebugKotlin
+for level in 0 25 50 75 100
+do
+    python3 tools/replay.py "$SOURCE" "$OUT/$level" --source-pts --skin --whiten-only "$level"
+done
+python3 tools/check_skin_edges.py
+```
+
+`--source-pts` 用 ffprobe 的显示时间戳，首帧归零，毫秒取整后须严格递增。`--whiten-only` 禁止套用风格、妆容或角色，在网格计算前清空其他滑杆，用标准底色并关闭附加增强。`--skin` 仍完整执行可用的同帧分割，便于检查分割边缘对输出有无影响。应用内已有设置和 AI 分割策略不变。
+
+### 两端逐帧对照
+
+先在本地核对抖音单项配置。将已复核的配对写入仓库外的 CSV，表头为 `reference_frame,source_frame,level`，依次是录屏帧号、原片帧号和美白档位。帧号从 0 开始，每个录屏帧只记录一次，避开拖动滑杆和转场。以下为本次竖版样本的取景示例，换片要重新测量。
+
+```sh
+python3 tools/compare_whitening.py "$SOURCE" "$REFERENCE" "$PAIRS" "$OUT" \
+    --reference-crop 192,370,1056,1894 --source-crop 0,11,638,1144 \
+    --region 802,160,184,310 --region 20,82,174,124 --region 584,1240,166,220 \
+    --region 24,1440,86,86 --region 234,444,112,64 --region 454,708,68,42 \
+    --region 506,996,96,48
+```
+
+矩形参数依次为左、上、宽、高。裁切框按各自视频像素填写，区域按裁切后的录屏坐标填写。工具仅在本机读取已选帧与 `$OUT/档位/六位原片帧号.png`，分别统计每个区域的亮度和通道均值差。它不会判定两端参数是否清空、帧号是否匹配或底层技术是否一致。[结果与限制](DEVELOPMENT.md#0260-美白单项验证)。
 
 ## 0.25.1 构建核对
 
