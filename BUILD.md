@@ -231,6 +231,10 @@ python3 tools/replay.py "$SOURCE" "$OUT/role" --skin --source-pts --whiten-only 
 
 对应版本号 49。安装和签名流程不变。先执行 `./gradlew --offline --max-workers=3 testDebugUnitTest assembleRelease`、`python3 -m unittest tools.test_release` 和 `sha256sum -c SHA256SUMS`。离线构建要求依赖已缓存，首次构建去掉 `--offline`。
 
+### 美颜单项静态测试
+
+在下列桌面回放环境中，按[单项测试说明](BEAUTY_AUDIT.md#复现)运行。合成图测试只需 Python 依赖及 Mesa EGL，公开样图测试另需 JDK 17 和当前源码编译的 Kotlin 调试类。两者均不需要视频、签名或 Android 设备，不参与正式版打包。
+
 ### 美白单项回放
 
 在已安装 Mesa EGL、Python、NumPy、OpenCV、MediaPipe、PyOpenGL、FFmpeg 和 JDK 17 的 Linux 测试机上执行。使用原始 SDR 视频，长边不超过 1920，结果目录放在仓库外，子目录不能已存在。每档写入全部 PNG 帧和跟踪表，长片可先取短片。
