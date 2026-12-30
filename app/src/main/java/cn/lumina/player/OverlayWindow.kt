@@ -56,6 +56,9 @@ internal class OverlayWindow(
     private var panel:BeautyPanel?=null
     private var header:LinearLayout?=null
     private var fit:TextView?=null
+    private var touchEntry:View?=null
+    private var touch:PreviewTouchLayer?=null
+    private var sizeConfirmed=false
     private var debugButton:View?=null
     private var debugPage:DebugPanel?=null
     private var expand:Symbol?=null
@@ -144,6 +147,8 @@ internal class OverlayWindow(
             debugButton=null;debugPage=null
             film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
         }finally{
+            touch?.close()
+            touch=null;touchEntry=null
             position=null;editing=false
             pausedForPanel=false;resizing=false;revision++
             old?.let{wm.removeViewImmediate(it)}
@@ -227,6 +232,59 @@ internal class OverlayWindow(
         show(app,full)
     }
 
+    private fun newFilm(interactive:Boolean=false):Film {
+        lateinit var video:Film
+        video=Film(ctx,{s->
+            if(film===video)guard{attach(s)}
+        },{toast(it)},{if(film===video){toast("无法初始化美颜画面");stop()}})
+        film=video
+        video.setSecure(protection!=0)
+        // Interaction always uses live frames. Leave the saved delay untouched.
+        if(!interactive)video.bindSharing(sharing)
+        video.captureHidden=!visible
+        video.strength=controls
+        return video
+    }
+
+    private fun touchAllowed()=large && single && visible && sizeConfirmed && !resizing &&
+        !editing && debugPage==null && recovery==null && OverlayService.active &&
+        !ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+
+    private fun enterTouch(){
+        val service=PreviewTouchService.connected
+        val target=sharing.touchTarget(full,safeArea,input)
+        when{
+            service==null->toast("请先在「悬浮美颜 → 小窗触控透传」开启无障碍服务")
+            !touchAllowed() || film?.receivedCapture!=true->toast("请等待共享应用画面就绪")
+            target==null->toast("无法定位共享画面，请将原应用切换到全屏")
+            else->{
+                detach()
+                val video=newFilm(interactive=true)
+                video.fillScreen=fill
+                val layer=PreviewTouchLayer(service,full,safeArea,target,{
+                    film===video && touchAllowed() && video.receivedCapture
+                }){message->
+                    if(film===video)guard{
+                        preview()
+                        chrome(true)
+                        message?.let{toast(it)}
+                    }
+                }
+                touch=layer
+                video.onLayerReady={id->
+                    if(film===video && id==video.layerEpoch)video.captureCrop?.let{layer.ready(it)}
+                }
+                try{
+                    layer.show(video,protection)
+                }catch(e:RuntimeException){
+                    preview()
+                    chrome(true)
+                    toast("无法显示触控窗口，请检查无障碍服务")
+                }
+            }
+        }
+    }
+
     private fun preview(forEditor:Boolean=false){
         detach()
         room=if(single)safeArea else dock() ?: run{
@@ -278,15 +336,7 @@ internal class OverlayWindow(
         line.put(button("minimize","收起并暂停取帧"){compact()},36,40)
         line.put(button("exit",if(sharing.framed)"关闭预览，返回框选" else "结束共享",::closePreview),36,40)
         val surface=FrameLayout(ctx).apply{setBackgroundColor(Color.BLACK)}
-        lateinit var video:Film
-        video=Film(ctx,{s->
-            if(film===video)guard{attach(s)}
-        },{toast(it)},{if(film===video){toast("无法初始化美颜画面");stop()}})
-        film=video
-        video.setSecure(protection!=0)
-        video.bindSharing(sharing)
-        video.captureHidden=!visible
-        video.strength=controls
+        val video=newFilm()
         surface.addView(video,F,F)
         val hidden=ctx.label("请返回共享的视频应用",14,dim).apply{
             setBackgroundColor(ink)
@@ -312,6 +362,14 @@ internal class OverlayWindow(
         }
         body.addView(surface,F,F)
         body.addView(line,F,W)
+        if(single){
+            val entry=ctx.label("触控透传",13,ink,true).tap(accent,20){
+                val view=touchEntry
+                body.post{if(root===body && view?.isShown==true)guard{enterTouch()}}
+            }
+            touchEntry=entry
+            body.addView(entry,FrameLayout.LayoutParams(ctx.dp(94),ctx.dp(40),Gravity.TOP or Gravity.END))
+        }
         val editor=BeautyPanel(ctx,page,levels,{controls},{name},
             {preset,next->name=preset;controls=next;video.configure(next);refresh()},
             {prefs.saveLook(name,controls,levels)},{guard{editor(false)}})
@@ -413,6 +471,7 @@ internal class OverlayWindow(
     private fun chrome(show:Boolean){
         root?.removeCallbacks(hide)
         header?.visibility=if(!large || show)View.VISIBLE else View.GONE
+        touchEntry?.visibility=if(show && large && !editing && debugPage==null)View.VISIBLE else View.GONE
         if(show && large && !editing)root?.postDelayed(hide,2500)
     }
     private fun presentation(){
@@ -428,6 +487,10 @@ internal class OverlayWindow(
             background=if(large)GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(0xbb000000.toInt(),Color.TRANSPARENT)) else ctx.shape(ink,15,plum)
             setPadding(left,top,right,if(large)ctx.dp(16) else 0)
+        }
+        touchEntry?.layoutParams=FrameLayout.LayoutParams(ctx.dp(94),ctx.dp(40),Gravity.TOP or Gravity.END).apply{
+            topMargin=top+rail+ctx.dp(8)
+            rightMargin=right+ctx.dp(12)
         }
         expand?.apply{
             glyph=if(large)"shrink" else "expand"
@@ -518,6 +581,10 @@ internal class OverlayWindow(
     }
     override fun refresh(){
         val video=film?:return
+        if(touch!=null){
+            if(!touchAllowed() || PreviewTouchService.connected==null)compact()
+            return
+        }
         val attempt=recovery
         if(attempt!=null && visible && !resizing && !pausedForPanel && sink!=null){
             when(attempt.check(SystemClock.uptimeMillis(),ctx.captureDelay(sharing),video.receivedCapture)){
@@ -539,7 +606,10 @@ internal class OverlayWindow(
         }
     }
     override fun resizeApp(w:Int,h:Int){
-        if(!single || (input.width==w && input.height==h))return
+        if(!single)return
+        sizeConfirmed=true
+        if(input.width==w && input.height==h)return
+        if(touch!=null)compact()
         val hadCrop=sharing.framed && canResume
         lastPreview=null
         input=source(w,h)
@@ -559,6 +629,7 @@ internal class OverlayWindow(
         if(!single)return
         if(visible==shown)return
         visible=shown
+        if(!shown && touch!=null){compact();return}
         val video=film?:return
         if(shown){
             restartPreview()
@@ -577,6 +648,7 @@ internal class OverlayWindow(
         roles.dismiss()
         full=next
         safeArea=available()
+        if(touch!=null)compact()
         lastPreview=null
         if(single && !sharing.framed && film!=null){
             room=safeArea

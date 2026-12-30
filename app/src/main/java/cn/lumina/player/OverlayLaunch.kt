@@ -47,12 +47,23 @@ internal class OverlayLaunch(private val host:Activity) {
             list.option("overlay","直接预览","显示所选应用的完整画面"){explainApp(Sharing.APP)}
         }
         list.option("split","兼容框选","共享整个屏幕，在选区外预览"){explainDisplay()}
+        if(app)list.option("settings","小窗触控透传","可选 · 全屏时操作原应用"){explainTouch()}
         list.noteLine("单指拖动小窗，双指调整窗口大小，轻点可放大预览。长按「美颜」可刷新画面。")
         list.gap(16)
         if(app){
             list.groupTitle("高级")
             list.option("settings","Root 线程调度","仅提高高清模式的渲染线程优先级"){explainLayer(Sharing.ROOT_PRIORITY)}
         }else list.noteLine("单个应用共享和高清稳定模式需要 Android 14 或更高版本。")
+    }
+
+    private fun explainTouch(){
+        AlertDialog.Builder(host).setTitle("小窗触控透传")
+            .setMessage(host.getString(R.string.preview_touch_description)+"\n\n"+
+                "如需使用，请在系统无障碍设置中手动开启「映柔 · 小窗触控透传」。返回后选「直接预览」或「框选区域」，只共享一个全屏视频应用。每次都需单独启动透传，可随时在系统设置中关闭服务。")
+            .setPositiveButton("去无障碍设置"){_,_->
+                runCatching{host.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}
+                    .onFailure{toast("请在手机设置中打开无障碍服务")}
+            }.setNegativeButton("取消",null).show()
     }
 
     private fun explainLayer(choice:Sharing){

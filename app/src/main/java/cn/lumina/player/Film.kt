@@ -82,6 +82,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     @Volatile private var capture:CaptureInput?=null
     @Volatile private var legacy:LegacyCapture?=null
     internal var onLayerReady:((Int)->Unit)?=null
+    // Exact GL viewport/UVs after both capture and render resolution limits.
+    @Volatile internal var captureCrop:Crop?=null
+        private set
     @Volatile private var receivedEpoch=-1
     internal val receivedCapture get()=receivedEpoch==epoch
     internal val layerEpoch get()=epoch
@@ -384,6 +387,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             present.present(quad,size,window,mode,original,if((c.original || (packed && !c.on)) && paired)shownRaw else out[shownIdx].tex,
                 effect.matte.tex,density,if(superRes)c.amount*.008f else 0f,fillScreen,inset=panelInset)
         }
+        if(capture!=null)captureCrop=area
         if(debug.active && !debugFailed && paired && !c.original){
             try{
                 val renderer=diagnostics?:DebugRenderer(context.assets,density).also{diagnostics=it}

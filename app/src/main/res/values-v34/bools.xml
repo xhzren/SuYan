@@ -1,0 +1,3 @@
+<resources>
+    <bool name="supports_preview_touch">true</bool>
+</resources>

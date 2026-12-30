@@ -1,0 +1,5 @@
+<resources>
+    <bool name="supports_preview_touch">false</bool>
+    <string name="preview_touch">映柔 · 小窗触控透传</string>
+    <string name="preview_touch_description">仅在单应用小窗放大全屏后，由你点「触控透传」启动。原位触摸直接交给下方应用，缩放后按你松手前的轨迹发送单指手势。请只用于普通视频，勿操作账号、支付或授权。点「退出透传」停止。服务不读取界面文字，不保存或上传触摸记录。</string>
+</resources>
