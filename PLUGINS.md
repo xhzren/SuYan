@@ -12,8 +12,10 @@
 | [plugin-host](plugin-host/src/main/java/cn/lumina/host/PluginRuntime.kt) | 检查声明、启停、页面生命周期、选项范围和操作权限 | plugin-api |
 | [场景配方](plugins/recipes/src/main/kotlin/cn/lumina/plugins/SceneRecipes.kt) | 生成近景、室内、远景配方 | plugin-api |
 | [观影快捷栏](plugins/shortcuts/src/main/kotlin/cn/lumina/plugins/ViewingShortcuts.kt) | 按快照显示状态，提供可置顶的入口 | plugin-api |
+| [TinyASR 语音转写](plugins/tinyasr/src/main/kotlin/cn/lumina/plugins/TinyAsr.kt) | 保存语言选择，请求打开转写页 | plugin-api |
+| [speech](speech/src/main/java/cn/lumina/speech/) | 内部转写页、模型管理、系统选片、音轨解码、离线识别和字幕导出 | 无 |
 | [plugins](plugins/src/main/kotlin/cn/lumina/plugins/Catalog.kt) | 汇总随包发布的插件 | plugin-api、具体插件 |
-| [app 的插件适配层](app/src/main/java/cn/lumina/player/plugins/) | 页面渲染、持久化、校验、确认、跳转到原有功能 | plugin-host、plugins |
+| [app 的插件适配层](app/src/main/java/cn/lumina/player/plugins/) | 页面渲染、持久化、校验、确认、跳转到原有功能 | plugin-host、plugins、speech |
 
 插件只依赖纯 Kotlin 接口。它拿到一次性的输入快照，并返回一组页面元素。宿主绘制页面并处理用户动作。页面关闭、切换插件或选项改变后，原页面元素即失效。宿主每次执行前再次检查启用状态、页面归属和声明的能力。
 
@@ -31,6 +33,9 @@
 | `ROLES` | `Command.Open(Capability.ROLES)` | 打开原有角色库，由用户选择或移除角色 |
 | `OVERLAY` | `Command.Open(Capability.OVERLAY)` | 打开原有模式选择与系统授权页面，不能静默开始共享 |
 | `BUFFER`、`CAPTURE`、`DEBUG` | `Command.Open(对应能力)` | 打开原有播放缓冲、截图与延迟、调试显示页面 |
+| `TRANSCRIBE` | `Command.Transcribe(Command.Language.CHINESE)` | 仅打开指定语言的转写页，用户自行选择模型、媒体和导出位置 |
+
+转写命令接受 `CHINESE`、`ENGLISH`、`JAPANESE`。禁止使用 `Command.Open` 跳过语言选择。插件只传递语言，无法取得音轨、文件路径、模型或转写文本。[TinyASR 插件](plugins/tinyasr/)仅依赖接口。宿主在 `PluginAdapter` 完成跳转，`:speech` 也不依赖播放器、插件或美颜模块。[转写验证记录](DEVELOPMENT.md#0290-tinyasr-语音转写)
 
 美颜单项使用 [Knob](app/src/main/java/cn/lumina/player/Look.kt) 的枚举名和整数百分比。例如 `mapOf("SMOOTH" to 38, "LIGHT" to 22)`。每项按自身最小值、最大值校验，保留基础风格曲线和妆容款式。未启用的妆容款式不能直接设置非零强度。未知枚举、超范围或未知风格都会拒绝整套配方。带单项修改的配方保存为「自定」。保存会覆盖播放器已有的单套设置，取消不会写入。正在运行的悬浮窗保持原状态。
 

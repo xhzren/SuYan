@@ -147,6 +147,7 @@ class PluginCenterActivity : Activity() {
             Capability.BUFFER -> "打开播放缓冲"
             Capability.CAPTURE -> "打开截图与延迟"
             Capability.DEBUG -> "打开调试显示"
+            Capability.TRANSCRIBE -> "选择本地音视频进行离线转写，按需下载或导入模型，手动导出字幕"
         } }.ifEmpty { "仅使用插件自己的设置" }
         AlertDialog.Builder(this).setTitle("启用「${entry.plugin.title}」？").setMessage(actions)
             .setNegativeButton("取消", null).setPositiveButton("启用") { _, _ ->
@@ -195,6 +196,7 @@ class PluginCenterActivity : Activity() {
             is Item.Button -> {
                 val icon = when (item.command.capability) {
                     Capability.BEAUTY -> "beauty"
+                    Capability.TRANSCRIBE -> "play"
                     Capability.STREAM -> "link"
                     Capability.LOCAL -> "folder"
                     Capability.PLAYER -> "play"

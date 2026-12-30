@@ -3,4 +3,5 @@ dependencies {
     api project(':plugin-api')
     implementation project(':plugins:recipes')
     implementation project(':plugins:shortcuts')
+    implementation project(':plugins:tinyasr')
 }

@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from tools import release
 
@@ -23,6 +24,20 @@ class ReleaseTest(unittest.TestCase):
     def check(self, assets):
         with patch.object(release, "output", return_value=json.dumps({"assets": assets})):
             return release.confirm_assets("v1.0.0", self.files, timeout=0)
+
+    def test_transcription_requires_exact_model_and_all_engines(self):
+        source = release.ROOT / "speech/src/main"
+        with zipfile.ZipFile(self.files[0], "w") as apk:
+            for folder, prefix in (("assets", "assets"), ("jniLibs", "lib")):
+                for path in (source / folder).rglob("*"):
+                    if path.is_file():
+                        apk.write(path, prefix + "/" + path.relative_to(source / folder).as_posix())
+            release.verify_speech_files(apk)
+            with patch.object(apk, "read", return_value=b"truncated"), self.assertRaisesRegex(SystemExit, "silero_vad"):
+                release.verify_speech_files(apk)
+            with patch.object(apk, "namelist", return_value=[n for n in apk.namelist() if "x86/" not in n]), \
+                    self.assertRaisesRegex(SystemExit, "x86/"):
+                release.verify_speech_files(apk)
 
     def test_both_assets_must_finish(self):
         self.assertEqual(self.check(self.assets)["assets"], self.assets)

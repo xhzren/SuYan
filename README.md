@@ -1,8 +1,10 @@
 # SuYan
 
-**映柔 · Lumina 0.28.2**　Android 视频美颜播放器
+**映柔 · Lumina 0.29.0**　Android 视频美颜播放器
 
 **[下载最新正式版](https://github.com/xhzren/SuYan/releases/latest)**　展开 Assets，下载 `SuYan-版本号.apk`。同签名版本可直接覆盖安装。需要核验文件时可同时下载 `.apk.sha256`，证书指纹见[构建和签名](BUILD.md#41-发布配置)。
+
+**0.29.0 新增 [TinyASR 语音转写](#tinyasr-语音转写)。** 在插件中心启用后，可将本地视频或音频转成带时间轴的字幕。支持中文、英语、日语，模型按需安装，识别在手机上完成。
 
 **0.28.2 调整小脸效果。** 在「美颜 → 脸型 → 小脸」调节 0～100。单开小脸时，眉眼位置基本固定，脸颊内收，下半脸逐渐上提。升级保留原有数值，已经使用小脸的风格和角色方案会自动使用新效果。想比较这一个滑杆时，请把瘦脸、小头等其他形变调到 0。极端侧脸、遮挡或两人靠近时效果可能减弱。[录屏对照与限制](DEVELOPMENT.md#0282-小脸分区形变)
 
@@ -41,9 +43,26 @@
 1. 进入「设置 → 插件中心」，查看每个插件的版本和用途。点「启用」会列出它可以调用的功能，确认后进入插件页。下次点「打开」即可使用。
 2. 「场景配方」提供日光近景、室内暖光、远景人像三套建议。选场景和总强度后点「查看并应用配方」，核对参数再决定是否保存。保存会开启播放器美颜并替换当前配方，包括原有的自定参数。不会修改正在运行的悬浮窗。
 3. 「观影快捷栏」可以置顶一个常用入口，查看已保存的风格、总强度、缓冲和共享状态，打开本地选片、HTTPS 播放、角色库、悬浮美颜及各项设置。共享仍由用户在系统界面授权。
-4. 「停用」保留该插件的选项。插件页右上角的「重置」只清除该插件的选项，已保存到播放器的配方和角色数据保持不变。
+4. 「TinyASR 语音转写」可选择音轨语言，打开转写页面，管理语言模型并导出结果。
+5. 「停用」保留该插件的选项。插件页右上角的「重置」只清除该插件的选项，已保存到播放器的配方和角色数据保持不变。
 
 插件随映柔版本更新，手机上仅需安装一个 APK。开发者添加新插件可参考[接口与示例](PLUGINS.md)。
+
+## TinyASR 语音转写
+
+1. 打开「设置 → 插件中心 → TinyASR 语音转写」，点「启用」。按音轨中说话的语言选中文、英语或日语，再点「转写与模型管理」。
+2. 首次使用点「下载模型」。如果手机无法访问 GitHub，可把下方对应的模型文件传到手机，点「从本地导入」。压缩包可直接导入，也支持解压后的 `.tzf`。每种语言只需准备一次。
+3. 点「选择视频或音频」，选择本地文件。识别时可以查看已读取时长和逐步出现的字幕，也可取消任务。请保留转写页，等到显示「转写完成」。
+4. 点「导出 SRT」保存带时间轴的字幕，或点「导出 TXT」保存纯文本，按系统提示选择保存位置。**离开转写页或开始新任务前请先导出。** 未导出的内容仅保存在内存，系统回收应用后也会丢失。
+5. 需要释放空间时，在对应语言的转写页点「删除模型」。停用插件、重置语言选项都保留模型，不影响已导出的文件。
+
+| 音轨语言 | 官方模型下载 | 压缩包大小 |
+| --- | --- | --- |
+| 中文 | [zh.tzf.gz](https://raw.githubusercontent.com/dkaraush/tinyasr/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0/models/zh.tzf.gz) | 约 36 MiB |
+| 英语 | [en-ru-uk.tzf.gz](https://raw.githubusercontent.com/dkaraush/tinyasr/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0/models/en-ru-uk.tzf.gz) | 约 32 MiB |
+| 日语 | [ja.tzf.gz](https://raw.githubusercontent.com/dkaraush/tinyasr/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0/models/ja.tzf.gz) | 约 37 MiB |
+
+模型就绪后可以断网使用。插件只处理所选文件的第一条音轨，每次识别一种语言。支持的格式取决于系统解码器，无法读取加密音轨。不会录音或上传媒体。当前提供原语言转写和文件导出，暂不支持翻译、播放器实时字幕或悬浮窗收音。多人同时说话、噪声和背景音乐会影响识别结果。
 
 ## 开始使用
 
@@ -390,7 +409,9 @@ Kotlin 决定每一帧的搜索范围，Python 运行相同的检测模型，Kot
 
 ## 许可及来源
 
-在底部进入「设置 → 关于映柔 → 开源与模型许可」。源码及模型附带的许可文本位于 app/src/main/assets/licenses。
+在底部进入「设置 → 关于映柔 → 开源与模型许可」。主应用的许可文本位于 `app/src/main/assets/licenses`。
+
+- [TinyASR](https://github.com/dkaraush/tinyasr) 使用 GPL-3.0-or-later 并附[额外许可](speech/src/main/assets/tinyasr/LICENSE-EXCEPTION.md)。转写页右上角可查看许可。[命令行程序源码与构建说明](speech/cli/) · [Silero VAD 和其他声明](speech/src/main/assets/licenses/TinyASR.txt)
 
 - [AndroidX Media3](https://github.com/androidx/media)、[MediaPipe](https://github.com/google-ai-edge/mediapipe)、[Face Landmarker 模型](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker)、[LiteRT](https://github.com/google-ai-edge/LiteRT) 采用 Apache-2.0。模型按原文件打包。
 - [OpenCV Zoo YuNet](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet) 用于远景辅助定位。随包的 `yunet.onnx` 为原始 `face_detection_yunet_2026may.onnx` 动态尺寸版本，见 [MIT 许可](app/src/main/assets/licenses/YuNet.txt)。

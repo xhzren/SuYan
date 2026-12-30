@@ -10,6 +10,7 @@ import android.widget.EditText
 import cn.lumina.host.HostFeatures
 import cn.lumina.host.PluginStore
 import cn.lumina.plugin.*
+import cn.lumina.speech.SpeechActivity
 import java.net.URI
 
 internal class AndroidPluginStore(private val context: Context) : PluginStore {
@@ -56,6 +57,7 @@ internal class PluginAdapter(private val activity: Activity) : HostFeatures {
 
     override fun invoke(command: Command) {
         when (command) {
+            is Command.Transcribe -> SpeechActivity.open(activity, command.language.code)
             is Command.Recipe -> confirmRecipe(command)
             is Command.Stream -> promptStream(command.url)
             is Command.Open -> when (command.capability) {

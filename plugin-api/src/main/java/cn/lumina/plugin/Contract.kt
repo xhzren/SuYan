@@ -4,7 +4,7 @@ const val API_VERSION = 1
 
 /** Stable feature names. STATUS is read-only and never authorizes navigation. */
 enum class Capability {
-    STATUS, BEAUTY, STREAM, LOCAL, PLAYER, ROLES, OVERLAY, BUFFER, CAPTURE, DEBUG
+    STATUS, BEAUTY, STREAM, LOCAL, PLAYER, ROLES, OVERLAY, BUFFER, CAPTURE, DEBUG, TRANSCRIBE
 }
 
 data class Status(val style: String, val amount: Int, val enabled: Boolean,
@@ -17,11 +17,17 @@ sealed interface Command {
     val capability: Capability
 
     data class Open(override val capability: Capability) : Command {
-        init { require(capability !in setOf(Capability.STATUS, Capability.BEAUTY, Capability.STREAM)) }
+        init { require(capability !in setOf(Capability.STATUS, Capability.BEAUTY, Capability.STREAM, Capability.TRANSCRIBE)) }
     }
     /** Null asks the user for a URL in the host. */
     data class Stream(val url: String? = null) : Command {
         override val capability = Capability.STREAM
+    }
+    enum class Language(val code: String, val title: String) {
+        CHINESE("zh-Hans", "中文"), ENGLISH("en", "英语"), JAPANESE("ja", "日语")
+    }
+    data class Transcribe(val language: Language) : Command {
+        override val capability = Capability.TRANSCRIBE
     }
     data class Recipe(val style: String, val amount: Int, val values: Map<String, Int> = emptyMap()) : Command {
         override val capability = Capability.BEAUTY

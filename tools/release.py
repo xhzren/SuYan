@@ -59,6 +59,20 @@ def restore(folder):
     return key, password
 
 
+def verify_speech_files(apk):
+    # Check the packaged paths and bytes actually used at runtime, after Android asset processing.
+    source = ROOT / "speech/src/main"
+    assets = ["tinyasr/silero_vad.onnx", "tinyasr/LICENSE", "tinyasr/LICENSE-EXCEPTION.md",
+              "licenses/TinyASR.txt"]
+    files = {f"assets/{name}": source / "assets" / name for name in assets}
+    for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
+        path = f"{abi}/libtinyasr_srt.so"
+        files[f"lib/{path}"] = source / "jniLibs" / path
+    for name, path in files.items():
+        require(name in apk.namelist() and apk.read(name) == path.read_bytes(),
+                f"TinyASR 资源缺失或内容不符，检查 {name}")
+
+
 def build(offline, commit=None):
     bt = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
     sp.run(["sha256sum", "-c", "SHA256SUMS"], check=True)
@@ -90,6 +104,7 @@ def build(offline, commit=None):
     require(f"name='{PACKAGE}' versionCode='{code}' versionName='{version}'" in package, "APK 版本或包名不符")
     with zipfile.ZipFile(apk) as z:
         require(z.testzip() is None, "APK ZIP 校验失败")
+        verify_speech_files(z)
         if commit:
             info = z.read("META-INF/version-control-info.textproto").decode()
             require(f'revision: "{commit}"' in info, "APK 内记录的源码提交与 main 不符，请重新构建")

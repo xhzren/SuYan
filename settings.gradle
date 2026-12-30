@@ -9,4 +9,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Lumina"
-include ':app', ':plugin-api', ':plugin-host', ':plugins', ':plugins:recipes', ':plugins:shortcuts'
+include ':app', ':plugin-api', ':plugin-host', ':plugins', ':plugins:recipes', ':plugins:shortcuts', ':plugins:tinyasr', ':speech'
