@@ -225,6 +225,9 @@ class FaceMesh(requireFace:Boolean=false) {
     // Four vec4s per face. Origin and horizontal axis, dimensions and strengths,
     // nose and mouth centres, then eye strengths and the confidence fade.
     val pose=FloatArray(2*16)
+    // Per visible track, projected on the eye line in face widths:
+    // cheek midpoint, jaw midpoint, half jaw width and chin centre.
+    val lowerFace=FloatArray(2*4)
     val eyes=FloatArray(4*4)
     // Left corner, lower lid, right corner, upper lid along the face's
     // vertical axis, relative to the eye centre in units of eye width.
@@ -365,6 +368,16 @@ class FaceMesh(requireFace:Boolean=false) {
             val profile=((asymmetry-.46f)/.30f).coerceIn(0f,1f)
             pose[base+4]=width+profile*max(0f,.63f*height-width)
             pose[base+5]=max(.40f*height,(y(152)*h-cy)*ex-(x(152)*w-cx)*ey)
+            // Use the same stabilized landmarks as the mesh. Average adjoining
+            // contour points so one noisy jaw vertex cannot steer the whole chin.
+            fun lateral(i:Int)=((x(i)*w-cx)*ex+(y(i)*h-cy)*ey)/pose[base+4]
+            val left=(lateral(58)+2f*lateral(172)+lateral(136))*.25f
+            val right=(lateral(288)+2f*lateral(397)+lateral(365))*.25f
+            val line=nf*4
+            lowerFace[line]=((lateral(234)+lateral(454))*.5f).coerceIn(-.18f,.18f)
+            lowerFace[line+1]=((left+right)*.5f).coerceIn(-.18f,.18f)
+            lowerFace[line+2]=((right-left)*.5f).coerceIn(.32f,.48f)
+            lowerFace[line+3]=((lateral(148)+2f*lateral(152)+lateral(377))*.25f).coerceIn(-.18f,.18f)
             pose[base+8]=x(1)*w;pose[base+9]=y(1)*h
             pose[base+10]=(x(13)+x(14))*.5f*w;pose[base+11]=(y(13)+y(14))*.5f*h
             eyeGain[nf]=f*detail*shape;pose[base+13]=f
@@ -425,7 +438,7 @@ class FaceMesh(requireFace:Boolean=false) {
                 skinOnly=true
                 nf=1
                 faceHeight=region.height*h
-                pose.fill(0f);eyes.fill(0f);features.fill(0f);lids.fill(0f);adaptive.fill(0f)
+                pose.fill(0f);eyes.fill(0f);features.fill(0f);lids.fill(0f);adaptive.fill(0f);lowerFace.fill(0f)
                 pose[0]=region.x*w;pose[1]=region.y*h
                 pose[2]=1f;pose[4]=region.width*w;pose[5]=faceHeight
                 pose[13]=region.strength

@@ -152,6 +152,7 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             i("uExtended",if(p.extended)1 else 0)
             i("uEnhance",face.enhancements)
             glUniform4fv(get("uAdaptive[0]"),face.nf*2,face.adaptive,0)
+            glUniform4fv(get("uLowerFace[0]"),face.nf,face.lowerFace,0)
             glUniform4fv(get("uAdjust[0]"),6,p.uniforms,0)
             glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
             i("uFaceCount",face.nf)

@@ -161,7 +161,7 @@ def allocate(width, height):
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
           role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=(), occlusion=None,
-          other_face=(0., 0., 0., 0., 0.), whiten_tone=0, complexion=None):
+          other_face=(0., 0., 0., 0., 0.), whiten_tone=0, complexion=None, lower_face=None):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -227,6 +227,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Sharpen=detail,
         Enhance=enhance if adaptive is not None else 0,
         Adaptive=adaptive if adaptive is not None else np.zeros(16,np.float32),
+        LowerFace=lower_face if lower_face is not None else np.float32([0, 0, .40, 0] * 2),
         Extended=int(np.any(look[8:30])),
         Adjust=look[8:],
         Features=features,
@@ -314,7 +315,7 @@ def face_skin(model, sample, pose, features, textures):
 
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
         check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None,
-        whiten_only=None, source_pts=False, whiten_steps=None, whiten_tone=0):
+        whiten_only=None, source_pts=False, whiten_steps=None, whiten_tone=0, small_face_only=None):
     steps = {}
     if whiten_steps is not None:
         if whiten_only != 100 or track_only or check_layer:
@@ -345,6 +346,11 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         if not 0 <= whiten_only <= 100 or eye is not None or cosmetics or strength is not None:
             raise ValueError("Use whitening alone at 0..100, without makeup")
         preset = f"whiten-only={whiten_only}"
+    if small_face_only is not None:
+        if not 0 <= small_face_only <= 100 or whiten_only is not None or eye or cosmetics or strength is not None:
+            raise ValueError("Use small face alone at 0..100, without makeup")
+        preset = f"small-face-only={small_face_only}"
+    isolated = whiten_only is not None or small_face_only is not None
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
     if ort:
         args.insert(1, f"-Dlumina.distant={model_path}")
@@ -427,11 +433,14 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y,skin_only\n")
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
-        if whiten_only is not None:
+        if isolated:
             expected = np.zeros_like(look)
-            expected[1] = whiten_only/100
+            if small_face_only is not None:
+                expected[8] = small_face_only/100
+            else:
+                expected[1] = whiten_only/100
             if any(styles) or not np.array_equal(look, expected):
-                raise RuntimeError("Whitening trial contains other effects")
+                raise RuntimeError("Single-control trial contains other effects")
         if role_frames:
             j.stdin.write(struct.pack(">i", len(role_frames)))
             for index in role_frames:
@@ -521,13 +530,14 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
+                lower_face = arr()
                 other = arr() if role_frames else np.zeros(5, np.float32)
                 skin_only = int(pose[15] < 0)
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
                     geometry = (height, parts, eyes, pose, bounds, features, lids, *styles)
                     params = dict(adaptive=adaptive, skin_masks=masks, other_face=other, whiten_tone=whiten_tone,
-                                  enhance=0 if whiten_only is not None else 895,
+                                  enhance=0 if isolated else 895, lower_face=lower_face,
                                   role_scale=features[7] if role_frames else 0.,
                                   role_skin=masks[0] if role_frames and masks else None)
                     im = paint(im, look, *geometry, **params)
@@ -567,6 +577,7 @@ if __name__ == "__main__":
         "--preset", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     looks.add_argument("--whiten-only", type=int, metavar="0..100", help="neutral palette, all other sliders and enhancements off")
+    looks.add_argument("--small-face-only", type=int, metavar="0..100", help="isolate the small-face deformation")
     ap.add_argument("--whiten-tone", choices=WHITEN_TONES, default="natural")
     ap.add_argument("--whiten-steps", type=pathlib.Path, help="render the levels in a reviewed whitening_sweep CSV")
     ap.add_argument("--source-pts", action="store_true", help="drive variable-rate replay with ffprobe timestamps")
@@ -610,6 +621,8 @@ if __name__ == "__main__":
         ap.error("use --check-layer with simulated misses or delay")
     if args.whiten_only is not None and (args.eye or cosmetics or not 0 <= args.whiten_only <= 100):
         ap.error("--whiten-only expects 0..100 without makeup")
+    if args.small_face_only is not None and (args.eye or cosmetics or not 0 <= args.small_face_only <= 100):
+        ap.error("--small-face-only expects 0..100 without makeup")
     run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or args.check_layer,
         args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames,
-        args.whiten_only, args.source_pts, args.whiten_steps, WHITEN_TONES.index(args.whiten_tone))
+        args.whiten_only, args.source_pts, args.whiten_steps, WHITEN_TONES.index(args.whiten_tone), args.small_face_only)

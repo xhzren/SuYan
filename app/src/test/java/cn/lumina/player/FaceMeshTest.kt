@@ -51,6 +51,39 @@ class FaceMeshTest {
         assertEquals(Look(),Look.looks[Look.defaultName])
         Look.looks.values.forEach{look->look.values().forEachIndexed{i,v->assertEquals(v,Knob.entries[i].clamp(v),0f)}}
     }
+    private fun jaw(center:Float,offset:Float,half:Float)=face(center).apply{
+        for(i in listOf(58,172,136))this[2*i]=center+offset-half
+        for(i in listOf(288,397,365))this[2*i]=center+offset+half
+        for(i in listOf(148,152,377))this[2*i]=center+offset*.5f
+    }
+    @Test fun smallFaceUsesTheEyeAxisAndDoesNotMoveTheInputMesh(){
+        val points=jaw(.5f,.026f,.104f)
+        val tilted=FloatArray(points.size){i->if(i%2==0)1f-points[i+1] else points[i-1]}
+        val neutral=Look.from(FloatArray(Knob.entries.size))
+        val full=neutral.edit(Knob.SMALL.ordinal,1f)
+        for(p in listOf(points,tilted)){
+            val mesh=FaceMesh()
+            val sample=Sample(1,0,listOf(p))
+            assertTrue(mesh.update(sample,0,800,800,neutral))
+            val before=mesh.pose.copyOf()
+            assertTrue(mesh.update(sample,0,800,800,full))
+            assertArrayEquals(floatArrayOf(0f,.10f,.40f,.05f),mesh.lowerFace.copyOf(4),.00001f)
+            assertArrayEquals(before,mesh.pose,0f)
+        }
+    }
+    @Test fun smallFaceKeepsJawAnchorsWithTheirTracksAndBoundsOutliers(){
+        val mesh=FaceMesh()
+        val points=listOf(jaw(.25f,.026f,.104f),jaw(.75f,-.026f,.091f))
+        assertTrue(mesh.update(Sample(1,0,points),0,800,800,Look()))
+        assertEquals(2,mesh.nf)
+        for(i in 0..1){
+            val left=mesh.pose[16*i]<400f
+            assertEquals(if(left).1f else -.1f,mesh.lowerFace[i*4+1],.00001f)
+            assertEquals(if(left).4f else .35f,mesh.lowerFace[i*4+2],.00001f)
+        }
+        assertTrue(mesh.update(Sample(2,0,listOf(jaw(.5f,.13f,.18f))),0,800,800,Look()))
+        assertArrayEquals(floatArrayOf(0f,.18f,.48f,.18f),mesh.lowerFace.copyOf(4),.00001f)
+    }
     @Test fun tinyAndInvalidDetections(){
         val mesh=FaceMesh()
         for(a in listOf(FloatArray(956),FloatArray(30),face(.5f).apply{this[9]=Float.NaN})){

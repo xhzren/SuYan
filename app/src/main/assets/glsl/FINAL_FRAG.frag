@@ -21,6 +21,7 @@ uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
 uniform bool uExtended, uWhiteningOnly;
 uniform int uEnhance;
 uniform vec4 uAdaptive[4]; // shape gains, then pose and mouth aperture
+uniform vec4 uLowerFace[2]; // lateral cheek centre, jaw centre, jaw half-span, chin
 bool enabled(int flag){return (uEnhance & flag)!=0;}
 uniform vec4 uAdjust[6], uFeatures[4];
 uniform int uFaceCount, uEyeStyle, uLipStyle, uBlushStyle, uContourStyle;
@@ -215,6 +216,43 @@ vec3 lipColor(float lum){
     return vec3(0.);
 }
 
+// Protect the other detected person without tracing the selected jaw.
+float otherFaceGuard(vec2 uv){
+    if(uOtherWeight<=0.)return 1.;
+    vec2 d=abs(uv-uOtherFace.xy)/max(uOtherFace.zw,uOutTexel);
+    float outside=length(max(d-1.14,vec2(0.)));
+    return mix(1.,smoothstep(0.,.50,outside),uOtherWeight);
+}
+
+// Inverse map for the small-face slider. The two cheeks move towards
+// the midline while the vertical displacement grows below the eyes.
+// All coordinates follow head roll. The outline controls the smooth
+// support, never a hard edge in the segmentation texture.
+vec2 smallFace(vec2 q,float noseX,vec4 outline){
+    float y=q.y;
+    float jaw=smoothstep(.12,.70,y);
+    float chin=smoothstep(.63,1.11,y);
+    float mid=mix(outline.x,outline.y,jaw);
+    float axis=mix(mid,outline.w,chin);
+    float span=.50+(outline.z-.40)*jaw;
+    float side=abs(q.x-axis)/span;
+    float radius=length(vec2(side,max(0.,y-.12)*1.10));
+    float support=(1.-smoothstep(.96,1.55,radius))*
+                  (1.-smoothstep(.69,.82,abs(q.x)))*(1.-smoothstep(1.36,1.55,y));
+    if(uRole.x>0.)support*=1.-smoothstep(1.04,1.36,radius);
+
+    // At eye height only the outer temples participate. Leave brows,
+    // eye centres and the bridge anchored even at maximum strength.
+    float rim=smoothstep(.32,.51,abs(q.x-.32*outline.x));
+    float squeeze=mix(.56*rim*smoothstep(-.34,.32,y),1.,smoothstep(.15,.63,y));
+    float pivot=mix(clamp(.5*noseX,-.07,.07),.18*mid,smoothstep(.10,.32,abs(q.x)));
+    float dx=q.x-mix(pivot,.12*outline.w,chin);
+    float lift=.059*max(0.,y-.15)*smoothstep(.06,.55,y);
+    lift=mix(lift,.048,smoothstep(.86,1.08,y));
+    lift*=1.-.52*smoothstep(.54,1.25,side);
+    return support*vec2(.067*dx*squeeze,lift);
+}
+
 // Early exits here skip only the local adjustments. Return the very same
 // source sample and UV to the common colour pass, even behind an occluder.
 vec3 localBeauty(vec2 lo, vec2 hi, inout vec2 uv, inout vec3 src){
@@ -274,16 +312,32 @@ vec3 localBeauty(vec2 lo, vec2 hi, inout vec2 uv, inout vec3 src){
         // All warps are inverse maps. Compose them before sampling the masks
         // so the colour, teeth and make-up follow the same features.
         float front=power.z;
+        vec2 lower=vec2(0.);
         if(uExtended){
             vec2 bone=vec2(ax-.40,y-.21);
             vec2 angle=vec2(ax-.345,y-.67);
             float faceFade=fade*smoothstep(-.78,-.28,y);
-            vec2 compact=vec2(x,y-.20)*shape.x*.069;
-            compact.x+=x*(.092*shape.y+.114*shape.z*soft(bone/vec2(.26,.38))
-                                +.168*shape.w*soft(angle/vec2(.26,.45)));
-            compact.x*=mix(gains.x,gains.y,smoothstep(.30,.70,y));
-            if(enabled(64))compact.y*=1.-.24*smoothstep(.24,.72,view.w);
-            shift+=front*faceFade*compact;
+            float horizontal=mix(gains.x,gains.y,smoothstep(.30,.70,y));
+            float compact=x*(.092*shape.y+.114*shape.z*soft(bone/vec2(.26,.38))
+                                          +.168*shape.w*soft(angle/vec2(.26,.45)));
+            shift.x+=front*faceFade*(compact*horizontal);
+            if(shape.x>0.){
+                lower=smallFace(q,tip.x,uLowerFace[i]);
+                lower.x*=horizontal;
+                if(enabled(64))lower.y*=1.-.24*smoothstep(.24,.72,view.w);
+                if(uFaceCount==2){
+                    // Both inverse maps must reach zero at the ownership
+                    // boundary, or adjacent cheeks pull the same pixels apart.
+                    int other=4*(1-i);
+                    vec4 peer=uPose[other];
+                    vec2 span=uPose[other+1].xy;
+                    mat2 basis=mat2(peer.zw,vec2(-peer.w,peer.z));
+                    vec2 d=(p-peer.xy)*basis/span-vec2(0.,.26);
+                    float gap=(dot(d,d)-score)*min(1.,span.x/b.x);
+                    lower*=smoothstep(0.,.40,gap);
+                }
+                lower*=front*shape.x;
+            }
             // Smaller head with a smooth falloff into hair and neck.
             float halo=(1.-smoothstep(.44,.79,abs(q.x)))*(1.-smoothstep(.66,1.08,abs(y-.24)));
             halo*=smoothstep(-.82,-.60,y);
@@ -295,8 +349,9 @@ vec3 localBeauty(vec2 lo, vec2 hi, inout vec2 uv, inout vec3 src){
         if(enabled(64)){
             float away=smoothstep(.32,.94,abs(view.x))*smoothstep(-.07,.27,q.x*view.x);
             float nod=smoothstep(.30,.94,view.y)*smoothstep(.17,.83,y);
-            shift.x*=1.-.40*away;
-            shift.y*=1.-.38*nod;
+            vec2 guard=vec2(1.-.40*away,1.-.38*nod);
+            shift*=guard;
+            lower*=guard;
         }
         // Colour can reach the top of the skin mesh without expanding
         // the selected role's warp or drawing outside the tracked temples.
@@ -308,16 +363,21 @@ vec3 localBeauty(vec2 lo, vec2 hi, inout vec2 uv, inout vec3 src){
             // when multiplied into a large displacement. Anchor the falloff
             // to the tracked eye line and chin, independent of segmentation.
             float radius=length(vec2(q.x*1.93,(q.y-.17)*1.15));
-            if(radius>=1.10 && forehead<=0.)return src; // selected mode has a single face
+            if(radius>=1.10 && forehead<=0. && shape.x<=0.)return src;
             float taper=1.-smoothstep(.54,1.10,radius);
             // Smoothly cap the combined face/head shift at 1/8 of a face
             // unit before tapering. Compose local features on this new map.
             shift*=taper*inversesqrt(1.+64.*dot(shift,shift));
+            // The measured jaw has its own falloff. Applying the fixed
+            // head ellipse twice would erase the lift at the chin. Reserve
+            // room for other edits and protect the non-selected face.
+            if(shape.x>0.)lower*=max(0.,1.-8.*length(shift))*otherFaceGuard(vUv);
             featureGain=1.-smoothstep(.72,1.10,radius);
             front*=featureGain;
             // Keep the outer hair and neck neutral even without a matte.
             visible=max(featureGain,forehead);
         }
+        shift+=lower;
         vec2 n=(q+shift-tip)*b.xy/b.x;
         float bridge=soft(n/vec2(.27,.26));
         shift.x+=n.x*.192*b.w*bridge*featureGain*gains.w;
@@ -631,15 +691,6 @@ vec3 localBeauty(vec2 lo, vec2 hi, inout vec2 uv, inout vec3 src){
     return mix(src,clamp(col,0.,1.),visible);
 }
 
-// Protect the other detected person, without tracing the selected jaw or
-// multiplying the whitening curve by the selected face's segmentation.
-float whiteningScope(vec2 uv){
-    if(uOtherWeight<=0.)return 1.;
-    vec2 d=abs(uv-uOtherFace.xy)/max(uOtherFace.zw,uOutTexel);
-    float outside=length(max(d-1.14,vec2(0.)));
-    return mix(1.,smoothstep(0.,.50,outside),uOtherWeight);
-}
-
 void main(){
     vec2 uv=vUv;
     vec3 src=texture(uSrc,uv).rgb;
@@ -650,6 +701,6 @@ void main(){
 
     vec3 result=src;
     if(!uWhiteningOnly)result=localBeauty(lo,hi,uv,src);
-    if(uWhiten>0.)result+=whitening(src,uv)*whiteningScope(uv);
+    if(uWhiten>0.)result+=whitening(src,uv)*otherFaceGuard(uv);
     o=vec4(clamp(result,0.,1.),1.);
 }
