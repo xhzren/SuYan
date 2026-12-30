@@ -336,6 +336,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         if(film==null || exporting!=null)return false
         val current=local
         if(desiredBuffer(src)==(current?.seconds?:0) &&
+            (current==null || current.flags==enhancements()) &&
             (current?.book==null || current.book===RoleStore.book))return false
         restartPlayback()
         return true

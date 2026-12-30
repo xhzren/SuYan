@@ -10,6 +10,12 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
                           private val face:FaceMesh){
     private val shrink=Pass(assets,"DOWN_FRAG")
     private val whitenField=Pass(assets,"WHITEN_FIELD")
+    // Independent of frame size. Bake once for this context, including
+    // offline trials which resize their other framebuffers between photos.
+    private val whitenLut=Frame(33*33,33).also{target->
+        val bake=Pass(assets,"WHITEN_LUT")
+        bake.begin(target);quad.draw();bake.free()
+    }
     private val box=Pass(assets,"BOX_FRAG")
     private val coeff=Pass(assets,"AB_FRAG")
     private val pores=Pass(assets,"NEIGHBOURS")
@@ -116,6 +122,12 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
             sampler("uSupport",7,coverage.tex)
             sampler("uWarm",8,warm.tex)
+            sampler("uWhitenLut",9,whitenLut.tex)
+            i("uWhitenTone",Whitening.from(face.enhancements).code)
+            val primary=skin?.complexion?:Complexion.NONE
+            val secondary=extra?.complexion?:Complexion.NONE
+            glUniform4f(get("uComplexion"),primary.hue,primary.confidence*(skin?.weightAt(time)?:0f),
+                secondary.hue,secondary.confidence*(extra?.weightAt(time)?:0f))
             sampler("uRoleSkin",5,roleTexture)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
             glUniform4fv(get("uOtherFace"),1,face.otherFace,0)

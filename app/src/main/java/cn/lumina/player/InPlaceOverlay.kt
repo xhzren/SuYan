@@ -220,8 +220,9 @@ internal class InPlaceOverlay(
                 bar.put(ctx.label("智能增强 · 全部模式",14,accent,true),0,44,1f)
                 bar.put(ctx.symbol("exit","收起智能增强").tap{guard{dismiss()}},44,44)
                 put(EnhancementPanel(ctx),F,94)
+                put(WhiteningPanel(ctx),F,82)
             }
-            val b=safe.place(ctx.dp(342),ctx.dp(154),safe.x+(safe.w-ctx.dp(342))/2,anchor.y)
+            val b=safe.place(ctx.dp(342),ctx.dp(236),safe.x+(safe.w-ctx.dp(342))/2,anchor.y)
             wm.addView(page,params(b))
             menu=page
         }

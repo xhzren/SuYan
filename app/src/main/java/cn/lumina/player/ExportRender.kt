@@ -58,6 +58,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
     private var spare=if(exact)Decoded() else null
     private val assets=ctx.assets
     private var model:SkinModel?=null
+    private var priorTones=arrayOfNulls<SkinMatte>(2)
     private val stage=if(exact)FrameStage<Array<SkinMatte?>>{model?.close()} else null
     private val processed=Frame(w,h)
     private val quad=Quad()
@@ -128,6 +129,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
             return
         }
         val segment=valid && c.on && c.amount!=0 && (role!=null || Enhancement.SKIN.enabled(plan.flags))
+        val tokens=Array(2){face.visibleTracks[it]?.identity}
         val points=Array(2){i->
             // Keep the same minimum crop as the live path for an unselected face.
             val p=face.visibleTracks[i]?.p
@@ -142,11 +144,16 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
                     checkExport()
                     val engine=model?:SkinModel(assets,bufferThreads(Runtime.getRuntime().availableProcessors()))
                         .also{model=it}
-                    SkinMatte(Any(),time,engine.predict(p,rgba,width,height,null))
+                    // Exact frames keep independent masks. Only the hue
+                    // statistic can carry over for the same tracked person.
+                    val token=checkNotNull(tokens[i])
+                    val previous=priorTones.firstOrNull{it?.token===token}
+                    engine.predict(p,rgba,width,height,token,time,null,previous)
                 }
             }
         }){masks->
             checkExport()
+            priorTones=masks
             draw(raw,c,valid,masks[0],masks[1],time)
             commit(ptsUs)
         }

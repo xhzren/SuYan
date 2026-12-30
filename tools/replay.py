@@ -145,7 +145,7 @@ def draw(dest, name, **args):
 
 
 def allocate(width, height):
-    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte, coverage, horizontal, warm, warm_x
+    global w, h, x, y, raw, out, tmp, aux, mean, ab, matte, coverage, horizontal, warm, warm_x, whiten_lut
     w, h = width, height
     r = min(1, 480 / max(w, h))
     x, y = max(4, int(w * r + 0.5)), max(4, int(h * r + 0.5))
@@ -153,13 +153,15 @@ def allocate(width, height):
     tmp, aux, mean, ab = (Frame(x, y, True) for _ in range(4))
     scale = min(1., 36/min(x,y), 120/max(x,y))
     warm, warm_x = (Frame(max(1,int(x*scale+.5)), max(1,int(y*scale+.5))) for _ in range(2))
+    whiten_lut = Frame(33 * 33, 33)
+    draw(whiten_lut, "WHITEN_LUT")
     matte = Frame(x, y)
     coverage, horizontal = (Frame((x+1)//2, (y+1)//2) for _ in range(2))
 
 
 def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style, lip_style, blush_style, contour_style,
           role_skin=None, role_scale=0.0, adaptive=None, enhance=895, skin_masks=(), occlusion=None,
-          other_face=(0., 0., 0., 0., 0.)):
+          other_face=(0., 0., 0., 0., 0.), whiten_tone=0, complexion=None):
     smooth, light, blush, slim, eye, nose, detail, lip = look[:8]
     raw.upload(im)
     dx = 1 / x
@@ -190,6 +192,10 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
     if occlusion is None:
         occlusion = np.concatenate([getattr(mask, "occlusion", np.zeros(4, np.float32))
                                     for mask in (first, second)])
+    if complexion is None:
+        def hint(texture):
+            return getattr(texture, "complexion", (0., 0.))
+        complexion = hint(first) + hint(second)
     draw(
         out,
         "FINAL_FRAG",
@@ -200,6 +206,9 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Fine=tmp,
         Support=coverage,
         Warm=warm,
+        WhitenLut=whiten_lut,
+        WhitenTone=whiten_tone,
+        Complexion=tuple(complexion),
         RoleSkin=first if first is not None else matte,
         ExtraSkin=second if second is not None else matte,
         Skin=(features[7] if skin_masks else 0., float(bool(skin_masks) and first is not None),
@@ -245,6 +254,28 @@ def analysis_image(im, capture_filter):
     return cv2.resize(im, (x, y))
 
 
+WHITEN_TONES = ("natural", "cool", "pink", "legacy")
+
+
+def complexion_hint(crop, mask):
+    # Single-frame counterpart of Complexion.measure. The production
+    # identity/time filter is exercised in WhiteningTest.
+    area = np.s_[64:176:4, 76:180:4]
+    b, g, r = np.moveaxis(crop[area].astype(np.float32) / 127.5 - 1, 2, 0)
+    span = (r-b) * .5
+    hue = (r-g) / np.maximum(2*span, .001)
+    valid = ((span >= .055) & (span <= .5) & (r <= .99) & (g >= -.84)
+             & (hue >= .25) & (hue <= 1.08))
+    w = (np.maximum(mask[area].astype(np.float32)-153, 0)/102
+         * np.clip((span-.055)/.095, 0, 1) * valid)
+    total = w.sum()
+    if total < 24:
+        return 0., 0.
+    avg = (hue*w).sum()/total
+    variance = (hue*hue*w).sum()/total - avg*avg
+    return float(avg), float(np.clip(1.25-variance*16, 0, 1)*np.clip((total-24)/156, 0, 1))
+
+
 def face_skin(model, sample, pose, features, textures):
     """Synchronous oracle for the same 256px eye-aligned model crops.
     Uses displayed landmarks like the buffer. Live detection runs asynchronously.
@@ -275,6 +306,7 @@ def face_skin(model, sample, pose, features, textures):
                            for u, v in [(98, 130), (158, 130), (128, 165), (128, 80)]])
         support = np.clip((skin.max()-.55)/.30, 0, 1)
         textures[i].occlusion = np.float32(.62*support*np.clip((.55-skin)/.45, 0, 1))
+        textures[i].complexion = complexion_hint(crop, mask)
         textures[i].upload(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
         masks.append(textures[i])
     return masks
@@ -282,7 +314,7 @@ def face_skin(model, sample, pose, features, textures):
 
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
         check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None,
-        whiten_only=None, source_pts=False, whiten_steps=None):
+        whiten_only=None, source_pts=False, whiten_steps=None, whiten_tone=0):
     steps = {}
     if whiten_steps is not None:
         if whiten_only != 100 or track_only or check_layer:
@@ -494,7 +526,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
                     geometry = (height, parts, eyes, pose, bounds, features, lids, *styles)
-                    params = dict(adaptive=adaptive, skin_masks=masks, other_face=other,
+                    params = dict(adaptive=adaptive, skin_masks=masks, other_face=other, whiten_tone=whiten_tone,
                                   enhance=0 if whiten_only is not None else 895,
                                   role_scale=features[7] if role_frames else 0.,
                                   role_skin=masks[0] if role_frames and masks else None)
@@ -535,6 +567,7 @@ if __name__ == "__main__":
         "--preset", choices=["高级", "童真", "经典", "原生", "冻龄", "幼态", "精致"]
     )
     looks.add_argument("--whiten-only", type=int, metavar="0..100", help="neutral palette, all other sliders and enhancements off")
+    ap.add_argument("--whiten-tone", choices=WHITEN_TONES, default="natural")
     ap.add_argument("--whiten-steps", type=pathlib.Path, help="render the levels in a reviewed whitening_sweep CSV")
     ap.add_argument("--source-pts", action="store_true", help="drive variable-rate replay with ffprobe timestamps")
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
@@ -579,4 +612,4 @@ if __name__ == "__main__":
         ap.error("--whiten-only expects 0..100 without makeup")
     run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or args.check_layer,
         args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames,
-        args.whiten_only, args.source_pts, args.whiten_steps)
+        args.whiten_only, args.source_pts, args.whiten_steps, WHITEN_TONES.index(args.whiten_tone))

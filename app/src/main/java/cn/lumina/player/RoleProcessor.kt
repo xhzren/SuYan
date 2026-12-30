@@ -13,7 +13,8 @@ import kotlin.math.*
 class RoleMatch @JvmOverloads internal constructor(internal val token:Any?,
     internal val captured:FloatArray?=null,internal val score:Float?=null,
     internal val pose:ViewPose?=null,internal val roleId:String?=null,internal val otherFace:OtherFace?=null)
-internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer,prior:SkinMatte?=null){
+internal class SkinMatte(val token:Any,val time:Long,val bytes:ByteBuffer,prior:SkinMatte?=null,
+                         val complexion:Complexion=Complexion.NONE){
     // The eye-aligned crop has outer corners (88,104) and (168,104).
     // Sample interiors away from eyes/lips. A globally uncertain mask is
     // not evidence of local coverage. Never retain a chain of old mattes.
@@ -69,7 +70,8 @@ internal class SkinModel(assets:AssetManager,threads:Int=1):AutoCloseable {
     private val rgb=direct(256*256*3*4).asFloatBuffer()
     private val result=direct(256*256*6*4).asFloatBuffer()
     private val row=FloatArray(256*6)
-    fun predict(p:FloatArray,frame:ByteBuffer,w:Int,h:Int,prior:SkinMatte?):ByteBuffer{
+    fun predict(p:FloatArray,frame:ByteBuffer,w:Int,h:Int,token:Any,time:Long,
+                prior:SkinMatte?,tonePrior:SkinMatte?=prior):SkinMatte{
         FaceCrop.portrait(p,w,h).sample(frame,w,h,rgb,true)
         result.clear();model.run(rgb,result);result.rewind()
         val mask=direct(256*256)
@@ -89,7 +91,8 @@ internal class SkinModel(assets:AssetManager,threads:Int=1):AutoCloseable {
             mask.put(((value*3+old)/4).toByte())
         }
         mask.rewind()
-        return mask
+        val tone=Complexion.measure(rgb,mask).filtered(tonePrior,token,time)
+        return SkinMatte(token,time,mask,prior,tone)
     }
     override fun close()=model.close()
 }
@@ -138,8 +141,8 @@ private class SkinWorker(private val assets:AssetManager,private val notify:(Str
                     val p=points[index]
                     val last=latest(token)
                     val prior=last?.takeIf{it.token===token && time-it.time in 0..420}
-                    val mask=model!!.predict(p,frame,w,h,prior)
-                    val pair=SkinResults(SkinMatte(token,time,mask,prior),last)
+                    val matte=model!!.predict(p,frame,w,h,token,time,prior)
+                    val pair=SkinResults(matte,last)
                     history?.add(pair.newest)
                     if(token is SkinSlot)token.results=pair else results=pair
                 }

@@ -7,6 +7,9 @@ in vec2 vUv;
 out vec4 o;
 uniform sampler2D uSrc, uMean, uAB, uMask, uFine, uSupport, uWarm;
 uniform vec4 uContent;
+uniform sampler2D uWhitenLut;
+uniform int uWhitenTone; // 0 natural, 1 cool, 2 pink, 3 original
+uniform vec4 uComplexion; // warm hue and confidence, one pair per track
 uniform vec4 uOcclusion[2]; // broad, time-filtered left/right cheek, chin, forehead
 uniform sampler2D uRoleSkin, uExtraSkin;
 uniform vec4 uSkin; // crop span and age weight for each unrestricted track
@@ -28,6 +31,26 @@ const int CLASSIC=1, ICE=2, MOCHA=3, MANHWA=4;
 uniform vec4 uEyes[4], uPose[8], uLids[4];
 
 float luma(vec3 c) { return dot(c, vec3(.299,.587,.114)); }
+vec3 naturalLift(vec3 c){
+    vec3 grid=c*32.;
+    float slice=floor(grid.b);
+    vec2 p=(grid.rg+vec2(33.*slice,0.)+.5)/vec2(1089.,33.);
+    vec3 a=texture(uWhitenLut,p).rgb;
+    vec3 b=texture(uWhitenLut,p+vec2(1./33.,0.)).rgb;
+    return .2*mix(a,b,fract(grid.b));
+}
+
+// Compare colour directions, never spatial distance to a moving contour.
+// A second person can supply a second valid hue. Weak samples decay to
+// the fixed response, without suppressing the other person's skin.
+float complexionWeight(float hue){
+    vec2 confidence=uComplexion.yw;
+    vec2 distanceToSkin=abs(vec2(hue)-uComplexion.xz);
+    vec2 match=confidence*(1.-smoothstep(vec2(.145),vec2(.355),distanceToSkin));
+    float reject=max(confidence.x,confidence.y)-max(match.x,match.y);
+    return 1.-.72*reject;
+}
+
 // The response is the product of a local chroma weight, a low frequency
 // colour field and three tone curves. No tracked outline in this calculation.
 vec3 whitening(vec3 c, vec2 uv) {
@@ -38,7 +61,8 @@ vec3 whitening(vec3 c, vec2 uv) {
                 *smoothstep(-.176,.151,gb)*smoothstep(.0,.055,c.r-c.b)
                 *(1.-smoothstep(.35,.57,rg))*(1.-smoothstep(.20,.44,gb));
     if(weight<=0.)return vec3(0.);
-    weight*=mix(.18,1.,smoothstep(0.,1.,texture(uWarm,uv).r));
+    float field=smoothstep(0.,1.,texture(uWarm,uv).r);
+    weight*=mix(.18,1.,field);
     // Protect narrow dark lines (frames of glasses, lashes) without
     // masking out broad areas of darker skin.
     float y=luma(c);
@@ -47,6 +71,24 @@ vec3 whitening(vec3 c, vec2 uv) {
         vec3 ring=texture(uSrc,uv+d).rgb+texture(uSrc,uv-d).rgb
                  +texture(uSrc,uv+vec2(d.x,-d.y)).rgb+texture(uSrc,uv+vec2(-d.x,d.y)).rgb;
         weight*=1.-smoothstep(.045,.205,luma(.25*ring)-y)*(1.-smoothstep(.32,.42,y));
+    }
+    if(uWhitenTone!=3){
+        // Broaden the response on well-lit skin, while rejecting low-red
+        // yellow backgrounds and preserving the soft low-frequency support.
+        float hue=rg/max(.045,c.r-c.b);
+        float open=smoothstep(.53,.76,y);
+        float skin=smoothstep(.025,.20,c.r-c.b)*smoothstep(.015,.12,rg)
+                  *smoothstep(-.084,.040,gb)*(1.-smoothstep(.34,.54,rg))
+                  *(1.-smoothstep(.18,.41,gb));
+        weight=mix(weight,skin*mix(.33,1.,field),open);
+        weight*=mix(.14,1.,smoothstep(.24,.535,hue))*complexionWeight(hue);
+        vec3 lift=naturalLift(c);
+        if(uWhitenTone==1)lift*=vec3(.52,1.44,2.04);
+        if(uWhitenTone==2)lift*=vec3(mix(1.28,2.36,open),1.50,1.56);
+        // A soft shoulder protects both highlights and fine bright texture.
+        vec3 room=max(vec3(.001),1.-c);
+        lift=min(lift,room*.68);
+        return uWhiten*weight*lift;
     }
     // Midtones respond most. Bound the fitted slopes outside the observed
     // range and reserve headroom in the highlights.

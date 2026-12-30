@@ -137,9 +137,8 @@ internal object PlanRender{
                     val s=f.sample
                     val token=requireNotNull(s.match?.token)
                     val prior=last?.takeIf{it.token===token}
-                    val bytes=model.predict(s.faces.single(),f.pixels.duplicate(),f.w,f.h,prior)
-                    check(bytes.remaining()==256*256)
-                    f.matte=SkinMatte(token,s.time,bytes,prior)
+                    f.matte=model.predict(s.faces.single(),f.pixels.duplicate(),f.w,f.h,token,s.time,prior)
+                    check(f.matte.bytes.remaining()==256*256)
                     last=f.matte
                 }
             }

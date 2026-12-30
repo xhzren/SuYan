@@ -62,7 +62,7 @@ class BeautyPanel(
         put(options,F,94)
         val nav=ctx.row()
         val tabLine=ctx.row()
-        for(name in listOf("风格","智能")+MakeupSlot.entries.map{it.title}+Knob.sections.keys){
+        for(name in listOf("风格","智能","美白")+MakeupSlot.entries.map{it.title}+Knob.sections.keys){
             val text=ctx.label(name,14,paper,true).fit()
             tabs[name]=text
             text.tap{open(name)}
@@ -107,17 +107,18 @@ class BeautyPanel(
         val book=RoleStore.book
         val role=book?.current
         val plan=role?.plans?.active
-        val tab=if(plan!=null && requested!="智能")"风格" else requested
+        val tab=if(plan!=null && requested!="智能" && requested!="美白")"风格" else requested
         reset.visibility=if(plan==null)VISIBLE else INVISIBLE
         page.tab=tab
         val module=slot
         page.key=when{
             tab=="风格" || tab=="智能" -> null
+            tab=="美白" -> if(plan==null)Knob.LIGHT else null
             module!=null -> module.knob
             else -> key ?: Knob.sections.getValue(tab).first()
         }
         tabs.forEach{(name,text)->
-            text.visibility=if(plan==null || name=="风格" || name=="智能")VISIBLE else GONE
+            text.visibility=if(plan==null || name=="风格" || name=="智能" || name=="美白")VISIBLE else GONE
             text.text=if(plan!=null && name=="风格")"方案" else name
             val selected=name==tab
             text.isSelected=selected
@@ -135,6 +136,7 @@ class BeautyPanel(
         choices.clear()
         options.removeAllViews()
         when{
+            tab=="美白"->options.addView(WhiteningPanel(context,plan!=null),F,F)
             tab=="智能"->options.addView(EnhancementPanel(context),F,F)
             plan!=null->{
                 val line=context.row(true)
@@ -193,9 +195,15 @@ class BeautyPanel(
                 if(x!=0)line.gap(4)
                 if(key==null)line.gap() else{
                     val link=MakeupSlot.forKnob(key)
-                    val button=context.label(if(link!=null)link.title+"  ›" else look.label(key),13).fit()
+                    val label=when{
+                        key==Knob.LIGHT->"美白  ›"
+                        link!=null->link.title+"  ›"
+                        else->look.label(key)
+                    }
+                    val button=context.label(label,13).fit()
                     button.setOnClickListener{
-                        if(link!=null)open(link.title)
+                        if(key==Knob.LIGHT)open("美白")
+                        else if(link!=null)open(link.title)
                         else {page.key=key;refresh()}
                     }
                     choices[key.name]=button

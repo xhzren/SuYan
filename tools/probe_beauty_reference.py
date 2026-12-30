@@ -62,7 +62,7 @@ def metrics(image, rect):
     return np.array([*rgb, rgb @ [.299, .587, .114], high.std()])
 
 
-def compare(src, output):
+def compare(src, output, skin=False, match_tones=False):
     data = src.read_bytes()
     chart = CHARTS.get(hashlib.sha256(data).hexdigest())
     if not chart:
@@ -79,7 +79,14 @@ def compare(src, output):
         # neutral baseline. Only photometric controls can reuse this pose.
         assert np.array_equal(image, original) and not look.any() and not params["enhance"]
         assert len(eyes) == 8 and not any(styles) and pose[15] > 0
+        if skin:
+            matte = params["skin_masks"][0]
+            if matte is None or matte.complexion[1] <= 0:
+                raise ValueError("No valid complexion measurement")
+            print("Segmented hue and confidence", matte.complexion)
         for panel, code, title in PAIRS[knob]:
+            if knob == 1 and match_tones:
+                params["whiten_tone"] = panel - 1
             reference = align(original, pixels[:h, panel*w:(panel+1)*w].copy())
             for level in ("官网", 0, 25, 50, 75, 100):
                 if level == "官网":
@@ -102,7 +109,7 @@ def compare(src, output):
         if not cv2.imwrite(str(path), original):
             raise OSError("Cannot write temporary panel")
         with patch.object(replay, "paint", side_effect=measure):
-            replay.run(path, Path(directory) / "baseline", None, whiten_only=0)
+            replay.run(path, Path(directory) / "baseline", None, whiten_only=0, skin=skin)
     if len(rows) != len(PAIRS[knob]) * 6 * len(REGIONS[knob]):
         raise RuntimeError("Expected one registered face and one frame")
     with output.open("x", encoding="utf-8", newline="") as file:
@@ -115,6 +122,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--skin", action="store_true", help="Estimate colour from the local skin model")
+    parser.add_argument("--match-tones", action="store_true", help="Pair whitening panels with natural, cool and pink")
     args = parser.parse_args()
     cv2.setNumThreads(2)
-    compare(args.input, args.output)
+    compare(args.input, args.output, args.skin, args.match_tones)
