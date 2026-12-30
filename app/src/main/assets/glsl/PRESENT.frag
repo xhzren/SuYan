@@ -9,12 +9,18 @@ uniform vec4 uDivider; // fraction, visible width, height, dp in surface pixels
 
 uniform sampler2D uFaceMask;
 uniform float uUpscale;
+uniform vec2 uPreviewStep;
 uniform bool uHideGrip;
 float luminance(vec2 p){
     return dot(texture(uFrame,p).rgb,vec3(.299,.587,.114));
 }
 float unit(float x,float b){return max(0.,x+b)-max(0.,-x+b);}
 vec3 enhanced(vec2 p){
+    if(uPreviewStep.x>0.){
+        vec2 d=uPreviewStep, e=vec2(d.x,-d.y);
+        return .25*(texture(uFrame,p+d).rgb+texture(uFrame,p-d).rgb+
+                    texture(uFrame,p+e).rgb+texture(uFrame,p-e).rgb);
+    }
     vec3 src=texture(uFrame,p).rgb;
     if(uUpscale<=0.)return src;
     float weight=texture(uFaceMask,p).g*uUpscale;

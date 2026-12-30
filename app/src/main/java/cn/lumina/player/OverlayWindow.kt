@@ -17,7 +17,8 @@ internal class OverlayWindow(
     private val connect:(CaptureInput,Surface)->Unit,
     private val disconnect:()->Unit,
     private val stop:()->Unit,
-    private val guard:(()->Unit)->Unit
+    private val guard:(()->Unit)->Unit,
+    private val touchStatus:(Boolean)->Unit
 ):OverlaySession {
     private val single=sharing.appOnly
     private val fixed=Build.VERSION.SDK_INT<=28
@@ -33,7 +34,7 @@ internal class OverlayWindow(
     private var safeArea=available()
     private var room=safeArea
     private fun source(w:Int,h:Int,region:Box=Box(0,0,w,h))=
-        CaptureInput(w,h,region,highResolution=Build.VERSION.SDK_INT>=34)
+        CaptureInput(w,h,region,legacy=fixed)
     private var input=source(full.w,full.h)
     private var root:View?=null
     private var selection:RegionPicker?=null
@@ -147,7 +148,7 @@ internal class OverlayWindow(
             debugButton=null;debugPage=null
             film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
         }finally{
-            touch?.close()
+            touch?.let{it.close();touchStatus(false)}
             touch=null;touchEntry=null
             position=null;editing=false
             pausedForPanel=false;resizing=false;revision++
@@ -276,6 +277,7 @@ internal class OverlayWindow(
                 }
                 try{
                     layer.show(video,protection)
+                    touchStatus(true)
                 }catch(e:RuntimeException){
                     preview()
                     chrome(true)

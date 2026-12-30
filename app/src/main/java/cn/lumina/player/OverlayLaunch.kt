@@ -43,11 +43,11 @@ internal class OverlayLaunch(private val host:Activity) {
         }
         list.groupTitle("小窗预览")
         if(app){
-            list.option("expand","框选区域","在单个应用内选择视频区域"){explainApp(Sharing.APP_REGION)}
-            list.option("overlay","直接预览","显示所选应用的完整画面"){explainApp(Sharing.APP)}
+            list.option("expand","框选区域","按原始分辨率截取应用内的视频"){explainApp(Sharing.APP_REGION)}
+            list.option("overlay","直接预览","按原始分辨率处理整个应用画面"){explainApp(Sharing.APP)}
         }
         list.option("split","兼容框选","共享整个屏幕，在选区外预览"){explainDisplay()}
-        if(app)list.option("settings","小窗触控透传","可选 · 全屏时操作原应用"){explainTouch()}
+        if(app)list.option("settings","小窗触控透传","全屏时操作原应用，系统返回可恢复控制栏"){explainTouch()}
         list.noteLine("单指拖动小窗，双指调整窗口大小，轻点可放大预览。长按「美颜」可刷新画面。")
         list.gap(16)
         if(app){

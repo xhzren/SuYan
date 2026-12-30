@@ -116,7 +116,8 @@ class Quad {
 // same decoded frame, landmarks and beauty output. No second video clock.
 internal fun Pass.present(quad:Quad,size:VideoSizePx,window:VideoWindow,mode:Comparison,
                           original:Int,processed:Int,mask:Int,density:Float,
-                          upscale:Float=0f,fill:Boolean=false,export:Boolean=false,inset:Int=0):Crop {
+                          upscale:Float=0f,fill:Boolean=false,export:Boolean=false,inset:Int=0,
+                          preview:Boolean=false):Crop {
     glBindFramebuffer(GL_FRAMEBUFFER,0)
     glClear(GL_COLOR_BUFFER_BIT)
     begin()
@@ -127,6 +128,8 @@ internal fun Pass.present(quad:Quad,size:VideoSizePx,window:VideoWindow,mode:Com
         glViewport(area.left,size.h+inset-area.top-area.height,area.width,area.height)
         sampler("uFrame",0,tex)
         f("uUpscale",weight)
+        val offset=if(preview)area.previewOffset(size.movieW) else 0f
+        v("uPreviewStep",offset/size.movieW,offset/size.movieH)
         glUniform4f(get("uWindow"),area.u,area.v,area.du,area.dv)
         glUniform4f(get("uDivider"),if(mode==Comparison.AXIS)area.split else -1f,
             area.width.toFloat(),area.height.toFloat(),density)

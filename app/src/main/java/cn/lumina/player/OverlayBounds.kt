@@ -32,15 +32,15 @@ internal data class Box(val x:Int,val y:Int,val w:Int,val h:Int) {
 // content. The selected region is sampled in DECODE before face detection.
 internal data class CaptureInput(val width:Int,val height:Int,
                                  val region:Box=Box(0,0,width,height),
-                                 val highResolution:Boolean=false,
+                                 val legacy:Boolean=false,
                                  val fullApp:Boolean=false) {
     init {
         require(region.inside(Box(0,0,width,height)))
-        if(fullApp)require(region==Box(0,0,width,height))
+        if(fullApp)require(!legacy && region==Box(0,0,width,height))
     }
-    // Only small previews and region selection use the bounded sampling sizes.
-    private val ratio=if(fullApp)1f else if(highResolution)minOf(1f,3200f/max(width,height),
-        sqrt(4608000f/width/height)) else min(1f,1440f/max(width,height))
+    // The Android 8/9 CPU reader holds three extra copies. GPU projections
+    // retain source pixels, independently of the current preview window.
+    private val ratio=if(legacy)min(1f,1440f/max(width,height)) else 1f
     val bufferW=max(1,(width*ratio).roundToInt())
     val bufferH=max(1,(height*ratio).roundToInt())
     val videoW=max(1,(region.w*ratio).roundToInt())
@@ -50,6 +50,10 @@ internal data class CaptureInput(val width:Int,val height:Int,
     val du=region.w.toFloat()/width
     val dv=region.h.toFloat()/height
 }
+
+// Only decoded movies and photo trials have the local processing limit.
+internal fun renderScale(width:Int,height:Int,projection:Boolean):Float =
+    if(projection)1f else min(1f,1920f/max(width,height))
 
 // RGBA row stride may include device-specific padding. Round the crop origin
 // separately and keep the last row/column inside the scaled buffer.

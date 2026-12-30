@@ -65,6 +65,9 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val budget=if(memory.isLowRamDevice)40 else (memory.memoryClass/2).coerceIn(48,128)
         val plan=BufferBudget(w,h,appliedDelay,budget)
         check(plan.capacity<=plan.limit)
+        // Real-time previews normally have only one source. A delay can
+        // be enabled at runtime and must unpack into a separate texture.
+        if(previous===raw)previous=Frame(w,h).also{fbos.add(it)}
         return ProjectionDelay(context.assets,quad,plan).also{delay=it}
     }
     private fun bufferError(e:Exception){
@@ -327,16 +330,18 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         fbos.forEach{it.free()};fbos.clear()
         w=width;h=height
         fun frame(x:Int,y:Int,fp:Boolean=false)=Frame(x,y,fp).also{fbos.add(it)}
-        if(inPlace){
+        val projection=capture!=null
+        if(projection){
             val limit=IntArray(1)
             glGetIntegerv(GL_MAX_TEXTURE_SIZE,limit,0)
             check(max(w,h)<=limit[0]){"Shared application exceeds the GPU texture limit"}
         }
         raw=frame(w,h)
-        previous=if(packed)raw else frame(w,h)
-        // Stable sharing keeps both source frames. Only interpolation needs
-        // a second full-size output, and it is never enabled for projection.
-        out=Array(if(inPlace || packed)1 else 2){frame(w,h)}
+        // Small-window playback neither delays by a frame nor interpolates.
+        // Keep one full-size input/output pair until a timed buffer is needed.
+        previous=if(packed || (projection && !inPlace))raw else frame(w,h)
+        out=Array(if(projection || packed)1 else 2){frame(w,h)}
+        shownIdx=0
         val s=min(1f,480f/max(w,h))
         val x=max(4,(w*s).roundToInt());val y=max(4,(h*s).roundToInt())
         small=frame(x,y)
@@ -385,7 +390,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                 paired && shownFaces>0 && !c.interpolate
             val original=if(shownLeft!=null && c.compare)out[1-shownIdx].tex else shownRaw
             present.present(quad,size,window,mode,original,if((c.original || (packed && !c.on)) && paired)shownRaw else out[shownIdx].tex,
-                effect.matte.tex,density,if(superRes)c.amount*.008f else 0f,fillScreen,inset=panelInset)
+                effect.matte.tex,density,if(superRes)c.amount*.008f else 0f,fillScreen,inset=panelInset,preview=capture!=null && !inPlace)
         }
         if(capture!=null)captureCrop=area
         if(debug.active && !debugFailed && paired && !c.original){
@@ -580,7 +585,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         val sx=photo?.width ?: live?.videoW ?: size.first
         val sy=photo?.height ?: live?.videoH ?: size.second
         if(!hasImage || sx<=0 || sy<=0){keepDisplayed();return}
-        val ratio=if(inPlace)1f else min(1f,1920f/max(sx,sy))
+        val ratio=renderScale(sx,sy,live!=null)
         val nw=max(1,(sx*ratio).roundToInt());val nh=max(1,(sy*ratio).roundToInt())
         val changed=nw!=w || nh!=h
         if(changed){resetTracking();resize(nw,nh)}
@@ -629,7 +634,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
                     // the pixels paired with its guide, even after a redraw.
                     pixels.put(scratch.duplicate().apply{rewind()}).rewind()
                 }else{
-                    if(inPlace)decodeVideo(small,live)
+                    if(live!=null && reader==null)decodeVideo(small,live)
                     else {copy.begin(small);copy.sampler("uSrc",0,raw.tex);quad.draw()}
                     small.read(pixels)
                 }
@@ -746,7 +751,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         outputValid=true
         displayed=target
         var middle=false
-        if(!inPlace && moving && c.interpolate && model!=null && !unavailable && playing && speed<=1.05f){
+        if(live==null && moving && c.interpolate && model!=null && !unavailable && playing && speed<=1.05f){
             if(!pairValid || interval !in 27..88){model?.reset();pairValid=false}
             if(interval>=27 || interval<=0){
                 middle=interpolate(clock,input) && pairValid

@@ -63,3 +63,29 @@ draw(screen, "PRESENT", Frame=b, Original=a, Window=(0, 0, 1, 1),
      Divider=(.25, w, h, 1.), HideGrip=0)
 assert np.any(screen.read()[::-1] != clean)
 print("Export divider retains position and omits the drag handle")
+
+# One-pixel bars from a native phone capture. Verify that a small-window
+# draw cannot lower the resolution of a subsequent full-screen draw.
+pw, ph = 1440, 3200
+bars = np.zeros((ph, pw, 3), dtype=np.uint8)
+bars[:, ::4, 0] = 255
+bars[::4, :, 1] = 255
+bars[:, 1::2, 2] = 255
+video, full = Frame(pw, ph), Frame(pw, ph)
+video.upload(bars)
+mini = Frame(pw // 4, ph // 4)
+
+
+def preview(target, step):
+    draw(target, "PRESENT", Frame=video, Original=video, Window=(0, 0, 1, 1),
+         Divider=(-1, target.w, target.h, 1.), PreviewStep=step, Upscale=0.)
+    return target.read()[::-1]
+
+
+# At 4:1, a single bilinear fetch misses every thin blue/green line.
+plain = preview(mini, (0., 0.))
+filtered = preview(mini, (1. / pw, 1. / ph))
+assert plain[:, :, :2].max() < 2
+assert np.abs(filtered.astype(np.int16) - [64, 64, 128]).max() <= 1
+np.testing.assert_array_equal(preview(full, (0., 0.)), bars)
+print("1440x3200 exact full-screen output and 4:1 preview line filtering passed")

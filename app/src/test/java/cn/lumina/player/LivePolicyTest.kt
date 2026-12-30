@@ -13,20 +13,22 @@ class LivePolicyTest {
     }
     @Test fun nativeK70CaptureBeforeCropping(){
         val roi=Box(0,900,1440,810)
-        val input=CaptureInput(1440,3200,roi,true)
+        val input=CaptureInput(1440,3200,roi)
         assertEquals(1440,input.bufferW)
         assertEquals(3200,input.bufferH)
         assertEquals(1440,input.videoW)
         assertEquals(810,input.videoH)
-        assertEquals(3200,CaptureInput(3200,1440,highResolution=true).videoW)
-        assertEquals(1080,CaptureInput(1080,2400,highResolution=true).videoW)
+        assertEquals(3200,CaptureInput(3200,1440).videoW)
+        assertEquals(1080,CaptureInput(1080,2400).videoW)
     }
-    @Test fun limitLargeTasksWithoutStretch(){
+    @Test fun largeTaskPreviewKeepsSourcePixels(){
         for((w,h) in listOf(4600 to 3900,6500 to 2700,3200 to 1440,512 to 512)){
-            val input=CaptureInput(w,h,highResolution=true)
-            assertTrue(input.bufferW*input.bufferH<=4612000)
-            assertTrue(max(input.bufferW,input.bufferH)<=3200)
-            assertTrue(input.bufferW<=w && input.bufferH<=h)
+            val input=CaptureInput(w,h)
+            assertEquals(w,input.bufferW)
+            assertEquals(h,input.bufferH)
+            assertEquals(w,input.videoW)
+            assertEquals(h,input.videoH)
+            assertEquals(1f,renderScale(input.videoW,input.videoH,true),0f)
             assertEquals(w.toDouble()/h,input.bufferW.toDouble()/input.bufferH,.002)
         }
     }

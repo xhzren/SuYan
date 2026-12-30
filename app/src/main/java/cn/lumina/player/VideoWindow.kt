@@ -25,6 +25,12 @@ internal data class VideoWindow(val zoom:Float=1f,val cx:Float=.5f,val cy:Float=
 
 internal data class Crop(val left:Int,val top:Int,val width:Int,val height:Int,
                          val u:Float,val v:Float,val du:Float,val dv:Float,val split:Float) {
+    // Bilinear sampling already covers two adjacent texels. Widen the
+    // footprint only when the small preview spans more than that per pixel.
+    fun previewOffset(movieWidth:Int):Float {
+        val span=movieWidth*du/width
+        return min(span*.25f,max(0f,(span-2f)*.5f))
+    }
     val line get()=left+split*width
     fun nearLine(x:Float,y:Float,radius:Float)=abs(line-x)<=radius && y>=top && y<=top+height
     fun fraction(x:Float)=((x-left)/width).coerceIn(0f,1f)

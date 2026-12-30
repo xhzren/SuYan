@@ -48,8 +48,8 @@ class OverlayBoundsTest {
         assertTrue(cases>1000)
     }
 
-    @Test fun scaledCropUsesAbsoluteDevicePixels(){
-        val target=CaptureInput(1080,2400,Box(270,300,540,1200))
+    @Test fun legacyScaledCropUsesAbsoluteDevicePixels(){
+        val target=CaptureInput(1080,2400,Box(270,300,540,1200),legacy=true)
         assertEquals(648,target.bufferW)
         assertEquals(1440,target.bufferH)
         assertEquals(324,target.videoW)
@@ -60,8 +60,8 @@ class OverlayBoundsTest {
         assertEquals(.5f,target.dv,0f)
     }
 
-    @Test fun wholeTaskFitsWithoutStretchingOrUpscaling(){
-        val a=CaptureInput(1920,1080)
+    @Test fun legacyWholeTaskFitsWithoutStretchingOrUpscaling(){
+        val a=CaptureInput(1920,1080,legacy=true)
         assertEquals(1440,a.videoW)
         assertEquals(810,a.videoH)
         assertEquals(0f,a.u,0f)
@@ -83,7 +83,7 @@ class OverlayBoundsTest {
     }
 
     @Test fun legacyScaledRightBottomIsInsideTheBuffer(){
-        val input=CaptureInput(1080,2400,Box(981,2311,99,89))
+        val input=CaptureInput(1080,2400,Box(981,2311,99,89),legacy=true)
         val source=java.nio.ByteBuffer.allocate(input.bufferW*input.bufferH*4)
         source.put(source.capacity()-1,37)
         val dst=java.nio.ByteBuffer.allocate(input.videoW*input.videoH*4)
