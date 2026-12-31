@@ -144,4 +144,20 @@ class PluginRuntimeTest {
     @Test fun readCapabilityIsNotANavigationTarget() {
         assertThrows(IllegalArgumentException::class.java) { Command.Open(Capability.STATUS) }
     }
+
+    @Test fun translationIsGrantBoundAndKeepsOtherPluginControlsAlive() {
+        val mt = Plugin("mt", "翻译", "", "1", setOf(Capability.TRANSLATE)) { emptyList() }
+        val host = runtime(basic, mt)
+        val (controls, translator) = host.entries
+        host.enable(controls, true)
+        val button = host.page(controls).filterIsInstance<Item.Button>().single()
+        assertNull(host.translation())
+        host.enable(translator, true)
+        store.save("mt", "target", 2)
+        assertEquals(TranslationOptions(TranslationOptions.Mode.BOTH, Command.Language.JAPANESE), host.translation())
+        host.invoke(button)
+        host.enable(translator, false)
+        assertNull(host.translation())
+        assertTrue(runtime(mt.copy(version = "2")).translation() == null)
+    }
 }

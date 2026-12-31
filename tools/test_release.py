@@ -39,6 +39,21 @@ class ReleaseTest(unittest.TestCase):
                     self.assertRaisesRegex(SystemExit, "x86/"):
                 release.verify_speech_files(apk)
 
+    def test_translation_requires_worker_and_does_not_ship_model(self):
+        source = release.ROOT / "app/src/main"
+        with zipfile.ZipFile(self.files[0], "w") as apk:
+            apk.write(source / "assets/licenses/llama.cpp.txt", "assets/licenses/llama.cpp.txt")
+            for path in (source / "assets/licenses/hy-mt").glob("*.txt"):
+                apk.write(path, "assets/licenses/hy-mt/" + path.name)
+            for path in (source / "jniLibs/arm64-v8a").glob("*.so"):
+                apk.write(path, "lib/arm64-v8a/" + path.name)
+            release.verify_translation_files(apk)
+            with patch.object(apk, "namelist", return_value=[n for n in apk.namelist() if "subtitle" not in n]), self.assertRaisesRegex(SystemExit, "libsubtitle_mt"):
+                release.verify_translation_files(apk)
+            apk.writestr("test.gguf", b"")
+            with self.assertRaisesRegex(SystemExit, "禁止"):
+                release.verify_translation_files(apk)
+
     def test_both_assets_must_finish(self):
         self.assertEqual(self.check(self.assets)["assets"], self.assets)
         with self.assertRaises(SystemExit):

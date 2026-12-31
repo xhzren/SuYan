@@ -17,3 +17,12 @@ ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0  app/src/main/a
 d3fe624c66ce68699c801eb6750e985799aa28a91ffa6da80fd3d97a7160b3ef  speech/src/main/jniLibs/x86/libtinyasr_srt.so
 02bc0d099d3259c0f9607d24a753a167c020e291c669bd681834c0532196745c  speech/src/main/jniLibs/x86_64/libtinyasr_srt.so
 f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31  speech/src/main/assets/tinyasr/silero_vad.onnx
+94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d  app/src/main/assets/licenses/llama.cpp.txt
+d10eef95ef8bc18c8a28e16cbe41dc31a337a6353fcfaf0519e8aa2c97baf131  app/src/main/jniLibs/arm64-v8a/libggml-base.so
+3b1bf16fe82f19435623fb5619c535fd0e60cd9fa2bfca6c35d4213613568e81  app/src/main/jniLibs/arm64-v8a/libggml-cpu-android_armv8.0_1.so
+93ed3c75be725c458233f2cad694f63f607e5657e2ea5c4ce204a39b2f828b6c  app/src/main/jniLibs/arm64-v8a/libggml-cpu-android_armv8.2_1.so
+b6b880ce76de458d911f2887b8a7d8f60517f02836a57e3e41de5dae269d4703  app/src/main/jniLibs/arm64-v8a/libggml.so
+467815623b5ff3424b1e1f299832ea27619e1412e3decdb63fb26f2c3a389283  app/src/main/jniLibs/arm64-v8a/libllama.so
+0f125782e6bdec3c34691e026aa3ee0d3268de961dae87dbc2b613466cbd3e0c  app/src/main/jniLibs/arm64-v8a/libsubtitle_mt.so
+6e4fa8e734596daba39b32dbfb297b1fa931c9b560fc8b22f0868168d9f5678e  app/src/main/assets/licenses/hy-mt/License.txt
+570e430d7906b07f0e5827b7044d4830490c44daa239dd9cdeac07ba52e0ba73  app/src/main/assets/licenses/hy-mt/Notice.txt

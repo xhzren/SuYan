@@ -2,7 +2,47 @@
 
 [项目首页](README.md) · [开发路线与进度](ROADMAP.md) · [构建与签名](BUILD.md) · [童真、经典与新版高级](STYLES.md) · [幼态参数](YOUTH.md) · [冻龄参数](FROZEN.md) · [原生参数与手势](NATIVE.md) · [小脸与遮挡测试](SMALL_FACES.md) · [时序与缩放测试](STABILITY.md)
 
-本指南对应 SuYan 仓库中的映柔 0.33.0。内置播放器由 Media3 管理音画和进度。悬浮美颜在本机预览经用户授权的共享画面，音频和播放控制留在原应用。本地缓冲只在内存里临时压缩预览，不改写原文件。播放不会自动保存或上传视频帧，也不会改变其他应用的推流。用户主动导入照片或确认选片、采集和配对时才保存参考图。视频选片还可在本机加密复用临时分析数据。
+本指南对应 SuYan 仓库中的映柔 0.34.0。内置播放器由 Media3 管理音画和进度。悬浮美颜在本机预览经用户授权的共享画面，音频和播放控制留在原应用。本地缓冲只在内存里临时压缩预览，不改写原文件。播放不会自动保存或上传视频帧，也不会改变其他应用的推流。用户主动导入照片或确认选片、采集和配对时才保存参考图。视频选片还可在本机加密复用临时分析数据。
+
+## 0.34.0 离线字幕翻译
+
+版本号 63，基于 `bd04b91`。[操作说明](README.md#离线字幕翻译) · [翻译扩展](PLUGINS.md#字幕翻译扩展) · [构建与依赖](BUILD.md#0340-构建核对)
+
+### 选型测试
+
+首版优先日语转简体中文。使用 [24 句日常对白和 12 句追加样本](translation/native/ja-zh.tsv)，逐句检查主旨、否定、人物和时间。另取 [FLEURS 日语 test](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd) 前 12 个有效样本，对照日语标注、[本项目 TinyASR](speech/cli/README.md#日语字错率回归) 的整句识别和逐条字幕。沿用之前保存的日语识别结果，按相同中文参考评分。样本是朗读和自拟对白，不能代表电影或嘈杂场景。
+
+| 模型 | 24 句对白 | 朗读标注 | 识别整句 | 逐条字幕 |
+| --- | ---: | ---: | ---: | ---: |
+| [OPUS 日中 INT8](https://huggingface.co/guxiangzhuier/opus-mt-ja-zh-ct2-int8/tree/095091cc2a8642db847f8d20359a68ead0723cf6) | 27.45 | 35.11 | 28.15 | 22.47 |
+| [OPUS 字幕微调 INT8](https://huggingface.co/guxiangzhuier/opus-mt-ja-zh-jav-ct2-int8/tree/854ab4cf8c11d2ad7f5b21a2c65399234b204c3b) | 22.76 | 20.13 | 12.45 | 14.09 |
+| [NLLB 600M INT8](https://huggingface.co/skywood/nllb-200-distilled-600M-ct2-int8/tree/e114450981f0bf7792f2d00fe81a4d3c1ce05695) | 13.55 | 28.13 | 23.21 | 17.67 |
+| [HY-MT1.5 1.8B Q4_K_M](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/tree/265b2e615a7dc9b06c435dc878829ad99a512ba2) | 33.40 | 39.93 | 28.46 | 24.66 |
+
+- 表中是单参考 chrF，按录音合并输出后计算 1–6 元字符重合度，β 为 2，忽略空白。越高越接近参考措辞，分值不能解读为准确率。前三项用 CTranslate2 4.9.5 束宽 4，混元用 llama.cpp b13866 的最终本地程序贪心解码。不同量化和解码参数会影响结果。
+- 预设门槛为首组 24 句至少 20 句保留原意。首组 20 句通过，2 句添加细节（第 9、24 句），2 句语义偏移（第 18、20 句）。追加 12 句中 8 句通过，代词指向、今天与今天之前、错过车次、条件句仍会出错。单次人工审阅有主观性，不能推算日常使用的准确率。
+- Linux x86_64、2 个 CPU 线程、模型预热后，首组短句中位耗时 976 毫秒，P90 为 1210 毫秒。独立翻译进程实测峰值常驻内存约 1.14 GiB。关闭额外权重重排，以内存映射读取模型，计算批次上限 64。桌面性能不等于手机性能。
+
+### 字幕时序与降级
+
+- [翻译插件](plugins/translation/) 和 TinyASR 1.1 各自维护授权。插件只声明语言、显示方式与模型页入口。[宿主](app/src/main/java/cn/lumina/player/plugins/CaptionTranslation.kt) 只向翻译进程提供字幕文本，不开放 URI、视频帧或人脸数据。原播放器页面、渲染器、悬浮模块和转写导出逻辑没有改动。功能仅用于内置播放器。
+- [时间轴](speech/src/main/java/cn/lumina/speech/CaptionWindow.kt) 仅在日语模式下尝试合译同一识别窗口内的相邻短句。间隔上限 350 毫秒，合计不超过 64 个字符和 9 秒，句末标点处断开。各片段共享译文，原文和停顿仍以各自时间戳为准。12 条朗读按原分段时间回放，29 条字幕合为 16 个翻译单元。Kotlin 时间轴和翻译会话驱动桌面程序，chrF 从 24.66 提升到 27.17。第 6 段恢复了“不一定需要游艇”的否定含义。第 10 段的地名识别错误仍然影响翻译。此测试将每条独立录音用作一个识别窗口，未模拟跨窗口连续播放。
+- [翻译会话](translation/src/main/kotlin/cn/lumina/translation/TranslationSession.kt) 每次取当前及后续最多 6 组不同短句。按文本缓存最近 96 组，切换语言或片源后清空。拖动替换待处理队列，正在执行的旧句不覆盖新句。关闭 CC、切到后台或离开播放时释放子进程。未启用、同语种或只看原文时不启动进程。准备中、安装缺失、翻译失败和单句超时（35 秒）均保留原文。
+- [模型管理](app/src/main/java/cn/lumina/player/plugins/TranslationModelActivity.kt) 只接受指定版本的官方文件，核对长度与 SHA-256 后原子替换。取消或校验失败时不覆盖已安装文件。未增加系统权限。翻译仅支持 Android 9 及以上 arm64-v8a。模型许可、限制与声明见 [License](app/src/main/assets/licenses/hy-mt/License.txt) 和 [Notice](app/src/main/assets/licenses/hy-mt/Notice.txt)。权重不随源码或 APK 分发。向第三方提供产品时须核对适用地区、许可第 3 条的来源和法定主体披露要求、第 5 条和附录 A。
+
+### 复测与限制
+
+- 在 Linux x86_64，使用同版本的 [llama.cpp b13866](https://github.com/ggml-org/llama.cpp/releases/tag/b13866) 头文件和动态库。将 `INCLUDE` 指向包含 `llama.h` 和 ggml 各头文件的目录，将 `LIBS` 指向包含 CPU 后端的动态库目录，将 `MODEL` 指向在适用许可下取得的 Q4_K_M 文件。前 24 句计算延迟，后 12 句用于额外核对，首条预热不计。字幕文本、参考译文、输出和耗时写到标准输出。
+
+```sh
+gcc -std=c11 -O2 -Wall -Werror translation/native/translate.c -I"$INCLUDE" -L"$LIBS" \
+    -Wl,-rpath-link,"$LIBS" -lllama -lggml -lggml-base -o /tmp/suyan-mt
+python3 tools/check_translation.py /tmp/suyan-mt "$LIBS" "$MODEL"
+```
+
+- 通过桌面 JVM 调用实际 Kotlin 会话和同源 C 程序，验证日译中、英译中、日译英和中译日的双语、仅译文、预读与静音行为。仅日译中做了上面的系统比较。其他语对仅有少量测试或尚未实测。
+- 393 项单元测试与 7 项发布工具测试通过，覆盖授权隔离、日语断句、时钟空隙、任务替换、异常降级、模型校验及取消导入。通过着色器、显示、延迟、采集、调试、图层、美白和小脸回归。检查 6 个 ARM64 文件的 16 KiB 页对齐、依赖以及子程序调用的 26 个引擎符号。执行 `testDebugUnitTest assembleRelease` 成功，逐字节核对 APK 中的语音、翻译程序与许可，未打包 GGUF。
+- 本次没有 ARM64 Android 真机。红米 K70 上的引擎加载、模型下载与导入、首句延迟、温度、耗电、长片及美颜并发帧率仍需验证。语音和翻译都可能落后于播放，未承诺逐句实时。源语言字幕仍可单独使用。
 
 ## 0.33.0 小窗画面对比
 

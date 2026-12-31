@@ -37,6 +37,13 @@ class PluginRuntime(catalog: List<Plugin>, private val store: PluginStore, priva
     fun enabled(entry: Entry) = entry in entries && entry.problem == null &&
         store.grant(entry.plugin.id) == entry.permission
 
+    // Read the translation grant without displacing the active caption controls.
+    fun translation(): TranslationOptions? {
+        val entry = entries.singleOrNull { Capability.TRANSLATE in it.plugin.capabilities && enabled(it) }
+            ?: return null
+        return TranslationOptions.read(store.options(entry.plugin.id))
+    }
+
     fun enable(entry: Entry, value: Boolean) {
         require(entry in entries && entry.problem == null)
         if (entry === active) close()

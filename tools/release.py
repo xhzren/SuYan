@@ -73,6 +73,20 @@ def verify_speech_files(apk):
                 f"TinyASR 资源缺失或内容不符，检查 {name}")
 
 
+def verify_translation_files(apk):
+    source = ROOT / "app/src/main"
+    files = {"assets/licenses/llama.cpp.txt": source / "assets/licenses/llama.cpp.txt"}
+    for doc in ("Notice", "License"):
+        path = f"assets/licenses/hy-mt/{doc}.txt"
+        files[path] = source / path
+    for name in ("libggml.so", "libggml-base.so", "libggml-cpu-android_armv8.0_1.so",
+                 "libggml-cpu-android_armv8.2_1.so", "libllama.so", "libsubtitle_mt.so"):
+        files[f"lib/arm64-v8a/{name}"] = source / "jniLibs/arm64-v8a" / name
+    for name, path in files.items():
+        require(name in apk.namelist() and apk.read(name) == path.read_bytes(), f"翻译引擎文件缺失或不符 {name}")
+    require(not any(n.lower().endswith(".gguf") for n in apk.namelist()), "禁止内嵌翻译模型")
+
+
 def build(offline, commit=None):
     bt = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
     sp.run(["sha256sum", "-c", "SHA256SUMS"], check=True)
@@ -105,6 +119,7 @@ def build(offline, commit=None):
     with zipfile.ZipFile(apk) as z:
         require(z.testzip() is None, "APK ZIP 校验失败")
         verify_speech_files(z)
+        verify_translation_files(z)
         if commit:
             info = z.read("META-INF/version-control-info.textproto").decode()
             require(f'revision: "{commit}"' in info, "APK 内记录的源码提交与 main 不符，请重新构建")

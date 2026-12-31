@@ -13,9 +13,11 @@
 | [场景配方](plugins/recipes/src/main/kotlin/cn/lumina/plugins/SceneRecipes.kt) | 生成近景、室内、远景配方 | plugin-api |
 | [观影快捷栏](plugins/shortcuts/src/main/kotlin/cn/lumina/plugins/ViewingShortcuts.kt) | 按快照显示状态，提供可置顶的入口 | plugin-api |
 | [TinyASR 语音转写](plugins/tinyasr/src/main/kotlin/cn/lumina/plugins/TinyAsr.kt) | 保存语言选择，声明播放器字幕开关，请求打开转写页 | plugin-api |
+| [离线字幕翻译](plugins/translation/) | 声明翻译许可、模型管理入口、显示模式和目标语言 | plugin-api |
+| [translation](translation/) | 校验模型、调度字幕和调用本地翻译进程 | 无 |
 | [speech](speech/src/main/java/cn/lumina/speech/) | 内部转写页、模型管理、音轨解码、离线识别、播放分段识别和字幕导出 | 无 |
 | [plugins](plugins/src/main/kotlin/cn/lumina/plugins/Catalog.kt) | 汇总随包发布的插件 | plugin-api、具体插件 |
-| [app 的插件适配层](app/src/main/java/cn/lumina/player/plugins/) | 页面渲染、持久化、校验、确认、跳转到原有功能 | plugin-host、plugins、speech |
+| [app 的插件适配层](app/src/main/java/cn/lumina/player/plugins/) | 页面渲染、持久化、校验、确认、跳转到原有功能 | plugin-host、plugins、speech、translation |
 
 插件只依赖纯 Kotlin 接口。它拿到一次性的输入快照，并返回一组页面元素。宿主绘制页面并处理用户动作。页面关闭、切换插件或选项改变后，原页面元素即失效。宿主每次执行前再次检查启用状态、页面归属和声明的能力。
 
@@ -33,6 +35,7 @@
 | `ROLES` | `Command.Open(Capability.ROLES)` | 打开原有角色库，由用户选择或移除角色 |
 | `OVERLAY` | `Command.Open(Capability.OVERLAY)` | 打开原有模式选择与系统授权页面，不能静默开始共享 |
 | `BUFFER`、`CAPTURE`、`DEBUG` | `Command.Open(对应能力)` | 打开原有播放缓冲、截图与延迟、调试显示页面 |
+| `TRANSLATE` | `Command.Open(Capability.TRANSLATE)` | 由宿主管理离线翻译模型，并按设置处理内置播放器字幕。插件不能读取字幕或模型文件 |
 | `PLAYER_CAPTIONS` | `Item.PlayerCaptions` | 仅声明字幕开关、语言和选项键。播放器及原始 URI 留在 Android 适配层与识别模块中 |
 | `TRANSCRIBE` | `Command.Transcribe(Command.Language.CHINESE)` | 仅打开指定语言的转写页，用户自行选择模型、媒体和导出位置 |
 
@@ -47,6 +50,12 @@
 - [PluginApplication](app/src/main/java/cn/lumina/player/plugins/PluginApplication.kt) 监听主页面的前后台与布局变化。现有主页面没有会话接口，适配层按类型反射只读访问本应用唯一的 ExoPlayer 字段，定位顶栏和底栏。绑定失败会跳过挂载。播放器和美颜模块不导入插件，不进行字节码注入。
 - [CaptionContribution](app/src/main/java/cn/lumina/player/plugins/CaptionContribution.kt) 只添加和移除插件自己的 CC 按钮、字幕层。它读取当前媒体和播放时钟，不控制进度、播放、倍速或音量。控制栏重建后挂回按钮，旧播放器、旧页面、停用和切后台均清理会话。
 - [PlaybackCaptions](speech/src/main/java/cn/lumina/speech/PlaybackCaptions.kt) 管理单个片源的音轨窗口、识别任务和字幕缓存。插件实现拿不到播放器对象、片源地址、音轨或已识别文字。语言、开关通过插件运行时保存，网络授权只对当前会话有效。
+
+## 字幕翻译扩展
+
+[离线字幕翻译](plugins/translation/src/main/kotlin/cn/lumina/plugins/SubtitleTranslation.kt) 与 TinyASR 分开授权。原有插件无需新增权限。翻译设置使用 `mode`（仅原文、双语、仅译文）和 `target`（与 `Command.Language` 同序）。缺省为双语与简体中文。宿主只在唯一且已授权的 `TRANSLATE` 提供者存在时读取其选项。
+
+[CaptionTranslation](app/src/main/java/cn/lumina/player/plugins/CaptionTranslation.kt) 使用独立的页面会话，调整译文时不改变识别任务、音轨或网络授权。语音模块仅提供当前和后续短句。引擎使用独立进程，只通过标准输入输出传递当次字幕文本。切换语言、停用字幕或退出播放会关闭翻译进程并释放会话缓存。模型需要用户主动安装。播放器、渲染器、悬浮窗和转写导出均不依赖翻译库。
 
 ## 添加一个插件
 

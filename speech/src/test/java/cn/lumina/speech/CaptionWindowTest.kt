@@ -70,4 +70,34 @@ class CaptionWindowTest {
         assertEquals(16000 * 16L, pcm.samples)
         assertEquals(159, ByteBuffer.wrap(out.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).getShort(out.size()-2).toInt())
     }
+
+    @Test fun pretranslationOnlyReceivesCuesOwnedByTheCurrentAndFollowingPart() {
+        val t = CaptionTimeline()
+        val padding = Cue("00:00:12,000 --> 00:00:13,000", "padding")
+        t.complete(t.update(0, 30000)!!, spoken + padding)
+        t.complete(t.update(1000, 30000)!!, listOf(Cue("00:00:00,000 --> 00:00:01,000", "before"),
+            Cue("00:00:02,000 --> 00:00:03,000", "next")))
+        assertEquals(listOf("こんにちは", "next"), t.upcoming(2000))
+        assertEquals(listOf("next"), t.upcoming(3250))
+        assertTrue(t.upcoming(13000).isEmpty())
+        assertTrue(t.upcoming(7200000).isEmpty())
+    }
+
+    @Test fun japaneseFragmentsShareTranslationWithoutChangingTheClockOrJoiningSentences() {
+        val t = CaptionTimeline()
+        val cues = listOf(
+            Cue("00:00:01,520 --> 00:00:04,760", "群島や湖では必ずしもヨット"),
+            Cue("00:00:05,000 --> 00:00:06,440", "は必要ありません。"),
+            Cue("00:00:06,440 --> 00:00:07,440", "次"),
+            Cue("00:00:08,000 --> 00:00:11,000", "最後")
+        )
+        t.complete(t.update(0, 12000)!!, cues)
+        val combined = listOf("群島や湖では必ずしもヨットは必要ありません。", "次", "最後")
+        assertEquals(combined, t.upcoming(1520, true))
+        assertEquals(combined, t.upcoming(5400, true))
+        assertEquals(cues[1].text, t.text(5400))
+        assertEquals("", t.text(4800))
+        assertEquals(cues.map { it.text }, t.upcoming(1520, false))
+        assertEquals(combined.drop(1), t.upcoming(6440, true))
+    }
 }

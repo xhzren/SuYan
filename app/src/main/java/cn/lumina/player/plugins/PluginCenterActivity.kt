@@ -148,6 +148,7 @@ class PluginCenterActivity : Activity() {
             Capability.CAPTURE -> "打开截图与延迟"
             Capability.DEBUG -> "打开调试显示"
             Capability.PLAYER_CAPTIONS -> "为内置播放器添加 CC 开关，开启后由映柔读取当前音轨并在本机显示字幕"
+            Capability.TRANSLATE -> "由映柔在本机翻译播放器字幕，按需下载或导入翻译模型"
             Capability.TRANSCRIBE -> "选择本地音视频进行离线转写，按需下载或导入模型，手动导出字幕"
         } }.ifEmpty { "仅使用插件自己的设置" }
         AlertDialog.Builder(this).setTitle("启用「${entry.plugin.title}」？").setMessage(actions)

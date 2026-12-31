@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.33.0
+# 构建和安装映柔 0.34.0
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.33.0`，版本号为 `62`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.34.0`，版本号为 `63`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.33.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.34.0'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.33.0 使用 62，后续发布请使用大于 62 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.34.0 使用 63，后续发布请使用大于 63 的版本号。
 
-| 配置项 | 0.4.0 至 0.33.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.34.0 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,20 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.34.0 构建核对
+
+版本号 63。普通 Gradle 构建使用仓库中的 ARM64 翻译程序和动态库，无需 NDK、模型或 API 密钥。应用最低版本保持 Android 8，翻译子进程要求 Android 9 和 arm64-v8a。仍需提取原生库，保留清单与 Gradle 的对应设置。安装包不包含 GGUF 权重。
+
+```sh
+sha256sum -c SHA256SUMS
+./gradlew testDebugUnitTest assembleRelease
+python3 -m unittest discover -s tools -p 'test_*.py'
+```
+
+若修改 [C 语言程序](translation/native/translate.c)，在 Linux x86_64 设置 `ANDROID_NDK_HOME` 指向 NDK r29，运行 `python3 tools/build_translation.py`。可传入 `--cache 目录` 复用已校验的归档和头文件。工具使用 [llama.cpp b13866](https://github.com/ggml-org/llama.cpp/releases/tag/b13866) 的 Android arm64 发行包，核对 SHA-256，按需取头文件，裁去调试信息并编译 PIE 程序。保留上游 MIT 许可和 16 KiB 页对齐。修改后检查差异并重新核对 `SHA256SUMS`。正式发布还会逐字节检查 APK 中的 6 个翻译文件及许可，拒绝包含 GGUF 的安装包。
+
+验收时按[操作说明](README.md#离线字幕翻译)分别检查插件停用、缺少模型、错误文件、取消安装、双语切换、切换片源及退出后台。验证翻译进程未持续运行，并在真机复核美颜帧率。详见[版本记录](DEVELOPMENT.md#0340-离线字幕翻译)。
 
 ## 0.33.0 构建核对
 

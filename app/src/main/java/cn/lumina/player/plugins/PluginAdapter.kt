@@ -62,6 +62,7 @@ internal class PluginAdapter(private val activity: Activity) : HostFeatures {
             is Command.Recipe -> confirmRecipe(command)
             is Command.Stream -> promptStream(command.url)
             is Command.Open -> when (command.capability) {
+                Capability.TRANSLATE -> activity.startActivity(Intent(activity, TranslationModelActivity::class.java))
                 Capability.LOCAL -> activity.startActivityForResult(
                     Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or

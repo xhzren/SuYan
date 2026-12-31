@@ -49,6 +49,8 @@ class PlaybackCaptions(
         return timeline.text(position)
     }
 
+    fun upcoming(): List<String> = if (closed) emptyList() else timeline.upcoming(position, joinJapanese = model.code == "ja")
+
     private fun start(window: CaptionWindow) {
         val job = SpeechJob()
         task = job

@@ -4,7 +4,7 @@ const val API_VERSION = 1
 
 /** Stable feature names. STATUS is read-only and never authorizes navigation. */
 enum class Capability {
-    STATUS, BEAUTY, STREAM, LOCAL, PLAYER, ROLES, OVERLAY, BUFFER, CAPTURE, DEBUG, TRANSCRIBE, PLAYER_CAPTIONS
+    STATUS, BEAUTY, STREAM, LOCAL, PLAYER, ROLES, OVERLAY, BUFFER, CAPTURE, DEBUG, TRANSCRIBE, PLAYER_CAPTIONS, TRANSLATE
 }
 
 data class Status(val style: String, val amount: Int, val enabled: Boolean,
@@ -55,3 +55,15 @@ data class Plugin(
     val api: Int = API_VERSION,
     val page: (Inputs) -> List<Item>
 )
+
+/** Translation is opt-in by plugin grant. The extension never receives subtitle text. */
+data class TranslationOptions(val mode: Mode, val target: Command.Language) {
+    enum class Mode(val title: String) { ORIGINAL("仅原文"), BOTH("双语"), TRANSLATED("仅译文") }
+
+    companion object {
+        fun read(values: Map<String, Int>) = TranslationOptions(
+            Mode.entries.getOrNull(values["mode"] ?: Mode.BOTH.ordinal) ?: Mode.ORIGINAL,
+            Command.Language.entries.getOrNull(values["target"] ?: 0) ?: Command.Language.CHINESE
+        )
+    }
+}

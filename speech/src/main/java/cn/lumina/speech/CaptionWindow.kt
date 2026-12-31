@@ -43,6 +43,40 @@ internal class CaptionTimeline {
         return true
     }
 
+    // Never include the context padding twice, or replay expired text after a seek.
+    fun upcoming(ms: Long, joinJapanese: Boolean = false): List<String> {
+        val first = ms.coerceAtLeast(0) / PART_MS
+        val result = ArrayList<String>(6)
+        for (part in first..first + 1) {
+            val cues = parts[part] ?: break
+            val offset = (part * PART_MS - CONTEXT_MS).coerceAtLeast(0)
+            val from = part * PART_MS
+            val until = from + PART_MS
+            var i = 0
+            while (i < cues.size) {
+                val cue = cues[i++]
+                if (offset + cue.endMs <= from) continue
+                if (offset + cue.startMs >= until) break
+                var phrase = cue.text
+                var last = cue
+                // Group by source time, not playhead. Seeking into the second half must
+                // give the same translation. The original cue still owns visibility.
+                while (joinJapanese && i < cues.size && phrase.last() !in "。？！?!．.…」』") {
+                    val next = cues[i]
+                    if (offset + next.startMs >= until || next.startMs - last.endMs > 350 ||
+                        next.endMs - cue.startMs > 9000 || phrase.length + next.text.length > 64) break
+                    phrase += next.text
+                    last = next
+                    i++
+                }
+                if (offset + last.endMs <= ms) continue
+                if (phrase !in result) result.add(phrase)
+                if (result.size == 6) return result
+            }
+        }
+        return result
+    }
+
     // Each side owns its half-open interval. Never append a late result to another seek.
     fun text(ms: Long): String? {
         val part = ms.coerceAtLeast(0) / PART_MS

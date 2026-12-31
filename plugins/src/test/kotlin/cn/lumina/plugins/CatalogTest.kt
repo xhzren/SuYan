@@ -43,4 +43,13 @@ class CatalogTest {
         assertEquals(Capability.ROLES, buttons.first().command.capability)
         assertEquals(1, buttons.count { it.primary })
     }
+
+    @Test fun translationIsAnIndependentPluginAndDoesNotChangeAsrPermissions() {
+        val p = builtIns().single { Capability.TRANSLATE in it.capabilities }
+        assertEquals(setOf(Capability.TRANSLATE), p.capabilities)
+        val page = p.page(Inputs(emptyMap(), emptyList(), null))
+        assertEquals(listOf(1, 0), page.filterIsInstance<Item.Choice>().map { it.selected })
+        assertEquals(Command.Open(Capability.TRANSLATE), page.filterIsInstance<Item.Button>().single().command)
+        assertEquals(TranslationOptions.Mode.ORIGINAL, TranslationOptions.read(mapOf("mode" to -1)).mode)
+    }
 }

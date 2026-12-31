@@ -1,0 +1,4 @@
+Tencent HY is licensed under the Tencent HY Community License Agreement, Copyright © 2025 Tencent. All Rights Reserved. The trademark rights of “Tencent HY” are owned by Tencent or its affiliate.
+
+映柔离线字幕翻译由 xhzren/SuYan 项目提供，在本机运行。腾讯与本项目无关联，未赞助或背书本项目。
+请遵守许可第 5(a)、5(b) 条及附录 A，不得使用模型或输出改进许可范围之外的其他 AI 模型。

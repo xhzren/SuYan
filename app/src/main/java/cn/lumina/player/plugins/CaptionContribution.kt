@@ -29,6 +29,7 @@ internal class CaptionContribution(
     private var track: PlaybackCaptions? = null
     private var dialog: AlertDialog? = null
     private var pending = false
+    private val translation = CaptionTranslation(activity)
     private val button = activity.label("CC", 14, paper, true).apply {
         isFocusable = true
         setOnClickListener { guarded { toggle() } }
@@ -128,6 +129,10 @@ internal class CaptionContribution(
                 }
             }.setNeutralButton("管理模型") { _, _ ->
                 guarded { SpeechActivity.open(activity, item.language.code) }
+            }.apply {
+                if (translation.enabled) setPositiveButton("字幕翻译") { _, _ ->
+                    guarded { translation.menu { if (track != null) translation.start(item.language) } }
+                }
             }.setNegativeButton("取消", null).show()
     }
 
@@ -147,6 +152,7 @@ internal class CaptionContribution(
             stop()
             message(reason)
         }
+        translation.start(language)
         pending = true
         paintButton()
         button.requestLayout()
@@ -163,7 +169,11 @@ internal class CaptionContribution(
                 paintButton()
             }
             val visible = !text.isNullOrBlank()
-            if (visible && line.text != text) line.text = text
+            val rendered = translation.display(text.orEmpty(), captions)
+            if (visible && line.text != rendered) {
+                line.maxLines = if ('\n' in rendered) 5 else 3
+                line.text = rendered
+            }
             strip.visibility = if (visible) View.VISIBLE else View.GONE
             main.postDelayed(this, if (ex.isPlaying) 65L else 180L)
         }
@@ -173,6 +183,7 @@ internal class CaptionContribution(
 
     private fun stop() {
         main.removeCallbacks(tick)
+        translation.stop()
         track?.close()
         track = null
         pending = false
