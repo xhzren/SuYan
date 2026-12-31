@@ -2,7 +2,7 @@ TinyASR and its language models
 https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
 GPL-3.0-or-later with the included additional permission.
 Source for the standalone PCM to SubRip utility and the engine:
-https://github.com/xhzren/SuYan/tree/v0.29.0/speech/cli
+https://github.com/xhzren/SuYan/tree/v0.31.0/speech/cli
 The model training data includes YODAS v3 (ESPnet, CC BY 3.0).
 https://huggingface.co/datasets/espnet/yodas3
 

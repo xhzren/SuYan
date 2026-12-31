@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -19,6 +20,7 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class SpeechActivity : Activity() {
     companion object {
         private const val MEDIA = 101
@@ -41,19 +43,30 @@ class SpeechActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var job: SpeechJob? = null
     private val cues = ArrayList<Cue>()
+    private lateinit var body: LinearLayout
+    private var preview: MediaPreview? = null
+    private var activeCue = -1
     private val rows = object : BaseAdapter() {
         override fun getCount() = cues.size
         override fun getItem(position: Int) = cues[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, old: View?, parent: ViewGroup): View {
             val row = old as? LinearLayout ?: column().apply {
-                pad(0, 10)
+                pad(8, 10)
                 addView(label("", 12, accent))
-                addView(label("", 16).apply { setTextIsSelectable(true) })
+                addView(label("", 16))
             }
             val cue = cues[position]
             (row.getChildAt(0) as TextView).text = cue.timing
             (row.getChildAt(1) as TextView).text = cue.text
+            row.setBackgroundColor(if (position == activeCue) tile else ink)
+            row.setOnClickListener { preview?.seekToCue(position) }
+            row.setOnLongClickListener {
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("字幕", cue.text))
+                Toast.makeText(this@SpeechActivity, "已复制字幕", Toast.LENGTH_SHORT).show()
+                true
+            }
             return row
         }
     }
@@ -117,9 +130,27 @@ class SpeechActivity : Activity() {
             adapter = rows
             divider = null
         }
-        root.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+        body = column()
+        body.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         render(if (model.ready(dir)) "选择一个本地文件。仅识别第一条音轨。" else "先准备语言模型。音频始终留在本机。")
+    }
+
+    private fun layoutPreview() {
+        val panel = preview ?: return
+        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+            resources.configuration.screenWidthDp >= 640
+        body.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        fun params(weight: Float) = if (wide) LinearLayout.LayoutParams(0, -1, weight)
+            else LinearLayout.LayoutParams(-1, 0, weight)
+        panel.layoutParams = params(if (wide) 0.56f else 0.42f)
+        results.layoutParams = params(if (wide) 0.44f else 0.58f)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        layoutPreview()
     }
 
     private fun row(vararg views: View) {
@@ -160,7 +191,7 @@ class SpeechActivity : Activity() {
         if (cues.isNotEmpty() && active == null) {
             row(button("导出 SRT", true) { export(SRT) }, button("导出 TXT") { export(TXT) })
         }
-        header.addView(label(if (cues.isEmpty()) "时间轴" else "时间轴 · ${cues.size} 条", 14, accent))
+        header.addView(label(if (cues.isEmpty()) "时间轴" else "时间轴 · ${cues.size} 条   点击跳转 · 长按复制", 14, accent))
         rows.notifyDataSetChanged()
         results.setSelection(0)
     }
@@ -171,7 +202,7 @@ class SpeechActivity : Activity() {
         }
         AlertDialog.Builder(this).setTitle("TinyASR · GPL-3.0-or-later")
             .setMessage("引擎及模型来源\nhttps://github.com/dkaraush/tinyasr/tree/$REVISION\n\n" +
-                "命令行工具源码与构建说明\nhttps://github.com/xhzren/SuYan/tree/v0.29.0/speech/cli\n\n$license")
+                "命令行工具源码与构建说明\nhttps://github.com/xhzren/SuYan/tree/v0.31.0/speech/cli\n\n$license")
             .setPositiveButton("关闭", null).show()
     }
 
@@ -247,9 +278,21 @@ class SpeechActivity : Activity() {
 
     private fun recognize(uri: Uri) {
         cues.clear()
+        activeCue = -1
+        if (preview == null) {
+            preview = MediaPreview(this, cues) { index ->
+                activeCue = index
+                rows.notifyDataSetChanged()
+            }
+            body.addView(preview, 0)
+            layoutPreview()
+        }
+        preview?.open(uri)
         fileName = "TinyASR-${model.code}-${System.currentTimeMillis()}"
         work("正在载入模型…", "无法完成转写，请检查音轨格式和可用内存") { task ->
+            var durationMs = 0L
             transcribe(applicationContext, model, uri, task, progress = { elapsed, total ->
+                durationMs = total
                 val percent = if (total <= 0) null else minOf(99, (elapsed * 100 / total).toInt())
                 val time = String.format(Locale.ROOT, "%02d:%02d:%02d", elapsed / 3600000,
                     elapsed / 60000 % 60, elapsed / 1000 % 60)
@@ -259,10 +302,15 @@ class SpeechActivity : Activity() {
             }) { cue ->
                 runOnUiThread {
                     if (job === task && !task.cancelled) {
+                        if (model.code == "ja") cues.holdShortCueUntil(cue.startMs)
                         cues.add(cue)
+                        preview?.refresh()
                         rows.notifyDataSetChanged()
                     }
                 }
+            }
+            if (model.code == "ja") runOnUiThread {
+                if (job === task && !task.cancelled) cues.holdShortCueUntil(durationMs)
             }
             null
         }
@@ -288,6 +336,7 @@ class SpeechActivity : Activity() {
             runOnUiThread {
                 if (job === task) {
                     job = null
+                    preview?.completed()
                     render(when {
                         task.cancelled -> "任务已取消"
                         message != null -> message
@@ -301,11 +350,19 @@ class SpeechActivity : Activity() {
 
     override fun onBackPressed() {
         if (job == null && cues.isEmpty()) return finish()
+        preview?.stopPlayback()
         AlertDialog.Builder(this).setTitle("离开转写页？")
             .setMessage("进行中的任务会停止，未导出的结果会清除。")
             .setNegativeButton("留在此页", null).setPositiveButton("离开") { _, _ -> finish() }.show()
     }
+    override fun onPause() {
+        preview?.stopPlayback()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        preview?.dispose()
+        preview = null
         job?.cancel()
         job = null
         worker.shutdownNow()

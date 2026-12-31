@@ -4,7 +4,7 @@ import cn.lumina.plugin.*
 
 fun tinyAsr() = Plugin(
     id = "tinyasr", title = "TinyASR 语音转写", version = "1.0",
-    description = "识别本地音视频中的中文、英语或日语，导出字幕和文本。",
+    description = "识别本地音视频中的中文、英语或日语，边看边校对字幕，导出字幕和文本。",
     capabilities = setOf(Capability.TRANSCRIBE)
 ) { input ->
     val languages = Command.Language.entries

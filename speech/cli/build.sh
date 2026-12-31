@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 tar -xzf tinyasr-source.tar.gz -C "$work"
+patch -s -d "$work" -p1 < japanese-timing.patch
 compile() {
     local flags=()
     if [[ "$target" == armv7-linux-androideabi ]]; then flags+=(-C target-feature=+neon); fi
