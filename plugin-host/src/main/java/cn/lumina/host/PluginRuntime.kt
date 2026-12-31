@@ -64,8 +64,15 @@ class PluginRuntime(catalog: List<Plugin>, private val store: PluginStore, priva
         val result = plugin.page(inputs).toList()
         require(result.size <= 64)
         val keys = mutableSetOf<String>()
+        require(result.count { it is Item.PlayerCaptions } <= 1)
         fun key(value: String) = require(value.matches(Regex("[a-z][a-z0-9_]{0,39}")) && keys.add(value))
         for (item in result) when (item) {
+            is Item.PlayerCaptions -> {
+                require(Capability.PLAYER_CAPTIONS in plugin.capabilities)
+                val choice = result.filterIsInstance<Item.Choice>().single { it.key == item.languageKey }
+                require(choice.items == Command.Language.entries.map { it.title } && choice.selected == item.language.ordinal)
+                key(item.key)
+            }
             is Item.Choice -> {
                 key(item.key)
                 require(item.items.size in 1..20 && item.selected in item.items.indices)
@@ -91,6 +98,7 @@ class PluginRuntime(catalog: List<Plugin>, private val store: PluginStore, priva
     fun change(item: Item, value: Int) {
         val plugin = checkItem(item)
         val key = when (item) {
+            is Item.PlayerCaptions -> item.key.also { require(value in 0..1) }
             is Item.Choice -> item.key.also { require(value in item.items.indices) }
             is Item.Slider -> item.key.also { require(value in item.range) }
             else -> error("不是可调整项")

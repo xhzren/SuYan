@@ -24,11 +24,14 @@ class CatalogTest {
         assertEquals(61, apply.amount)
         assertTrue(scene.page(inputs.copy(styles = emptyList())).none { it is Item.Button })
     }
-    @Test fun tinyAsrRequestsOnlyOneLanguageAndNoOtherReads() {
+    @Test fun tinyAsrSharesItsLanguageAndDefaultsToSubtitlesOff() {
         val plugin = builtIns().single { it.id == "tinyasr" }
-        assertEquals(setOf(Capability.TRANSCRIBE), plugin.capabilities)
+        assertEquals(setOf(Capability.TRANSCRIBE, Capability.PLAYER_CAPTIONS), plugin.capabilities)
         for ((i, lang) in Command.Language.entries.withIndex()) {
             val page = plugin.page(Inputs(mapOf("language" to i), emptyList(), null))
+            assertEquals(Item.PlayerCaptions("captions", lang, false), page.filterIsInstance<Item.PlayerCaptions>().single())
+            val on = plugin.page(Inputs(mapOf("language" to i, "captions" to 1), emptyList(), null))
+            assertEquals(Item.PlayerCaptions("captions", lang, true), on.filterIsInstance<Item.PlayerCaptions>().single())
             assertEquals(Command.Transcribe(lang), page.filterIsInstance<Item.Button>().single().command)
         }
         assertThrows(IllegalArgumentException::class.java) { Command.Open(Capability.TRANSCRIBE) }

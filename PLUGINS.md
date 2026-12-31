@@ -2,7 +2,7 @@
 
 [使用方法](README.md#插件中心) · [主工程构建](BUILD.md) · [验证记录](DEVELOPMENT.md#0280-内置插件中心)
 
-接口版本为 1。映柔只有一个 APK。插件是编译时注册的 Kotlin 库，随主应用一起更新。在「设置 → 插件中心」按插件启用、打开、停用或重置。未进入插件中心时，不创建插件目录，不执行插件页面代码。播放器和悬浮服务均不依赖插件运行时。
+接口版本为 1。映柔只有一个 APK。插件是编译时注册的 Kotlin 库，随主应用一起更新。在「设置 → 插件中心」按插件启用、打开、停用或重置。播放器主体和悬浮服务均不依赖插件运行时。应用级适配层在主页面进入前台时检查授权，仅为已授权的播放扩展创建页面描述。
 
 ## 模块与依赖
 
@@ -12,8 +12,8 @@
 | [plugin-host](plugin-host/src/main/java/cn/lumina/host/PluginRuntime.kt) | 检查声明、启停、页面生命周期、选项范围和操作权限 | plugin-api |
 | [场景配方](plugins/recipes/src/main/kotlin/cn/lumina/plugins/SceneRecipes.kt) | 生成近景、室内、远景配方 | plugin-api |
 | [观影快捷栏](plugins/shortcuts/src/main/kotlin/cn/lumina/plugins/ViewingShortcuts.kt) | 按快照显示状态，提供可置顶的入口 | plugin-api |
-| [TinyASR 语音转写](plugins/tinyasr/src/main/kotlin/cn/lumina/plugins/TinyAsr.kt) | 保存语言选择，请求打开转写页 | plugin-api |
-| [speech](speech/src/main/java/cn/lumina/speech/) | 内部转写页、模型管理、系统选片、音轨解码、离线识别和字幕导出 | 无 |
+| [TinyASR 语音转写](plugins/tinyasr/src/main/kotlin/cn/lumina/plugins/TinyAsr.kt) | 保存语言选择，声明播放器字幕开关，请求打开转写页 | plugin-api |
+| [speech](speech/src/main/java/cn/lumina/speech/) | 内部转写页、模型管理、音轨解码、离线识别、播放分段识别和字幕导出 | 无 |
 | [plugins](plugins/src/main/kotlin/cn/lumina/plugins/Catalog.kt) | 汇总随包发布的插件 | plugin-api、具体插件 |
 | [app 的插件适配层](app/src/main/java/cn/lumina/player/plugins/) | 页面渲染、持久化、校验、确认、跳转到原有功能 | plugin-host、plugins、speech |
 
@@ -33,11 +33,20 @@
 | `ROLES` | `Command.Open(Capability.ROLES)` | 打开原有角色库，由用户选择或移除角色 |
 | `OVERLAY` | `Command.Open(Capability.OVERLAY)` | 打开原有模式选择与系统授权页面，不能静默开始共享 |
 | `BUFFER`、`CAPTURE`、`DEBUG` | `Command.Open(对应能力)` | 打开原有播放缓冲、截图与延迟、调试显示页面 |
+| `PLAYER_CAPTIONS` | `Item.PlayerCaptions` | 仅声明字幕开关、语言和选项键。播放器及原始 URI 留在 Android 适配层与识别模块中 |
 | `TRANSCRIBE` | `Command.Transcribe(Command.Language.CHINESE)` | 仅打开指定语言的转写页，用户自行选择模型、媒体和导出位置 |
 
 转写命令接受 `CHINESE`、`ENGLISH`、`JAPANESE`。禁止使用 `Command.Open` 跳过语言选择。插件只传递语言，无法取得音轨、文件路径、模型或转写文本。[TinyASR 插件](plugins/tinyasr/)仅依赖接口。宿主在 `PluginAdapter` 完成跳转，`:speech` 在转写页独立使用 Media3 预览文件，按同一份字幕时间轴播放和导出。它不依赖主播放器、插件或美颜模块。[预览验证记录](DEVELOPMENT.md#0310-日语识别与字幕预览) · [转写验证记录](DEVELOPMENT.md#0290-tinyasr-语音转写)
 
 美颜单项使用 [Knob](app/src/main/java/cn/lumina/player/Look.kt) 的枚举名和整数百分比。例如 `mapOf("SMOOTH" to 38, "LIGHT" to 22)`。每项按自身最小值、最大值校验，保留基础风格曲线和妆容款式。未启用的妆容款式不能直接设置非零强度。未知枚举、超范围或未知风格都会拒绝整套配方。带单项修改的配方保存为「自定」。保存会覆盖播放器已有的单套设置，取消不会写入。正在运行的悬浮窗保持原状态。
+
+## 播放器字幕扩展
+
+[TinyASR](plugins/tinyasr/src/main/kotlin/cn/lumina/plugins/TinyAsr.kt) 1.1 同时声明 `PLAYER_CAPTIONS` 和 `TRANSCRIBE`。插件版本及权限集参与启用记录的校验，旧版授权不会自动开启新能力。插件传入一项 `Item.PlayerCaptions` 和对应的语言 `Item.Choice`。宿主核对授权、控件归属、语言顺序和 0 或 1 的选项值。该能力不能通过 `Command.Open` 调用。
+
+- [PluginApplication](app/src/main/java/cn/lumina/player/plugins/PluginApplication.kt) 监听主页面的前后台与布局变化。现有主页面没有会话接口，适配层按类型反射只读访问本应用唯一的 ExoPlayer 字段，定位顶栏和底栏。绑定失败会跳过挂载。播放器和美颜模块不导入插件，不进行字节码注入。
+- [CaptionContribution](app/src/main/java/cn/lumina/player/plugins/CaptionContribution.kt) 只添加和移除插件自己的 CC 按钮、字幕层。它读取当前媒体和播放时钟，不控制进度、播放、倍速或音量。控制栏重建后挂回按钮，旧播放器、旧页面、停用和切后台均清理会话。
+- [PlaybackCaptions](speech/src/main/java/cn/lumina/speech/PlaybackCaptions.kt) 管理单个片源的音轨窗口、识别任务和字幕缓存。插件实现拿不到播放器对象、片源地址、音轨或已识别文字。语言、开关通过插件运行时保存，网络授权只对当前会话有效。
 
 ## 添加一个插件
 

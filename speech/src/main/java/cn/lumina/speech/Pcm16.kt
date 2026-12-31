@@ -20,18 +20,13 @@ internal class Pcm16(private val output: OutputStream) {
         samples++
     }
 
-    fun write(pcm: ByteBuffer, hz: Int, channels: Int, encoding: Int, ptsUs: Long) {
+    fun write(pcm: ByteBuffer, hz: Int, channels: Int, encoding: Int, ptsUs: Long,
+              window: CaptionWindow? = null) {
         require(hz in 8000..384000 && channels in 1..32)
         if (rate != hz) {
             phase = 0
             area = 0.0
             rate = hz
-        }
-        // Tolerate codec rounding. Preserve a late track start or a gap in the media timeline.
-        val lag = ptsUs.coerceAtLeast(0) / 1000 * 16 - samples
-        if (lag > 1280) {
-            require(lag <= 16000L * 600)
-            repeat(lag.toInt()) { emit(0) }
         }
         pcm.order(ByteOrder.LITTLE_ENDIAN)
         val width = when (encoding) {
@@ -42,6 +37,21 @@ internal class Pcm16(private val output: OutputStream) {
             else -> error("unsupported PCM")
         }
         require(pcm.remaining() % (width * channels) == 0)
+        val relativeUs = if (window == null) ptsUs else {
+            val stride = width * channels
+            val range = window.cut(ptsUs, hz, pcm.remaining() / stride)
+            if (range.isEmpty()) return
+            val base = pcm.position()
+            pcm.limit(base + (range.last + 1) * stride)
+            pcm.position(base + range.first * stride)
+            ptsUs + range.first * 1_000_000L / hz - window.startUs
+        }
+        // Tolerate codec rounding. Preserve a late track start or a gap in the media timeline.
+        val lag = relativeUs.coerceAtLeast(0) / 1000 * 16 - samples
+        if (lag > 1280) {
+            require(lag <= 16000L * 600)
+            repeat(lag.toInt()) { emit(0) }
+        }
         while (pcm.hasRemaining()) {
             var mono = 0.0
             repeat(channels) {

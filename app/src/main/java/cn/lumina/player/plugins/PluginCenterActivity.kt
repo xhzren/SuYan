@@ -147,6 +147,7 @@ class PluginCenterActivity : Activity() {
             Capability.BUFFER -> "打开播放缓冲"
             Capability.CAPTURE -> "打开截图与延迟"
             Capability.DEBUG -> "打开调试显示"
+            Capability.PLAYER_CAPTIONS -> "为内置播放器添加 CC 开关，开启后由映柔读取当前音轨并在本机显示字幕"
             Capability.TRANSCRIBE -> "选择本地音视频进行离线转写，按需下载或导入模型，手动导出字幕"
         } }.ifEmpty { "仅使用插件自己的设置" }
         AlertDialog.Builder(this).setTitle("启用「${entry.plugin.title}」？").setMessage(actions)
@@ -165,6 +166,15 @@ class PluginCenterActivity : Activity() {
         when (item) {
             is Item.Note -> { list.noteLine(item.text, 14, paper); list.gap(16) }
             is Item.Heading -> list.groupTitle(item.title)
+            is Item.PlayerCaptions -> {
+                list.put(Switch(this).apply {
+                    text = "美颜播放器字幕"
+                    textSize = 16f
+                    setTextColor(paper)
+                    isChecked = item.enabled
+                    setOnCheckedChangeListener { _, on -> change(if (on) 1 else 0) }
+                }, F, 56)
+            }
             is Item.Choice -> list.option("settings", item.title, item.items[item.selected]) {
                 AlertDialog.Builder(this).setTitle(item.title)
                     .setSingleChoiceItems(item.items.toTypedArray(), item.selected) { dialog, index ->

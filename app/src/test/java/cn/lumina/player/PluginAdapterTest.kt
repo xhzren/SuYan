@@ -9,6 +9,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PluginAdapterTest {
+    @Test fun playbackHostCanBindExactlyOneAppOwnedPlayerField() {
+        val field = requireNotNull(PlaybackBinding.field)
+        assertEquals(MainActivity::class.java, field.declaringClass)
+        assertEquals(androidx.media3.exoplayer.ExoPlayer::class.java, field.type)
+        assertFalse(java.lang.reflect.Modifier.isStatic(field.modifiers))
+    }
+
     @Test fun recipeUsesNativeCurveAndDoesNotModifyPreset() {
         val base = Look.looks.getValue("原生")
         val before = base.values()

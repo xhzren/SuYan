@@ -16,6 +16,7 @@ import java.net.URI
 internal class AndroidPluginStore(private val context: Context) : PluginStore {
     private val grants = context.getSharedPreferences("plugins.enabled", Context.MODE_PRIVATE)
     private fun settings(id: String) = context.getSharedPreferences("plugins.options.$id", Context.MODE_PRIVATE)
+    fun hasGrants() = grants.all.isNotEmpty()
     override fun grant(id: String) = grants.getString(id, null)
     override fun grant(id: String, value: String?) = grants.edit().putString(id, value).apply()
     override fun options(id: String) = settings(id).all.mapNotNull { (k, v) ->

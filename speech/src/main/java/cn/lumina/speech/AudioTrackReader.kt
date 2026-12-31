@@ -11,7 +11,7 @@ import java.io.OutputStream
 
 /** Decode one audio track only. No dependency on the app's player or its video pipeline. */
 internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
-                         job: SpeechJob, progress: (Long, Long) -> Unit) {
+                         job: SpeechJob, progress: (Long, Long) -> Unit, window: CaptionWindow? = null) {
     val extractor = MediaExtractor()
     try {
         extractor.setDataSource(context, source, null)
@@ -26,6 +26,11 @@ internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
             val delay = input.getInteger(MediaFormat.KEY_ENCODER_DELAY)
             val corrected = encoderDelaySamples(mime, input.getInteger(MediaFormat.KEY_SAMPLE_RATE), delay)
             if (delay != corrected) input.setInteger(MediaFormat.KEY_ENCODER_DELAY, corrected)
+        }
+        if (window != null && window.startUs > 0L) {
+            extractor.seekTo(window.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            // Priming applies to the beginning of the track only.
+            if (extractor.sampleTime > 0) input.setInteger(MediaFormat.KEY_ENCODER_DELAY, 0)
         }
         val codec = MediaCodec.createDecoderByType(mime)
         val pcm = Pcm16(output)
@@ -44,7 +49,8 @@ internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
                     if (i >= 0) {
                         val buf = requireNotNull(codec.getInputBuffer(i))
                         buf.clear()
-                        val size = extractor.readSampleData(buf, 0)
+                        val size = if (window != null && extractor.sampleTime >= window.endUs) -1
+                            else extractor.readSampleData(buf, 0)
                         if (size < 0) {
                             codec.queueInputBuffer(i, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             sentEnd = true
@@ -68,7 +74,7 @@ internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
                             val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING))
                                 format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
                             pcm.write(data, format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
-                                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding, info.presentationTimeUs)
+                                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding, info.presentationTimeUs, window)
                             if (pcm.samples >= nextUpdate) {
                                 progress(pcm.samples / 16, duration / 1000)
                                 nextUpdate = pcm.samples + 16000
@@ -84,7 +90,7 @@ internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
                     throw SpeechFailure("音轨解码超时，请换用其他文件")
             }
             pcm.finish()
-            if (pcm.samples == 0L) throw SpeechFailure("音轨中没有可解码的数据")
+            if (pcm.samples == 0L && window == null) throw SpeechFailure("音轨中没有可解码的数据")
         } finally {
             codec.release()
         }

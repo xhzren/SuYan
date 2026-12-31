@@ -8,7 +8,8 @@ import java.util.concurrent.FutureTask
 internal class SpeechFailure(message: String) : Exception(message)
 
 internal fun transcribe(context: Context, model: Model, file: Uri, job: SpeechJob,
-                        progress: (Long, Long) -> Unit, onDecoded: () -> Unit, emit: (Cue) -> Unit) {
+                        progress: (Long, Long) -> Unit, onDecoded: () -> Unit,
+                        window: CaptionWindow? = null, emit: (Cue) -> Unit) {
     val dir = File(context.noBackupFilesDir, "tinyasr")
     if (!model.ready(dir)) throw SpeechFailure("请先下载或导入对应的语言模型")
     if (!vad.ready(dir)) {
@@ -33,7 +34,7 @@ internal fun transcribe(context: Context, model: Model, file: Uri, job: SpeechJo
     try {
         Thread(reader, "SubRip reader").start()
         job.check()
-        process.outputStream.buffered(32000).use { decodeAudio(context, file, it, job, progress) }
+        process.outputStream.buffered(32000).use { decodeAudio(context, file, it, job, progress, window) }
         // The decoder may finish well before the recognizer flushes its final segment.
         job.check()
         onDecoded()

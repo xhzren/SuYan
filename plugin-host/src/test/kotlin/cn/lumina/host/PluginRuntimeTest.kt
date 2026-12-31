@@ -119,6 +119,28 @@ class PluginRuntimeTest {
         assertEquals(1, calls.size)
     }
 
+    @Test fun playerExtensionRequiresItsOwnGrantAndLiveOption() {
+        val toggle = Item.PlayerCaptions("captions", Command.Language.JAPANESE, false)
+        val invalid = runtime(basic.copy(page = { listOf(toggle) }))
+        invalid.enable(invalid.entries.single(), true)
+        assertThrows(IllegalArgumentException::class.java) { invalid.page(invalid.entries.single()) }
+        val choice = Item.Choice("语言", "language", Command.Language.entries.map { it.title }, 2)
+        val plugin = basic.copy(capabilities = setOf(Capability.PLAYER_CAPTIONS), page = { listOf(choice, toggle) })
+        val host = runtime(plugin)
+        val entry = host.entries.single()
+        assertFalse(host.enabled(entry))
+        host.enable(entry, true)
+        host.page(entry)
+        assertThrows(IllegalArgumentException::class.java) { host.change(toggle, 2) }
+        host.change(toggle, 1)
+        assertEquals(1, store.options(plugin.id)["captions"])
+        assertThrows(IllegalStateException::class.java) { host.change(toggle, 0) }
+        host.page(entry)
+        host.enable(entry, false)
+        assertThrows(IllegalStateException::class.java) { host.change(toggle, 0) }
+        assertThrows(IllegalArgumentException::class.java) { Command.Open(Capability.PLAYER_CAPTIONS) }
+    }
+
     @Test fun readCapabilityIsNotANavigationTarget() {
         assertThrows(IllegalArgumentException::class.java) { Command.Open(Capability.STATUS) }
     }

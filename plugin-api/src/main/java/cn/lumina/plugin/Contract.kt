@@ -4,7 +4,7 @@ const val API_VERSION = 1
 
 /** Stable feature names. STATUS is read-only and never authorizes navigation. */
 enum class Capability {
-    STATUS, BEAUTY, STREAM, LOCAL, PLAYER, ROLES, OVERLAY, BUFFER, CAPTURE, DEBUG, TRANSCRIBE
+    STATUS, BEAUTY, STREAM, LOCAL, PLAYER, ROLES, OVERLAY, BUFFER, CAPTURE, DEBUG, TRANSCRIBE, PLAYER_CAPTIONS
 }
 
 data class Status(val style: String, val amount: Int, val enabled: Boolean,
@@ -17,7 +17,7 @@ sealed interface Command {
     val capability: Capability
 
     data class Open(override val capability: Capability) : Command {
-        init { require(capability !in setOf(Capability.STATUS, Capability.BEAUTY, Capability.STREAM, Capability.TRANSCRIBE)) }
+        init { require(capability !in setOf(Capability.STATUS, Capability.BEAUTY, Capability.STREAM, Capability.TRANSCRIBE, Capability.PLAYER_CAPTIONS)) }
     }
     /** Null asks the user for a URL in the host. */
     data class Stream(val url: String? = null) : Command {
@@ -38,6 +38,9 @@ sealed interface Command {
 sealed interface Item {
     data class Note(val text: String) : Item
     data class Heading(val title: String) : Item
+    /** A declarative player contribution. The host retains the source and playback clock. */
+    data class PlayerCaptions(val key: String, val language: Command.Language, val enabled: Boolean,
+                              val languageKey: String = "language") : Item
     data class Choice(val title: String, val key: String, val items: List<String>, val selected: Int) : Item
     data class Slider(val title: String, val key: String, val value: Int, val range: IntRange = 0..100) : Item
     data class Button(val title: String, val detail: String, val command: Command, val primary: Boolean = false) : Item
