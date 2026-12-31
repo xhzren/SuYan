@@ -45,6 +45,12 @@ fun <T:View>T.tap(c:Int=0,r:Int=22,stroke:Int=0,action:()->Unit):T {
     setOnClickListener{action()};return this
 }
 fun Context.symbol(name:String,desc:String,tint:Int=paper,n:Int=23)=Symbol(this,name,tint,n).apply{contentDescription=desc}
+internal fun Symbol.showComparison(mode:Comparison){
+    tint=if(mode==Comparison.OFF)paper else accent
+    glyph=if(mode==Comparison.DUAL)"dual" else "split"
+    contentDescription="对比 · ${mode.title}，点按切换到${mode.next().title}"
+}
+
 class Symbol(ctx:Context,name:String,color:Int,private val n:Int):View(ctx) {
     var glyph=name
         set(v){field=v;invalidate()}

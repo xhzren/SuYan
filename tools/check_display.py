@@ -89,3 +89,19 @@ assert plain[:, :, :2].max() < 2
 assert np.abs(filtered.astype(np.int16) - [64, 64, 128]).max() <= 1
 np.testing.assert_array_equal(preview(full, (0., 0.)), bars)
 print("1440x3200 exact full-screen output and 4:1 preview line filtering passed")
+
+# Both sides of a floating axis must downsample identically. A second
+# colour channel identifies the beauty half independently of filtering.
+adjusted = bars.copy()
+adjusted[:, :, 2] = 240
+beauty = Frame(pw, ph)
+beauty.upload(adjusted)
+step = (1. / pw, 1. / ph)
+for split in (.2, .5, .85):
+    draw(mini, "PRESENT", Frame=beauty, Original=video, Window=(0, 0, 1, 1),
+         Divider=(split, mini.w, mini.h, 1.), PreviewStep=step, Upscale=0., HideGrip=0)
+    pair = mini.read()[::-1].astype(np.int16)
+    x = round(split * mini.w)
+    assert np.abs(pair[:, :x-16] - [64, 64, 128]).max() <= 1
+    assert np.abs(pair[:, x+16:] - [64, 64, 240]).max() <= 1
+print("Small preview divider filters both source and beauty at the same footprint")

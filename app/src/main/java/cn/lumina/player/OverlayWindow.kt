@@ -57,6 +57,9 @@ internal class OverlayWindow(
     private var panel:BeautyPanel?=null
     private var header:LinearLayout?=null
     private var fit:TextView?=null
+    private var compare:Symbol?=null
+    private var framing=VideoWindow()
+    private var toolbar:PreviewToolbar?=null
     private var touchEntry:View?=null
     private var touch:PreviewTouchLayer?=null
     private var sizeConfirmed=false
@@ -73,7 +76,6 @@ internal class OverlayWindow(
     private var position:Box?=null
     private var lastPreview:Box?=null
     private var outline:View?=null
-    private var narrow=false
     private var canResume=false
     private var unregisterBack:(()->Unit)?=null
     private val hide=Runnable{if(large && !editing)chrome(false)}
@@ -124,9 +126,10 @@ internal class OverlayWindow(
     private fun move(b:Box,force:Boolean=false){
         val current=root?:return
         if(!force && b==position)return
+        val changedWidth=position?.w!=b.w
         position=b
         wm.updateViewLayout(current,params(b))
-        if(film!=null)fitToolbar(b)
+        if(film!=null && (force || changedWidth))fitToolbar(b)
     }
     private fun detach(){
         clearOutline()
@@ -146,6 +149,7 @@ internal class OverlayWindow(
             film?.onLayerReady=null
             film?.dispose()
             debugButton=null;debugPage=null
+            compare=null;toolbar=null
             film=null;status=null;cover=null;panel=null;expand=null;fit=null;header=null
         }finally{
             touch?.let{it.close();touchStatus(false)}
@@ -175,6 +179,8 @@ internal class OverlayWindow(
 
     private fun closePreview(){
         if(sharing.closePreview()==PreviewExit.STOP){stop();return}
+        controls=controls.copy(comparison=Comparison.OFF)
+        framing=VideoWindow()
         // Cancel this selection only. The compact bar owns the session's ×.
         canResume=false
         lastPreview=null
@@ -184,6 +190,9 @@ internal class OverlayWindow(
 
     private fun compact(){
         if((canResume || !sharing.framed) && film!=null && !large && !editing)lastPreview=position
+        // The small window uses pinch for window sizing, so never restore
+        // a fullscreen video zoom that cannot be undone there.
+        if(large)framing=framing.reset()
         detach()
         large=false;fill=true
         val area=available()
@@ -217,6 +226,7 @@ internal class OverlayWindow(
                     !single && available().dock(region,ctx.dp(10),ctx.dp(210),minDockH)==null->
                         toast("请缩小选区，为预览留出空间")
                     else->{
+                        framing=VideoWindow()
                         input=source(input.width,input.height,region)
                         canResume=true;large=false;lastPreview=null
                         preview()
@@ -244,14 +254,47 @@ internal class OverlayWindow(
         if(!interactive)video.bindSharing(sharing)
         video.captureHidden=!visible
         video.strength=controls
+        video.window=framing
         return video
     }
 
-    private fun touchAllowed()=large && single && visible && sizeConfirmed && !resizing &&
+    private fun touchAllowed()=controls.allowsPreviewTouch && large && single && visible && sizeConfirmed && !resizing &&
         !editing && debugPage==null && recovery==null && OverlayService.active &&
         !ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
 
+    private fun updateWindow(next:VideoWindow){
+        framing=next
+        film?.window=next
+        updateFit()
+    }
+
+    private fun changeMode(next:Controls){
+        controls=next
+        val video=film?:return
+        if(!controls.compare || !framing.enlarged)updateWindow(framing.reset())
+        video.configure(controls)
+        compare?.showComparison(controls.mode)
+        video.fillScreen=previewFill
+        refresh()
+        chrome(true)
+    }
+
+    private fun nextComparison(){
+        changeMode(controls.nextComparison())
+        toast(controls.mode.hint(input.videoW>input.videoH))
+    }
+
+    // Only the current projection notification can reach this path while
+    // Android is delivering gestures to the original app. preview() closes
+    // the touch layer, cancels queued strokes and restores the saved delay.
+    fun compareFromTouch(){
+        if(touch==null || !touchAllowed())return
+        preview()
+        nextComparison()
+    }
+
     private fun enterTouch(){
+        if(!controls.allowsPreviewTouch)return
         val service=PreviewTouchService.connected
         val target=sharing.touchTarget(full,safeArea,input)
         when{
@@ -301,16 +344,16 @@ internal class OverlayWindow(
         status=label
         label.contentDescription="拖动悬浮窗，点击切换原画"
         label.setOnClickListener {
-            controls=controls.copy(on=!controls.on)
-            film?.configure(controls)
-            refresh()
-            chrome(true)
+            changeMode(controls.toggleBeauty())
         }
         line.put(label,0,40,1f)
         fit=ctx.label("完整",13,paper,true).tap{
-            fill=!fill
-            film?.fillScreen=fill && !editing
-            updateFit()
+            if(controls.compare)updateWindow(framing.reset())
+            else{
+                fill=!fill
+                film?.fillScreen=previewFill
+                updateFit()
+            }
             chrome(true)
         }.also{line.put(it,44,40)}
         line.put(ctx.label("美颜",13,ink,true).tap(accent,14){
@@ -323,6 +366,8 @@ internal class OverlayWindow(
             }
         }
         line.put(roleButton(),36,40)
+        compare=line.put(button("split","切换对比模式",::nextComparison),36,40)
+        compare?.showComparison(controls.mode)
         debugButton=line.put(button("settings","设置 · 截图与延迟"){
             if(editing)editor(false)
             if(debugPage!=null)return@button
@@ -353,7 +398,7 @@ internal class OverlayWindow(
         }
         surface.addView(hidden,F,F)
         drag(label,{room},scalable=true){label.performClick()}
-        drag(surface,{room},scalable=true){
+        drag(surface,{room},scalable=true,picture=true){
             when{
                 debugPage!=null->closeDebug()
                 editing->editor(false)
@@ -385,11 +430,9 @@ internal class OverlayWindow(
                 true
             }
         }
-        narrow=false
         refresh()
         val box=previewBox(if(forEditor)null else lastPreview)
         show(body,box)
-        fitToolbar(box)
         presentation()
         if(forEditor)editor(true,keepPreview=true)
     }
@@ -456,6 +499,7 @@ internal class OverlayWindow(
         if(editing)editor(false)
         if(!large)lastPreview=position
         large=!large
+        updateWindow(framing.reset())
         fill=true
         // API 26–28 must not resize a live mirrored SurfaceView. Disconnect
         // and use a new fixed-size surface on the existing virtual display.
@@ -463,17 +507,23 @@ internal class OverlayWindow(
         layoutPreview(force=true)
         presentation()
     }
+    // As in the local player, only stacked dual panes are cropped at
+    // base zoom. Restore the user's single-screen fill choice on exit.
+    private val previewFill get()=large && fill && !editing && !controls.compare
     private fun updateFit(){
         fit?.apply{
-            visibility=if(large && (position?.w?:0)>=ctx.dp(316))View.VISIBLE else View.GONE
-            text=if(fill)"完整" else "铺满"
-            contentDescription=if(fill)"显示完整画面" else "等比铺满"
+            val reset=controls.compare
+            val show=toolbar?.fit==true && (!reset || framing.canReset)
+            visibility=if(show)View.VISIBLE else View.GONE
+            val title=if(reset)"还原" else if(fill)"完整" else "铺满"
+            if(text.toString()!=title)text=title
+            contentDescription=if(reset)"还原对比画面" else if(fill)"显示完整画面" else "等比铺满"
         }
     }
     private fun chrome(show:Boolean){
         root?.removeCallbacks(hide)
         header?.visibility=if(!large || show)View.VISIBLE else View.GONE
-        touchEntry?.visibility=if(show && large && !editing && debugPage==null)View.VISIBLE else View.GONE
+        touchEntry?.visibility=if(show && large && controls.allowsPreviewTouch && !editing && debugPage==null)View.VISIBLE else View.GONE
         if(show && large && !editing)root?.postDelayed(hide,2500)
     }
     private fun presentation(){
@@ -498,9 +548,8 @@ internal class OverlayWindow(
             glyph=if(large)"shrink" else "expand"
             contentDescription=if(large)"返回小窗" else if(single)"全屏" else "净屏"
         }
-        debugButton?.visibility=if(large && (position?.w?:0)>=ctx.dp(260))View.VISIBLE else View.GONE
-        video.fillScreen=large && fill && !editing
-        updateFit()
+        video.fillScreen=previewFill
+        position?.let{fitToolbar(it)}
         chrome(!large || editing)
         unregisterBack?.invoke();unregisterBack=null
         container.isFocusableInTouchMode=immersive
@@ -568,7 +617,7 @@ internal class OverlayWindow(
             visibility=if(open)View.VISIBLE else View.GONE
         }
         film?.panelInset=if(open)height+bottom else 0
-        film?.fillScreen=large && fill && !editing
+        film?.fillScreen=previewFill
         chrome(true)
         if(fixed && !large && !open && lastPreview!=null && position!=lastPreview){preview();return}
         if(fixed || large)return
@@ -602,7 +651,7 @@ internal class OverlayWindow(
                 video.count>0->"✦ "+name
                 else->name
             }
-            val shown=if(narrow)if(on)"开" else "关" else title
+            val shown=if(toolbar?.narrow==true)if(on)"开" else "关" else title
             if(text.toString()!=shown)text=shown
             setTextColor(if(on && video.count>0)accent else dim)
         }
@@ -615,6 +664,7 @@ internal class OverlayWindow(
         val hadCrop=sharing.framed && canResume
         lastPreview=null
         input=source(w,h)
+        updateWindow(framing.reset())
         if(hadCrop){
             canResume=false
             if(picker==null){
@@ -669,18 +719,18 @@ internal class OverlayWindow(
     private fun toast(msg:String)=Toast.makeText(ctx,msg,Toast.LENGTH_SHORT).show()
     private fun fitToolbar(box:Box){
         val line=header?:return
-        val compact=!large && box.w<ctx.dp(242)
-        if(narrow==compact)return
-        narrow=compact
+        val width=if(immersive)safeArea.w else box.w
+        val spec=PreviewToolbar(width,large,ctx::dp)
+        toolbar=spec
+        expand?.visibility=if(spec.expand)View.VISIBLE else View.GONE
+        debugButton?.visibility=if(spec.settings)View.VISIBLE else View.GONE
         for(i in 1 until line.childCount){
             val key=line.getChildAt(i)
-            val width=when{
-                key===fit->continue
-                key is Symbol->if(compact)30 else 36
-                else->if(compact)40 else 48
-            }
-            key.layoutParams=key.layoutParams.apply{this.width=ctx.dp(width)}
+            if(key===fit)continue
+            val target=if(key is Symbol)spec.key else spec.beauty
+            if(key.layoutParams.width!=target)key.layoutParams=key.layoutParams.apply{this.width=target}
         }
+        updateFit()
         refresh()
     }
 
@@ -706,12 +756,15 @@ internal class OverlayWindow(
             outline=view
         }else wm.updateViewLayout(border,lp)
     }
-    private fun drag(view:View,bounds:()->Box,scalable:Boolean=false,click:()->Unit){
+    private fun drag(view:View,bounds:()->Box,scalable:Boolean=false,picture:Boolean=false,click:()->Unit){
         val owner=film
         var initial:CaptureInput?=null
         fun ready()=owner!=null && film===owner && !large && !editing && debugPage==null && !resizing
         fun current()=ready() && initial===input
-        view.setOnTouchListener(WindowDrag(ViewConfiguration.get(ctx).scaledTouchSlop,
+        fun size()=input.previewSize(view.width,view.height,owner?.panelInset?:0,controls.mode)
+        fun comparing()=picture && owner!=null && film===owner && visible && controls.compare &&
+            debugPage==null && recovery==null && !resizing
+        val windowDrag=WindowDrag(ViewConfiguration.get(ctx).scaledTouchSlop,
             {position},bounds,
             {box->if(!large)guard{move(box)}},
             {box,pair->if(scalable && ready()){
@@ -725,6 +778,31 @@ internal class OverlayWindow(
                     view.post{if(current())guard{lastPreview=box;preview()}}
                 }
             }},
-            {guard(click)}))
+            {x,y->
+                if(large || !comparing())null
+                else size().previewDrag(controls.mode,framing,x,y,ctx.dp(24).toFloat())?.let{drag->
+                    val start=input
+                    val mode=controls.mode
+                    {px:Float,py:Float->
+                        if(comparing() && !large && start===input && mode==controls.mode)updateWindow(drag(px,py))
+                    }
+                }
+            },
+            {guard(click)})
+        if(!picture || owner==null){
+            view.setOnTouchListener(windowDrag)
+            return
+        }
+        val fullDrag=VideoGestures(view,::size,{framing},::updateWindow,
+            {controls.mode==Comparison.AXIS},
+            {if(large && comparing())guard(click)},
+            {if(large && comparing())updateWindow(framing.reset())},
+            {held->if(film===owner && controls.compare)owner.configure(controls.copy(original=held))})
+        // Never send the tail of a gesture to a different recognizer.
+        var handler:View.OnTouchListener=windowDrag
+        view.setOnTouchListener{v,e->
+            if(e.actionMasked==MotionEvent.ACTION_DOWN)handler=if(large && comparing())fullDrag else windowDrag
+            handler.onTouch(v,e)
+        }
     }
 }

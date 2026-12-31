@@ -15,12 +15,15 @@ float luminance(vec2 p){
     return dot(texture(uFrame,p).rgb,vec3(.299,.587,.114));
 }
 float unit(float x,float b){return max(0.,x+b)-max(0.,-x+b);}
+// The axis halves must have the same sampling footprint when a full
+// resolution projection is reduced into a small preview.
+vec3 preview(sampler2D frame,vec2 p){
+    vec2 d=uPreviewStep, e=vec2(d.x,-d.y);
+    return .25*(texture(frame,p+d).rgb+texture(frame,p-d).rgb+
+                texture(frame,p+e).rgb+texture(frame,p-e).rgb);
+}
 vec3 enhanced(vec2 p){
-    if(uPreviewStep.x>0.){
-        vec2 d=uPreviewStep, e=vec2(d.x,-d.y);
-        return .25*(texture(uFrame,p+d).rgb+texture(uFrame,p-d).rgb+
-                    texture(uFrame,p+e).rgb+texture(uFrame,p-e).rgb);
-    }
+    if(uPreviewStep.x>0.)return preview(uFrame,p);
     vec3 src=texture(uFrame,p).rgb;
     if(uUpscale<=0.)return src;
     float weight=texture(uFaceMask,p).g*uUpscale;
@@ -48,7 +51,9 @@ void main() {
     vec2 uv=uWindow.xy+pos*uWindow.zw;
     float split=uDivider.x;
     if(split<0.){ color=vec4(enhanced(uv),1.); return; }
-    vec3 c=pos.x<split ? texture(uOriginal,uv).rgb : enhanced(uv);
+    vec3 c;
+    if(pos.x<split)c=uPreviewStep.x>0. ? preview(uOriginal,uv) : texture(uOriginal,uv).rgb;
+    else c=enhanced(uv);
     float dx=(pos.x-split)*uDivider.y;
     float dp=uDivider.w;
     // One thin screen-space rule and a small two-way grip below the centre.

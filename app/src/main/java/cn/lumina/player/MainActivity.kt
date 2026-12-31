@@ -645,19 +645,14 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
         top.put(symbol("back","返回首页").tap{leave()},46,46)
         val name=top.put(label(titleText,15,paper,true).apply{gravity=Gravity.CENTER_VERTICAL},0,44,1f)
         val status=top.put(label("",12,accent,true).apply{setPadding(dp(11),0,dp(11),0)},W,32)
-        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.copy(on=!settings.on,comparison=Comparison.OFF));remember();checkBuffer();schedule()}}
+        status.tap(0x8829213b.toInt(),17){if(film!=null){adjust(settings.toggleBeauty());remember();checkBuffer();schedule()}}
         top.gap(4)
         if(film!=null)top.put(symbol("settings","设置，播放缓冲、截图与延迟、调试显示",paper,20).tap{debugSettings()},40,44)
         val roleKey=top.put(symbol("role","选择美颜角色").tap{roles()},40,44)
         val compare=top.put(symbol("split","切换对比模式").tap{
             if(film==null){toast("兼容播放模式");return@tap}
-            val mode=settings.mode.next()
-            adjust(settings.copy(on=true,comparison=mode));remember();checkBuffer();schedule()
-            toast(when(mode){
-                Comparison.OFF->"已关闭对比"
-                Comparison.DUAL->if(movieSize.first>movieSize.second)"双屏 · 上原片，下美颜，拖动画面调整位置" else "双屏 · 左原片，右美颜"
-                Comparison.AXIS->"水平轴 · 左原片，右美颜，拖动白线调整"
-            })
+            adjust(settings.nextComparison());remember();checkBuffer();schedule()
+            toast(settings.mode.hint(movieSize.first>movieSize.second))
         },44,44)
         val transport=row()
         val play=transport.put(symbol("play","播放或暂停",paper,24).tap{toggle()},42,46)
@@ -808,9 +803,7 @@ AndroidX Media3、MediaPipe、LiteRT 使用 Apache 2.0 许可。美颜着色器�
                 settings.motion && film?.boosting==true -> "补帧 +"
                 else -> "补帧"
             }
-            compare.tint=if(settings.compare)accent else paper
-            compare.glyph=if(settings.mode==Comparison.DUAL)"dual" else "split"
-            compare.contentDescription="对比 · ${settings.mode.title}，点按切换到${settings.mode.next().title}"
+            compare.showComparison(settings.mode)
             val role=RoleStore.book?.current
             roleKey.tint=if(role!=null)accent else paper
             roleKey.contentDescription=role?.let{"仅美颜 "+it.name}?:"选择美颜角色"

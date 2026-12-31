@@ -187,6 +187,11 @@ data class Look(
 enum class Comparison(val title:String) {
     OFF("关闭"), DUAL("双屏"), AXIS("水平轴");
     fun next()=when(this){ OFF->DUAL; DUAL->AXIS; AXIS->OFF }
+    fun hint(wide:Boolean)=when(this){
+        OFF->"已关闭对比"
+        DUAL->if(wide)"双屏 · 上原片，下美颜，拖动画面调整位置" else "双屏 · 左原片，右美颜"
+        AXIS->"水平轴 · 左原片，右美颜，拖动白线调整"
+    }
 }
 
 data class Controls(val look:Look,val on:Boolean=true,val comparison:Comparison=Comparison.OFF,
@@ -194,5 +199,7 @@ data class Controls(val look:Look,val on:Boolean=true,val comparison:Comparison=
     val effective=look.scaled(amount)
     val mode get()=if(on && !original)comparison else Comparison.OFF
     val compare get()=mode!=Comparison.OFF
+    fun nextComparison()=copy(on=true,comparison=mode.next(),original=false)
+    fun toggleBeauty()=copy(on=!on,comparison=Comparison.OFF,original=false)
     val interpolate get()=motion && !compare && !original
 }

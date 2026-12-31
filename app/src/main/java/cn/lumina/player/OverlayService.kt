@@ -33,6 +33,7 @@ class OverlayService:Service() {
                 field=value
                 observers.toList().forEach{it()}
             }
+        private const val COMPARE="cn.lumina.player.COMPARE_PROJECTION"
         private const val STOP="cn.lumina.player.STOP_PROJECTION"
         private const val CHANNEL="floating_beauty"
     }
@@ -43,6 +44,8 @@ class OverlayService:Service() {
     private var listening=false
     private var stopping=false
     private lateinit var notification:Notification.Builder
+    private lateinit var stopAction:Notification.Action
+    private var compareIntent:PendingIntent?=null
     private val lock=object:BroadcastReceiver(){
         override fun onReceive(context:Context,intent:Intent){if(intent.action==Intent.ACTION_SCREEN_OFF)end()}
     }
@@ -66,6 +69,11 @@ class OverlayService:Service() {
     override fun onBind(intent:Intent?)=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(intent?.action==STOP || intent==null){end();return START_NOT_STICKY}
+        if(intent.action==COMPARE){
+            if(!stopping && compareIntent!=null)guard{(overlay as? OverlayWindow)?.compareFromTouch()}
+            if(projection==null)stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if(stopping || projection!=null)return START_NOT_STICKY
         val grant=intent.getParcelableExtra<Intent>("grant")
         if(grant==null || !Settings.canDrawOverlays(this)){end();return START_NOT_STICKY}
@@ -101,19 +109,29 @@ class OverlayService:Service() {
         nm.createNotificationChannel(NotificationChannel(CHANNEL,"悬浮美颜",NotificationManager.IMPORTANCE_LOW))
         val stop=PendingIntent.getService(this,0,Intent(this,OverlayService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        stopAction=Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"停止共享",stop).build()
         notification=Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_projection)
             .setContentTitle("映柔 · 悬浮美颜")
             .setContentText(if(single)"正在处理共享画面，点此停止" else "正在共享整个屏幕，点此停止")
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(stop)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"停止共享",stop).build())
+            .addAction(stopAction)
             .apply{if(Build.VERSION.SDK_INT>=31)setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)}
         if(Build.VERSION.SDK_INT>=29)startForeground(71,notification.build(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(71,notification.build())
     }
 
     private fun touchStatus(enabled:Boolean){
+        compareIntent?.cancel()
+        compareIntent=null
         if(stopping || !active)return
+        if(enabled){
+            val pending=PendingIntent.getService(this,1,Intent(this,OverlayService::class.java).setAction(COMPARE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
+            compareIntent=pending
+            val compare=Notification.Action.Builder(android.R.drawable.ic_menu_view,"开启对比",pending).build()
+            notification.setActions(compare,stopAction)
+        }else notification.setActions(stopAction)
         val text=if(enabled)"触控透传中，使用系统返回可恢复控制栏" else "正在处理共享画面，点此停止"
         val notice=notification.setContentText(text).build()
         val manager=getSystemService(NotificationManager::class.java)

@@ -14,11 +14,13 @@ internal class WindowDrag(
     private val startPinch:(Box,FingerPair)->PreviewPinch?,
     private val resize:(Box)->Unit,
     private val finish:(Box?)->Unit,
+    private val startContent:(Float,Float)->((Float,Float)->Unit)?,
     private val click:()->Unit
 ):View.OnTouchListener{
     private var downX=0f
     private var downY=0f
     private var original:Box?=null
+    private var content:((Float,Float)->Unit)?=null
     private var moved=false
     private var multi=false
     private var pinch:PreviewPinch?=null
@@ -33,14 +35,17 @@ internal class WindowDrag(
         if(pinch!=null)finish(if(cancel)null else target)
         pinch=null
         target=null
+        content=null
         original=null
     }
     override fun onTouch(view:View,e:MotionEvent):Boolean{
         when(e.actionMasked){
             MotionEvent.ACTION_DOWN->{
                 downX=e.rawX;downY=e.rawY;original=position();moved=false;multi=false
+                content=startContent(e.x,e.y)
             }
             MotionEvent.ACTION_POINTER_DOWN->{
+                content=null
                 if(!multi && e.pointerCount==2){
                     val pair=pair(e)
                     if(pair.span>slop)pinch=position()?.let{startPinch(it,pair)}
@@ -55,13 +60,19 @@ internal class WindowDrag(
             }else{
                 val dx=e.rawX-downX;val dy=e.rawY-downY
                 if(abs(dx)>slop || abs(dy)>slop)moved=true
-                if(moved)original?.let{b->
+                if(moved && content!=null)content?.invoke(e.x,e.y)
+                else if(moved)original?.let{b->
                     move(bounds().place(b.w,b.h,b.x+dx.roundToInt(),b.y+dy.roundToInt()))
                 }
             }
             MotionEvent.ACTION_POINTER_UP->end(false)
             MotionEvent.ACTION_UP->{
-                if(original!=null && !multi && !moved)click()
+                if(original!=null && !multi){
+                    // A fast swipe may end without an intermediate MOVE.
+                    if(content!=null && (moved || abs(e.rawX-downX)>slop || abs(e.rawY-downY)>slop))
+                        content?.invoke(e.x,e.y)
+                    else if(!moved)click()
+                }
                 end(false)
             }
             MotionEvent.ACTION_CANCEL->end(true)

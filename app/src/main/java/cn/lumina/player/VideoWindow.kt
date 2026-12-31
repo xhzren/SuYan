@@ -34,6 +34,7 @@ internal data class Crop(val left:Int,val top:Int,val width:Int,val height:Int,
     val line get()=left+split*width
     fun nearLine(x:Float,y:Float,radius:Float)=abs(line-x)<=radius && y>=top && y<=top+height
     fun fraction(x:Float)=((x-left)/width).coerceIn(0f,1f)
+    fun dragSplit(x:Float,offset:Float)=fraction(if(x<=left || x>=left+width)x else x-offset)
     fun sourceX(x:Float)=u+(x-left)*du/width
     fun sourceY(y:Float)=v+(y-top)*dv/height
 }

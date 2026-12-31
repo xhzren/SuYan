@@ -48,7 +48,7 @@ internal class OverlayLaunch(private val host:Activity) {
         }
         list.option("split","兼容框选","共享整个屏幕，在选区外预览"){explainDisplay()}
         if(app)list.option("settings","小窗触控透传","全屏时操作原应用，系统返回可恢复控制栏"){explainTouch()}
-        list.noteLine("单指拖动小窗，双指调整窗口大小，轻点可放大预览。长按「美颜」可刷新画面。")
+        list.noteLine("点人像旁的对比图标，依次切换双屏、水平轴和关闭。对比时自动停止触控透传。拖动风格名移动小窗，双指调整大小，轻点画面放大。长按「美颜」可刷新画面。")
         list.gap(16)
         if(app){
             list.groupTitle("高级")
