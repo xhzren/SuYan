@@ -256,6 +256,7 @@ class FaceMesh(requireFace:Boolean=false) {
     // Centre, half extents and strength in the displayed sample's coordinates.
     val otherFace=FloatArray(5)
     // The display pass reads these on the GL thread, using only [0, nf).
+    @get:JvmName("getVisibleTracks") // Keep the desktop replay independent of the build variant.
     internal val visibleTracks=arrayOfNulls<Track>(2)
     internal val eyeLoops=arrayOf(intArrayOf(33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246),intArrayOf(362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398))
     internal val brows=arrayOf(intArrayOf(70,63,105,66,107,55,65,52,53,46),intArrayOf(300,293,334,296,336,285,295,282,283,276))

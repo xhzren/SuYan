@@ -65,6 +65,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
     private val decode=Pass(ctx.assets,"DECODE")
     private val present=Pass(ctx.assets,"PRESENT")
     private val copy=Pass(ctx.assets,"COPY_FRAG")
+    private val whitening=WhiteningMotion()
     private val face=FaceMesh().apply{enhancements=plan.flags}
     private val effect=BeautyPass(ctx.assets,quad,copy,face).apply{
         resize(small.w,small.h,::Frame)
@@ -124,7 +125,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
         if(stage==null){
             val skin=analyzer.roles.matteFor(data.match?.token,time)?:face.visibleTracks[0]?.slot?.at(time)
             val extra=face.visibleTracks[1]?.slot?.at(time)
-            draw(raw,c,valid,skin,extra,time)
+            draw(raw,c,valid,skin,extra,data)
             commit(ptsUs)
             return
         }
@@ -154,7 +155,7 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
         }){masks->
             checkExport()
             priorTones=masks
-            draw(raw,c,valid,masks[0],masks[1],time)
+            draw(raw,c,valid,masks[0],masks[1],data)
             commit(ptsUs)
         }
         current=checkNotNull(spare)
@@ -163,8 +164,16 @@ internal class ExportRender(ctx:Context,private val plan:ExportPlan,private val 
 
     fun finishPending(){stage?.finish()}
 
-    private fun draw(raw:Frame,c:Controls,valid:Boolean,skin:SkinMatte?,extra:SkinMatte?,time:Long){
-        effect.paint(processed,c,valid,raw,skin.forRender(time,exact),extra.forRender(time,exact),time)
+    private fun draw(raw:Frame,c:Controls,valid:Boolean,skin:SkinMatte?,extra:SkinMatte?,data:Sample){
+        // A subsequent decode may already have advanced shot. The pending
+        // frame owns its sample, presentation time and complexion hints.
+        val time=data.time
+        val primary=skin.forRender(time,exact)
+        val secondary=extra.forRender(time,exact)
+        val white=if(c.on && c.effective.light>0f)
+            whitening.frame(data,time,data.guide,face,valid,primary.whiteHint(time),secondary.whiteHint(time))
+        else {whitening.reset();null}
+        effect.paint(processed,c,valid,raw,primary,secondary,time,white=white)
         present.present(quad,size,plan.window,c.mode,raw.tex,processed.tex,effect.matte.tex,
             max(1f,min(size.w,size.h)/540f),export=true)
         check(glGetError()==GL_NO_ERROR)

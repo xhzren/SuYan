@@ -79,6 +79,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
     private val pending=AtomicBoolean()
     private val transform=FloatArray(16)
     private val face=FaceMesh(requireFace=inPlace)
+    private val whitening=WhiteningMotion()
     private lateinit var finder:Portrait
     private var oes=0
     @Volatile private var st:SurfaceTexture?=null
@@ -416,6 +417,7 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         try{render()}catch(e:Throwable){fail(e)}
     }
     private fun resetTracking(){
+        whitening.reset()
         clearDelay()
         bufferFailed=false
         sampleRate.reset()
@@ -726,6 +728,11 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
         if(moving && out.size>1)shownIdx=1-shownIdx
         // Resolve masks after track sorting, not in detector output order.
         val skin=roleSkin?:general(0)
+        val extra=general(1)
+        // Share the same clock and colour hints between the two sides.
+        val white=if(data!=null && photo==null && c.on && (adjusted.effective.light>0f || left!=null))
+            whitening.frame(data,target,targetGuide,face,valid,skin.whiteHint(target),extra.whiteHint(target))
+        else {whitening.reset();null}
         shownLeft=left
         if(left!=null){
             // Interpolation is off in the editor. Use its spare output for
@@ -734,10 +741,10 @@ class Film(context:Context, private val attach:(Surface)->Unit, private val noti
             val other=if(pose==null)left else book?.current?.personalize(left,pose)?:left
             val before=c.copy(look=other)
             if(valid)face.setStrengths(before.effective)
-            effect.paint(out[1-shownIdx],before,valid,input,skin,null,target)
+            effect.paint(out[1-shownIdx],before,valid,input,skin,null,target,white=white)
             if(valid)face.setStrengths(adjusted.effective)
         }
-        effect.paint(out[shownIdx],adjusted,valid,input,skin,general(1),target,debug.graphics)
+        effect.paint(out[shownIdx],adjusted,valid,input,skin,extra,target,debug.graphics,white)
         // GL thread elapsed time through submission of the beauty pass.
         // Do not force a GPU flush, or include interpolation and the HUD.
         if(timing && moving){

@@ -84,3 +84,29 @@ np.testing.assert_array_equal(render(ochre, skin=(mask, mask2)), fixed)
 np.testing.assert_array_equal(render(ochre, skin=(mask2, mask)), fixed)
 np.testing.assert_array_equal(render(ochre, 3, skin=(mask,)), render(ochre, 3))
 print("Different hue, second reference, face order and legacy isolation passed")
+
+# A verified patch may run colour without a mesh. On fresh zero-face
+# frames and on disabling the effect the output must still be the input.
+def colour(src, code, baseline=False):
+    return replay.white_pass(src, 1., code, (0.,)*4, (0., 0., 1., 1.), (0.,)*5,
+                             valid=False, baseline=baseline)
+
+
+rng = np.random.default_rng(12)
+frames = [(np.array([85, 107, 124]) + rng.integers(-1, 2, field.shape)).astype(np.uint8)
+          for _ in range(2)]
+for code in range(4):
+    np.testing.assert_array_equal(colour(grid, code), render(grid, code))
+    np.testing.assert_array_equal(render(grid, code, valid=False), grid)
+    np.testing.assert_array_equal(render(grid, code, 0), grid)
+    def changes(before):
+        a, b = [colour(src, code, before).astype(int) - src for src in frames]
+        return np.abs(b-a).mean(), a.mean()
+    old, original = changes(True)
+    new, current = changes(False)
+    assert abs(original-current) < .25 and current > 1., (original, current)
+    if code == 3:
+        np.testing.assert_array_equal(colour(grid, code), colour(grid, code, True))
+    else:
+        assert new < old*.75, (code, old, new)
+print("Verified colour, stable strength, noise rejection and history-free bypass passed")

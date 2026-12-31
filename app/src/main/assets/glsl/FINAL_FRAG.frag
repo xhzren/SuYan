@@ -8,6 +8,7 @@ out vec4 o;
 uniform sampler2D uSrc, uMean, uAB, uMask, uFine, uSupport, uWarm;
 uniform vec4 uContent;
 uniform sampler2D uWhitenLut;
+uniform float uChromaMix;
 uniform int uWhitenTone; // 0 natural, 1 cool, 2 pink, 3 original
 uniform vec4 uComplexion; // warm hue and confidence, one pair per track
 uniform vec4 uOcclusion[2]; // broad, time-filtered left/right cheek, chin, forehead
@@ -18,7 +19,7 @@ uniform vec4 uOtherFace; // non-selected face centre and half extents in source 
 uniform float uOtherWeight;
 uniform vec2 uSrcSize, uOutTexel;
 uniform float uSmooth, uLip, uWhiten, uRuddy, uSharpen;
-uniform bool uExtended, uWhiteningOnly;
+uniform bool uExtended, uWhiteningOnly, uVerifiedPatch;
 uniform int uEnhance;
 uniform vec4 uAdaptive[4]; // shape gains, then pose and mouth aperture
 uniform vec4 uLowerFace[2]; // lateral cheek centre, jaw centre, jaw half-span, chin
@@ -55,30 +56,42 @@ float complexionWeight(float hue){
 // The response is the product of a local chroma weight, a low frequency
 // colour field and three tone curves. No tracked outline in this calculation.
 vec3 whitening(vec3 c, vec2 uv) {
-    if(uWhiten<=0.)return vec3(0.);
-    float rg=c.r-c.g, gb=c.g-c.b;
-    float warmth=c.r-c.b-.17*(c.r-.41);
+    if(uWhiten<=0. || c.r<=c.b)return vec3(0.);
+    float y=luma(c);
+    vec3 ring=c;
+    if(y<.42 || uChromaMix>0.){
+        vec2 d=1.5*uOutTexel;
+        ring=.25*(texture(uSrc,uv+d).rgb+texture(uSrc,uv-d).rgb
+                 +texture(uSrc,uv+vec2(d.x,-d.y)).rgb+texture(uSrc,uv+vec2(-d.x,d.y)).rgb);
+    }
+    // Estimate only the colour weight from nearby similar pixels. Keep
+    // the central luminance, LUT input and output detail at full resolution.
+    vec3 sampleColor=c;
+    if(uChromaMix>0.){
+        vec3 delta=ring-c;
+        float similarity=1.-smoothstep(.025,.105,max(max(abs(delta.r),abs(delta.g)),abs(delta.b)));
+        sampleColor+=uChromaMix*similarity*(delta-luma(delta));
+    }
+    float rg=sampleColor.r-sampleColor.g, gb=sampleColor.g-sampleColor.b;
+    float span=sampleColor.r-sampleColor.b;
+    float warmth=span-.17*(sampleColor.r-.41);
     float weight=smoothstep(-.02,.231,warmth)*smoothstep(-.032,.106,rg)
-                *smoothstep(-.176,.151,gb)*smoothstep(.0,.055,c.r-c.b)
+                *smoothstep(-.176,.151,gb)*smoothstep(.0,.055,span)
                 *(1.-smoothstep(.35,.57,rg))*(1.-smoothstep(.20,.44,gb));
     if(weight<=0.)return vec3(0.);
     float field=smoothstep(0.,1.,texture(uWarm,uv).r);
     weight*=mix(.18,1.,field);
     // Protect narrow dark lines (frames of glasses, lashes) without
     // masking out broad areas of darker skin.
-    float y=luma(c);
     if(y<.42){
-        vec2 d=1.5*uOutTexel;
-        vec3 ring=texture(uSrc,uv+d).rgb+texture(uSrc,uv-d).rgb
-                 +texture(uSrc,uv+vec2(d.x,-d.y)).rgb+texture(uSrc,uv+vec2(-d.x,d.y)).rgb;
-        weight*=1.-smoothstep(.045,.205,luma(.25*ring)-y)*(1.-smoothstep(.32,.42,y));
+        weight*=1.-smoothstep(.045,.205,luma(ring)-y)*(1.-smoothstep(.32,.42,y));
     }
     if(uWhitenTone!=3){
         // Broaden the response on well-lit skin, while rejecting low-red
         // yellow backgrounds and preserving the soft low-frequency support.
-        float hue=rg/max(.045,c.r-c.b);
+        float hue=rg/max(.045,span);
         float open=smoothstep(.53,.76,y);
-        float skin=smoothstep(.025,.20,c.r-c.b)*smoothstep(.015,.12,rg)
+        float skin=smoothstep(.025,.20,span)*smoothstep(.015,.12,rg)
                   *smoothstep(-.084,.040,gb)*(1.-smoothstep(.34,.54,rg))
                   *(1.-smoothstep(.18,.41,gb));
         weight=mix(weight,skin*mix(.33,1.,field),open);
@@ -697,10 +710,13 @@ void main(){
     o=vec4(src,1.);
     vec2 lo=(uv-uContent.xy)*uSrcSize;
     vec2 hi=(uContent.zw-uv)*uSrcSize;
-    if(uFaceCount==0 || min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
+    if(min(min(lo.x,lo.y),min(hi.x,hi.y))<0.)return;
+    // A verified image patch authorizes colour only. It never supplies
+    // coordinates for shape, makeup, occlusion or skin texture.
+    if(uFaceCount==0 && !uVerifiedPatch)return;
 
     vec3 result=src;
-    if(!uWhiteningOnly)result=localBeauty(lo,hi,uv,src);
+    if(!uWhiteningOnly && !uVerifiedPatch)result=localBeauty(lo,hi,uv,src);
     if(uWhiten>0.)result+=whitening(src,uv)*otherFaceGuard(uv);
     o=vec4(clamp(result,0.,1.),1.);
 }

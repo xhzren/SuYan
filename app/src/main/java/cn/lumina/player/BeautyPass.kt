@@ -67,10 +67,14 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
         }
         uploadedExtra=extra
     }
-    fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,extra:SkinMatte?,time:Long,diagnostics:Boolean=false){
+    fun paint(o:Frame,c:Controls,valid:Boolean,raw:Frame,skin:SkinMatte?,extra:SkinMatte?,time:Long,
+              diagnostics:Boolean=false,white:WhiteFrame?=null){
         val w=raw.w;val h=raw.h
         val p=c.effective
-        if(!valid || !c.on || c.amount==0){
+        // An independently verified patch permits only colour on this frame.
+        // Never draw a stale mesh or reuse a previous output texture.
+        val colourOnly=!valid && (white?.gain?:0f)>0f && p.light>0f
+        if((!valid && !colourOnly) || !c.on || c.amount==0){
             if(valid && diagnostics){
                 mask.begin(matte);quad.mask(face)
                 glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,roleTexture)
@@ -92,6 +96,31 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
             whitenField.begin(warm);whitenField.sampler("uSrc",0,tmp.tex)
             whitenField.v("uStep",1f/(3*warm.w),1f/(3*warm.h));quad.draw()
             blur(warm,warmX,1f/warm.w,0f);blur(warmX,warm,0f,1f/warm.h)
+        }
+        fun beginColour()=with(beauty){
+            begin(o)
+            sampler("uSrc",0,raw.tex)
+            sampler("uWarm",8,warm.tex)
+            sampler("uWhitenLut",9,whitenLut.tex)
+            val tone=Whitening.from(face.enhancements)
+            i("uWhitenTone",tone.code)
+            f("uChromaMix",if(tone==Whitening.LEGACY)0f else .78f)
+            val primary=white?.first?:skin.whiteHint(time)
+            val secondary=white?.second?:extra.whiteHint(time)
+            glUniform4f(get("uComplexion"),primary.hue,primary.confidence,
+                secondary.hue,secondary.confidence)
+            glUniform4fv(get("uContent"),1,face.content,0)
+            v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
+            f("uWhiten",p.light*(white?.gain?:1f))
+            i("uFaceCount",face.nf)
+            i("uVerifiedPatch",if(colourOnly)1 else 0)
+            i("uWhiteningOnly",if(p.whiteningOnly || colourOnly)1 else 0)
+        }
+        if(colourOnly){
+            beginColour()
+            beauty.f("uOtherWeight",0f)
+            quad.draw()
+            return
         }
         blur(tmp,aux,step*dx,0f);blur(aux,mean,0f,step*dy)
         coeff.begin(tmp);coeff.sampler("uMean",0,mean.tex);coeff.f("uEps",.0014f+.0050f*p.smooth*p.smooth);quad.draw()
@@ -117,17 +146,10 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
         val radius=(face.faceHeight*.015f).coerceIn(2.8f,22f)
         pores.v("uRadius",radius/w,radius/h);quad.draw()
         with(beauty){
-            begin(o)
-            sampler("uSrc",0,raw.tex);sampler("uMean",1,mean.tex)
+            beginColour()
+            sampler("uMean",1,mean.tex)
             sampler("uAB",2,ab.tex);sampler("uMask",3,matte.tex);sampler("uFine",4,tmp.tex)
             sampler("uSupport",7,coverage.tex)
-            sampler("uWarm",8,warm.tex)
-            sampler("uWhitenLut",9,whitenLut.tex)
-            i("uWhitenTone",Whitening.from(face.enhancements).code)
-            val primary=skin?.complexion?:Complexion.NONE
-            val secondary=extra?.complexion?:Complexion.NONE
-            glUniform4f(get("uComplexion"),primary.hue,primary.confidence*(skin?.weightAt(time)?:0f),
-                secondary.hue,secondary.confidence*(extra?.weightAt(time)?:0f))
             sampler("uRoleSkin",5,roleTexture)
             v("uRole",face.roleScale,skin?.weightAt(time)?:0f)
             glUniform4fv(get("uOtherFace"),1,face.otherFace,0)
@@ -140,22 +162,18 @@ internal class BeautyPass(assets:AssetManager,private val quad:Quad,private val 
                 occlusion[j]=source?.occlusion(j%4,time)?:0f
             }
             glUniform4fv(get("uOcclusion[0]"),face.nf,occlusion,0)
-            glUniform4fv(get("uContent"),1,face.content,0)
-            v("uSrcSize",w.toFloat(),h.toFloat());v("uOutTexel",1f/w,1f/h)
-            f("uSmooth",p.smooth);f("uWhiten",p.light);f("uRuddy",p.blush);f("uLip",p.lips)
+            f("uSmooth",p.smooth);f("uRuddy",p.blush);f("uLip",p.lips)
             f("uSharpen",p.detail)
             i("uEyeStyle",p.eye.code)
             i("uLipStyle",p.makeup.lip.code)
             i("uBlushStyle",p.makeup.blush.code)
             i("uContourStyle",p.makeup.contour.code)
-            i("uWhiteningOnly",if(p.whiteningOnly)1 else 0)
             i("uExtended",if(p.extended)1 else 0)
             i("uEnhance",face.enhancements)
             glUniform4fv(get("uAdaptive[0]"),face.nf*2,face.adaptive,0)
             glUniform4fv(get("uLowerFace[0]"),face.nf,face.lowerFace,0)
             glUniform4fv(get("uAdjust[0]"),6,p.uniforms,0)
             glUniform4fv(get("uFeatures[0]"),face.nf*2,face.features,0)
-            i("uFaceCount",face.nf)
             glUniform4fv(get("uEyes[0]"),face.nf*2,face.eyes,0)
             if(p.eye.followsLids)glUniform4fv(get("uLids[0]"),face.nf*2,face.lids,0)
             glUniform4fv(get("uPose[0]"),face.nf*4,face.pose,0)

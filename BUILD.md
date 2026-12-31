@@ -1,8 +1,8 @@
-# 构建和安装映柔 0.31.0
+# 构建和安装映柔 0.31.1
 
 [项目首页](README.md) · [开发指南](DEVELOPMENT.md)
 
-仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.31.0`，版本号为 `59`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
+仓库名称为 SuYan，Android Studio 工程名为 Lumina，手机桌面名称为映柔。唯一的应用模块为 `:app`，包名为 `cn.lumina.player`，版本名为 `0.31.1`，版本号为 `60`。[最新正式安装包](https://github.com/xhzren/SuYan/releases/latest)可覆盖同签名旧版。仓库维护者按第 4 节完成构建和发布。
 
 ## 1. 准备环境
 
@@ -80,14 +80,14 @@ python3 tools/release.py --publish --notes "$HOME/release-notes.md"
 - 若 Release 已创建但附件未齐，可在 [Actions](https://github.com/xhzren/SuYan/actions/workflows/attach-apk.yml) 手动运行并填写已有标签，或执行下列命令。已有同名附件需要摘要一致才会保留，内容冲突会停止。不要删除标签或覆盖已经发布的安装包。
 
 ```sh
-gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.31.0'
+gh api --method POST repos/xhzren/SuYan/dispatches -f event_type=attach-suyan-apk -f 'client_payload[tag]=v0.31.1'
 ```
 
 ### 4.1 发布配置
 
-要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.31.0 使用 59，后续发布请使用大于 59 的版本号。
+要让已安装的映柔继续接收覆盖更新，保留包名 `cn.lumina.player`，使用原签名密钥，并在 [app/build.gradle](app/build.gradle) 中递增 `versionCode`。0.31.1 使用 60，后续发布请使用大于 60 的版本号。
 
-| 配置项 | 0.4.0 至 0.31.0 的发布配置 |
+| 配置项 | 0.4.0 至 0.31.1 的发布配置 |
 | --- | --- |
 | 密钥库文件 | `personal.p12`，类型为 `PKCS12` |
 | 密钥别名（Key alias） | `lumina` |
@@ -187,6 +187,51 @@ export LUMINA_PASS_FILE="$HOME/.lumina-signing/key.pass"
 如果使用交互方式，`keytool` 和 `apksigner` 会分别提示输入口令。看到校验通过的提示后，可用 `adb install -r app/build/outputs/apk/release/app-release.apk` 覆盖安装。若签名不匹配，先检查原密钥库和旧 APK 的证书指纹。
 
 分发前请阅读[权重许可](app/src/main/assets/licenses/Framegen-weights.txt)，即使关闭补帧功能，APK 仍包含受限权重。
+
+## 0.31.1 构建核对
+
+版本号 60。沿用原有模型、权限和构建依赖。运行以下命令检查单元测试、正式包、着色器和美白颜色响应。后两项需要 [Linux 桌面回放环境](README.md#桌面回放测试)。
+
+```sh
+sha256sum -c SHA256SUMS
+./gradlew testDebugUnitTest :plugins:test :plugin-host:test assembleRelease
+python3 -m unittest tools.test_release
+python3 tools/verify_shaders.py
+python3 tools/check_whitening.py
+```
+
+**逐帧对照**　先设置 `VIDEO` 为本地 SDR 视频路径，按桌面回放说明安装 FFmpeg、设置 `LUMINA_ORT_JAR`。只开自然美白 100，启用同帧 AI 肤色采样。使用同一构建的 Kotlin 类与回放脚本。输出目录不能已存在。
+
+```sh
+./gradlew :app:compileDebugKotlin
+work=$(mktemp -d)
+python3 tools/replay.py "$VIDEO" "$work/local" --whiten-only 100 --source-pts --sample-ms 60 --skin --whiten-report
+python3 tools/replay.py "$VIDEO" "$work/live" --whiten-only 100 --source-pts --sample-ms 60 --skin --whiten-report \
+    --capture-filter --check-layer --delay-one-frame --miss-cycle 24 4
+```
+
+第二条模拟悬浮分析采样、晚一帧拿到检测结果，并在每 24 帧的最后 4 帧注入漏检。去掉 `--miss-cycle 24 4` 可单测延迟。22 组主测试使用第一条加 `--capture-filter`。可加 `--whiten-tone cool`、`pink` 或 `legacy` 分别复核其他色调。指定角色用 `--role-frames` 传入该片中清晰单人参考帧的序号。
+
+`--whiten-report` 输出 `tracking.csv` 和 `whitening.csv`，跳过 PNG。后者依次记录毫秒、切镜、网格或侧脸区域是否有效、美白有效强度系数、新旧两次渲染的平均提亮量与跳变面积百分比（各组均旧值在前）。详见[测试定义和限制](DEVELOPMENT.md#0311-美白时序稳定性)。保留同帧多档截图测试时单独运行 `--whiten-steps`，两者不能同时使用。
+
+以下命令按报告复核每段视频的跳变面积，首帧和切镜不计入相邻帧比较。
+
+```sh
+python3 - "$work/local/whitening.csv" "$work/live/whitening.csv" <<'PY'
+import csv, statistics, sys
+for name in sys.argv[1:]:
+    with open(name) as report:
+        rows = list(csv.DictReader(report))
+    pairs = [r for r in rows[1:] if r['cut'] == '0']
+    print(name, len(rows), '帧', len(pairs), '对')
+    if not pairs:
+        continue
+    for tag in ('old', 'new'):
+        area = [float(r[tag + '_area_pct']) for r in pairs]
+        print(tag, '平均 %.4f%%' % statistics.mean(area), '峰值 %.4f%%' % max(area),
+              '超过 0.5%% 的有 %d 对' % sum(x > .5 for x in area))
+PY
+```
 
 ## 0.31.0 构建核对
 

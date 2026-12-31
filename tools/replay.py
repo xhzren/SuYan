@@ -208,6 +208,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Warm=warm,
         WhitenLut=whiten_lut,
         WhitenTone=whiten_tone,
+        ChromaMix=0. if whiten_tone == 3 else .78,
         Complexion=tuple(complexion),
         RoleSkin=first if first is not None else matte,
         ExtraSkin=second if second is not None else matte,
@@ -221,6 +222,7 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         OutTexel=(1 / w, 1 / h),
         Smooth=smooth,
         Whiten=light,
+        VerifiedPatch=0,
         WhiteningOnly=int(light > 0 and np.count_nonzero(look[:30]) == 1),
         Ruddy=blush,
         Lip=lip,
@@ -241,6 +243,35 @@ def paint(im, look, height, parts, eyes, pose, bounds, features, lids, eye_style
         Pose=pose,
     )
     return out.read()
+
+
+def white_pass(im, strength, tone, complexion, bounds, other, valid=True, baseline=False):
+    """Only the passes needed by uWhiteningOnly. All samples are from im."""
+    if strength <= 0:
+        return im
+    raw.upload(im)
+    draw(tmp, "DOWN_FRAG", Src=raw, Step=(1/(3*x), 1/(3*y)))
+    draw(warm, "WHITEN_FIELD", Src=tmp, Step=(1/(3*warm.w), 1/(3*warm.h)))
+    draw(warm_x, "BOX_FRAG", Tex=warm, Dir=(1/warm.w, 0))
+    draw(warm, "BOX_FRAG", Tex=warm_x, Dir=(0, 1/warm.h))
+    draw(out, "FINAL_FRAG", Src=raw, Warm=warm, WhitenLut=whiten_lut,
+         WhitenTone=tone, ChromaMix=0. if baseline or tone == 3 else .78,
+         Complexion=tuple(complexion), Content=tuple(bounds),
+         OtherFace=tuple(other[:4]), OtherWeight=float(other[4]),
+         SrcSize=(w, h), OutTexel=(1/w, 1/h), Whiten=float(strength), WhiteningOnly=1,
+         FaceCount=int(valid), VerifiedPatch=int(not valid))
+    return out.read()
+
+
+def white_metrics(im, rendered, prior, stable):
+    # Subtract the source first. Also measure the proportion of the entire
+    # image whose correction jumped >=4 codes on nearly unchanged pixels.
+    lift = cv2.transform(cv2.subtract(rendered, im), np.float32([[.114, .587, .299]]))
+    area = 0.
+    if stable is not None:
+        jump = cv2.compare(cv2.absdiff(lift, prior), 4, cv2.CMP_GE)
+        area = 100*cv2.countNonZero(cv2.bitwise_and(jump, stable))/lift.size
+    return lift, float(lift.mean()), area
 
 
 def analysis_image(im, capture_filter):
@@ -315,7 +346,7 @@ def face_skin(model, sample, pose, features, textures):
 
 def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=None, cosmetics=None,
         check_layer=False, miss_cycle=None, delay_one_frame=False, capture_filter=False, skin=False, role_frames=None,
-        whiten_only=None, source_pts=False, whiten_steps=None, whiten_tone=0, small_face_only=None):
+        whiten_only=None, source_pts=False, whiten_steps=None, whiten_tone=0, small_face_only=None, whiten_report=False):
     steps = {}
     if whiten_steps is not None:
         if whiten_only != 100 or track_only or check_layer:
@@ -352,6 +383,11 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
         preset = f"small-face-only={small_face_only}"
     isolated = whiten_only is not None or small_face_only is not None
     args = ["java", "-cp", cp, str(root / "tools/MeshStream.java"), preset]
+    white_replay = whiten_only is not None and not track_only
+    if whiten_report and (not white_replay or whiten_steps):
+        raise ValueError("Use --whiten-report with --whiten-only and without steps or tracking-only mode")
+    if white_replay:
+        args.insert(1, "-Dlumina.whiteReplay=true")
     if ort:
         args.insert(1, f"-Dlumina.distant={model_path}")
     if role_frames:
@@ -413,6 +449,7 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
     last = -sample_ms
     with (
         segmentation as model,
+        ((dest / "whitening.csv").open("w", newline="") if whiten_report else nullcontext()) as report,
         (dest / "tracking.csv").open("w", encoding="utf-8") as log,
         vision.FaceLandmarker.create_from_options(opts) as detector,
         vision.FaceLandmarker.create_from_options(local_opts) as local,
@@ -431,6 +468,10 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             return np.frombuffer(j.stdout.read(4 * get(">i")), np.float32)
 
         log.write("time_ms,detection_ms,faces,center_x,center_y,width_px,strength,detected,passes,shape,cut,second_x,second_y,skin_only\n")
+        if report:
+            writer = csv.writer(report)
+            writer.writerow(["time_ms", "cut", "valid", "gain", "old_lift", "new_lift", "old_area_pct", "new_area_pct"])
+            last_src = last_old = last_new = None
         styles = [get(">i") for _ in range(4)]  # eye, lip, blush, contour
         look = np.concatenate((arr(),arr()))
         if isolated:
@@ -526,34 +567,52 @@ def run(path, dest, preset, sample_ms=0, track_only=False, eye=None, strength=No
             j.stdin.flush()
             valid = get(">?")
             source_im = im
+            masks = ()
+            other = np.zeros(5, np.float32)
             if valid:
                 height = get(">f")
                 parts = [arr() for _ in range(3)]
                 eyes, pose, bounds, features, lids, adaptive = arr(), arr(), arr(), arr(), arr(), arr()
                 lower_face = arr()
-                other = arr() if role_frames else np.zeros(5, np.float32)
+                if role_frames:
+                    other = arr()
                 skin_only = int(pose[15] < 0)
                 if not track_only:
                     masks = face_skin(model, sample, pose, features, textures) if skin and not skin_only else ()
-                    geometry = (height, parts, eyes, pose, bounds, features, lids, *styles)
-                    params = dict(adaptive=adaptive, skin_masks=masks, other_face=other, whiten_tone=whiten_tone,
-                                  enhance=0 if isolated else 895, lower_face=lower_face,
-                                  role_scale=features[7] if role_frames else 0.,
-                                  role_skin=masks[0] if role_frames and masks else None)
-                    im = paint(im, look, *geometry, **params)
+                    if not white_replay:
+                        im = paint(im, look, height, parts, eyes, pose, bounds, features, lids, *styles,
+                                   adaptive=adaptive, skin_masks=masks, other_face=other, whiten_tone=whiten_tone,
+                                   enhance=0 if isolated else 895, lower_face=lower_face,
+                                   role_scale=features[7] if role_frames else 0.,
+                                   role_skin=masks[0] if role_frames and masks else None)
                 second = f"{pose[16]},{pose[17]}" if len(pose) > 16 else ","
                 log.write(f"{t},{detection_ms},{len(pose)//16-skin_only},{pose[0]},{pose[1]},{pose[4]},{pose[13]},{count_faces},{passes},{pose[6]},{int(cut)},{second},{skin_only}\n")
             else:
                 log.write(f"{t},{detection_ms},0,,,,0,{count_faces},{passes},0,{int(cut)},,,0\n")
-            # More than one recording frame can show the same decoded source
-            # at different strengths. Keep the exact same geometry and masks.
-            for ref_index, level in steps.pop(count, ()):
-                result = im
-                if valid and level != 100:
-                    result = paint(source_im, look*(level/100), *geometry, **params)
-                if not cv2.imwrite(str(dest / "steps" / f"{ref_index:06d}.png"), result):
-                    raise OSError("Cannot write whitening step")
-            if not track_only and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
+            if white_replay:
+                for i in range(2):
+                    hint = getattr(masks[i], "complexion", None) if i < len(masks) else None
+                    j.stdin.write(struct.pack(">ff", *(hint or (0., -1.))))
+                j.stdin.flush()
+                response = arr()
+                if not valid:
+                    bounds = arr()
+                gain = float(response[4])
+                im = white_pass(source_im, look[1]*gain, whiten_tone, response[5:], bounds, other, valid)
+                if report:
+                    before = white_pass(source_im, look[1] if valid else 0., whiten_tone, response[:4], bounds, other, baseline=True)
+                    stable = None if cut or last_src is None else cv2.inRange(
+                        cv2.absdiff(source_im, last_src), (0, 0, 0), (2, 2, 2))
+                    last_old, a, old_area = white_metrics(source_im, before, last_old, stable)
+                    last_new, b, new_area = white_metrics(source_im, im, last_new, stable)
+                    writer.writerow([t, int(cut), int(valid), gain, a, b, old_area, new_area])
+                    last_src = source_im
+                for ref_index, level in steps.pop(count, ()):
+                    result = im if level == 100 else white_pass(
+                        source_im, level/100*gain, whiten_tone, response[5:], bounds, other, valid)
+                    if not cv2.imwrite(str(dest / "steps" / f"{ref_index:06d}.png"), result):
+                        raise OSError("Cannot write whitening step")
+            if not track_only and not report and not cv2.imwrite(str(dest / ("%06d.png" % count)), im):
                 raise OSError("Cannot write frame")
             count += 1
         j.stdin.write(struct.pack(">i", 0))
@@ -579,6 +638,7 @@ if __name__ == "__main__":
     looks.add_argument("--whiten-only", type=int, metavar="0..100", help="neutral palette, all other sliders and enhancements off")
     looks.add_argument("--small-face-only", type=int, metavar="0..100", help="isolate the small-face deformation")
     ap.add_argument("--whiten-tone", choices=WHITEN_TONES, default="natural")
+    ap.add_argument("--whiten-report", action="store_true", help="compare temporal whitening to the old gate, write CSV instead of frames")
     ap.add_argument("--whiten-steps", type=pathlib.Path, help="render the levels in a reviewed whitening_sweep CSV")
     ap.add_argument("--source-pts", action="store_true", help="drive variable-rate replay with ffprobe timestamps")
     ap.add_argument("--sample-ms", type=int, default=0, help="minimum time between accepted results")
@@ -623,6 +683,6 @@ if __name__ == "__main__":
         ap.error("--whiten-only expects 0..100 without makeup")
     if args.small_face_only is not None and (args.eye or cosmetics or not 0 <= args.small_face_only <= 100):
         ap.error("--small-face-only expects 0..100 without makeup")
-    run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or args.check_layer,
+    run(args.video, args.output_dir, args.preset or "高级", args.sample_ms, args.track_only or (args.check_layer and not args.whiten_report),
         args.eye, args.strength, cosmetics, args.check_layer, args.miss_cycle, args.delay_one_frame, args.capture_filter, args.skin, args.role_frames,
-        args.whiten_only, args.source_pts, args.whiten_steps, WHITEN_TONES.index(args.whiten_tone), args.small_face_only)
+        args.whiten_only, args.source_pts, args.whiten_steps, WHITEN_TONES.index(args.whiten_tone), args.small_face_only, args.whiten_report)

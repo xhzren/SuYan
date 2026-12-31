@@ -1,8 +1,10 @@
 # SuYan
 
-**映柔 · Lumina 0.31.0**　Android 视频美颜播放器
+**映柔 · Lumina 0.31.1**　Android 视频美颜播放器
 
 **[下载最新正式版](https://github.com/xhzren/SuYan/releases/latest)**　展开 Assets，下载 `SuYan-版本号.apk`。同签名版本可直接覆盖安装。需要核验文件时可同时下载 `.apk.sha256`，证书指纹见[构建和签名](BUILD.md#41-发布配置)。
+
+**0.31.1 减轻视频美白闪烁。** 转头或用手遮脸后，美白会随着人脸重新确认逐步恢复。多人同框时，调换检测顺序对肤色的影响更小。沿用已有色调和强度，无需增加播放缓冲。人脸离开画面或指定角色未匹配时保留原画。[动态测试与限制](DEVELOPMENT.md#0311-美白时序稳定性)
 
 **0.31.0 新增 [TinyASR 视频和字幕同步预览](#tinyasr-语音转写)。** 选片后可边看边核对，点字幕跳回原句。日语长句按停顿分段，低音量对白增加了音量补偿。[测试结果](DEVELOPMENT.md#0310-日语识别与字幕预览)
 
@@ -418,6 +420,8 @@ python tools/replay.py sample.mp4 misses --preset 冻龄 --check-layer --miss-cy
 python tools/replay.py sample.mp4 delayed --preset 冻龄 --check-layer --delay-one-frame
 python tools/replay.py sample.mp4 mix --preset 童真 --eye ice --strength 73 --lip orange --lip-strength 63 --blush frost --blush-strength 35 --contour glow --contour-strength 40
 ```
+
+单独核对美白时，使用 `--whiten-only 100 --skin --source-pts --whiten-report`。报告会比较同一画面的新旧美白提亮量，记录时间和跳变面积，不保存画面。[回放命令和报告解读](BUILD.md#0311-构建核对)
 
 远景回放建议将 `LUMINA_ORT_JAR` 指向本机的 [ONNX Runtime Java 1.20.0](https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.20.0/onnxruntime-1.20.0.jar)，用与 Android 相同的 Kotlin 代码运行 YuNet。未设置时由 OpenCV FaceDetectorYN 生成候选框，已在 OpenCV 5.1 验证。两种实现的候选框可能有细微差异。[远景与额头回放](DEVELOPMENT.md#0141-全身远景和额头)包含固定样例与核对步骤。
 

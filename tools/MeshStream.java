@@ -13,6 +13,34 @@ public class MeshStream {
   static void write(FloatBuffer buf) throws IOException {
     float[] data=new float[buf.remaining()]; buf.duplicate().get(data);write(data);
   }
+  // Optional second half of a frame transaction. Keep the same per-track
+  // hue filter on both sides of the temporal whitening comparison.
+  static class WhiteReplay {
+    final WhiteningMotion motion=new WhiteningMotion();
+    SkinMatte[] prior=new SkinMatte[2];
+    void process(DataInputStream in,Sample sample,int time,Guide guide,FaceMesh mesh,boolean valid) throws IOException {
+      var next=new SkinMatte[2];
+      var c=new Complexion[2];
+      for(int i=0;i<2;i++){
+        var hint=new Complexion(in.readFloat(),in.readFloat());
+        var track=valid?mesh.getVisibleTracks()[i]:null;
+        c[i]=Complexion.Companion.getNONE();
+        if(track==null || hint.getConfidence()<0)continue;
+        var token=track.getIdentity();
+        SkinMatte last=null;
+        for(var old:prior)if(old!=null && old.getToken()==token)last=old;
+        c[i]=hint.filtered(last,token,time);
+        next[i]=new SkinMatte(token,time,ByteBuffer.allocate(0),null,c[i]);
+      }
+      prior=next;
+      if(sample==null)motion.reset();
+      var f=sample==null?WhiteFrame.Companion.getOFF():motion.frame(sample,time,guide,mesh,valid,c[0],c[1]);
+      write(new float[]{c[0].getHue(),c[0].getConfidence(),c[1].getHue(),c[1].getConfidence(),
+          f.getGain(),f.getFirst().getHue(),f.getFirst().getConfidence(),f.getSecond().getHue(),f.getSecond().getConfidence()});
+      if(!valid)write(mesh.getContent());
+      out.flush();
+    }
+  }
   // Request the exact Kotlin-selected crop from the Python model host.
   static List<float[]> detect(DataInputStream input,Tile tile) {
     try {
@@ -83,6 +111,7 @@ public class MeshStream {
     var gate=new RoleGate();
     var poses=new RolePoseFilter();
     FaceMesh mesh=new FaceMesh(live);
+    var white=Boolean.getBoolean("lumina.whiteReplay")?new WhiteReplay():null;
     int treated=0,original=0;
     FaceSearch search=new FaceSearch();
     String model=System.getProperty("lumina.distant");
@@ -163,6 +192,7 @@ public class MeshStream {
         if(role!=null)write(mesh.getOtherFace());
       }
       out.flush();
+      if(white!=null)white.process(input,available!=null && available.getEpoch()==epoch?available:null,pts,guide,mesh,valid);
     }
     if(identity!=null)identity.close();
     if(detector!=null)detector.close();
