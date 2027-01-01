@@ -52,9 +52,15 @@ internal class Pcm16(private val output: OutputStream) {
             require(lag <= 16000L * 600)
             repeat(lag.toInt()) { emit(0) }
         }
+        // Stereo recordings with inverted polarity can cancel speech completely.
+        // Only fall back to one channel when the entire decoded block nearly nulls.
+        val useLeft = channels == 2 && encoding == 2 && cancelsInMono(pcm)
         while (pcm.hasRemaining()) {
             var mono = 0.0
-            repeat(channels) {
+            if (useLeft) {
+                mono = pcm.short.toDouble() * 2
+                pcm.short
+            } else repeat(channels) {
                 mono += when (encoding) {
                     2 -> pcm.short.toDouble()
                     3 -> ((pcm.get().toInt() and 255) - 128) * 256.0
@@ -78,6 +84,20 @@ internal class Pcm16(private val output: OutputStream) {
             }
         }
     }
+
+    private fun cancelsInMono(data: ByteBuffer): Boolean {
+        if (data.remaining() < 4 * 32) return false
+        var original = 0L
+        var sum = 0L
+        for (i in data.position() until data.limit() step 4) {
+            val left = data.getShort(i).toLong()
+            val right = data.getShort(i + 2).toLong()
+            original += left * left + right * right
+            sum += (left + right) * (left + right)
+        }
+        return sum < original / 100
+    }
+
     fun finish() {
         if (phase > 0) emit((area / phase).roundToInt())
         phase = 0

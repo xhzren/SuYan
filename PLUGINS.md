@@ -48,8 +48,10 @@
 [TinyASR](plugins/tinyasr/src/main/kotlin/cn/lumina/plugins/TinyAsr.kt) 1.1 同时声明 `PLAYER_CAPTIONS` 和 `TRANSCRIBE`。插件版本及权限集参与启用记录的校验，旧版授权不会自动开启新能力。插件传入一项 `Item.PlayerCaptions` 和对应的语言 `Item.Choice`。宿主核对授权、控件归属、语言顺序和 0 或 1 的选项值。该能力不能通过 `Command.Open` 调用。
 
 - [PluginApplication](app/src/main/java/cn/lumina/player/plugins/PluginApplication.kt) 监听主页面的前后台与布局变化。现有主页面没有会话接口，适配层按类型反射只读访问本应用唯一的 ExoPlayer 字段，定位顶栏和底栏。绑定失败会跳过挂载。播放器和美颜模块不导入插件，不进行字节码注入。
-- [CaptionContribution](app/src/main/java/cn/lumina/player/plugins/CaptionContribution.kt) 只添加和移除插件自己的 CC 按钮、字幕层。它读取当前媒体和播放时钟，不控制进度、播放、倍速或音量。控制栏重建后挂回按钮，旧播放器、旧页面、停用和切后台均清理会话。
+- [CaptionContribution](app/src/main/java/cn/lumina/player/plugins/CaptionContribution.kt) 只添加和移除插件自己的 CC 按钮、字幕层。它读取当前媒体、已选音轨在音频组中的序号及播放时钟，不控制进度、播放、倍速或音量。控制栏重建后挂回按钮，旧播放器、旧页面、停用和切后台均清理会话。
 - [PlaybackCaptions](speech/src/main/java/cn/lumina/speech/PlaybackCaptions.kt) 管理单个片源的音轨窗口、识别任务和字幕缓存。插件实现拿不到播放器对象、片源地址、音轨或已识别文字。语言、开关通过插件运行时保存，网络授权只对当前会话有效。
+
+音频组数量与系统解码器枚举的音轨数相同时，播放器字幕按音频序号选择音轨。尚未选定或数量不一致时，先尝试容器默认音轨，再回退到第一条。播放中选轨更新时丢弃原轨缓存和迟到的回调。独立转写页仍读取第一条音轨。识别提示仅在界面显示，不传给翻译插件。
 
 ## 字幕翻译扩展
 

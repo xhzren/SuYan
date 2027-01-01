@@ -4,12 +4,14 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import cn.lumina.host.Entry
 import cn.lumina.host.PluginRuntime
@@ -29,6 +31,9 @@ internal class CaptionContribution(
     private var track: PlaybackCaptions? = null
     private var dialog: AlertDialog? = null
     private var pending = false
+    private var firstResult = true
+    private var hintUntil = 0L
+    private var waitingSince = 0L
     private val translation = CaptionTranslation(activity)
     private val button = activity.label("CC", 14, paper, true).apply {
         isFocusable = true
@@ -118,7 +123,15 @@ internal class CaptionContribution(
     private fun languageMenu() {
         val choices = Command.Language.entries
         val selection = page.filterIsInstance<Item.Choice>().single { it.key == item.languageKey }
-        dialog = AlertDialog.Builder(activity).setTitle("字幕语言")
+        val status = track?.let { captions ->
+            val info = captions.info()
+            when {
+                info != null -> "音轨 ${info.audioTrack} · 本段 ${info.lines} 条字幕"
+                pending -> "正在识别${item.language.title}"
+                else -> "正在识别后续对白"
+            }
+        }
+        dialog = AlertDialog.Builder(activity).setTitle(status?.let { "音轨语言\n$it" } ?: "音轨语言")
             .setSingleChoiceItems(choices.map { it.title }.toTypedArray(), selection.selected) { d, i ->
                 d.dismiss()
                 guarded {
@@ -154,6 +167,9 @@ internal class CaptionContribution(
         }
         translation.start(language)
         pending = true
+        firstResult = true
+        waitingSince = SystemClock.uptimeMillis()
+        hintUntil = 0L
         paintButton()
         button.requestLayout()
         main.post(tick)
@@ -163,13 +179,42 @@ internal class CaptionContribution(
         override fun run() = guarded {
             val ex = player ?: return@guarded
             val captions = track ?: return@guarded
-            val text = captions.at(ex.currentPosition, ex.duration)
+            val audio = ex.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            val position = ex.currentPosition
+            val text = captions.at(position, ex.duration, audio.indexOfFirst { it.isSelected }, audio.size)
+            val now = SystemClock.uptimeMillis()
             if (pending != (text == null)) {
                 pending = text == null
+                waitingSince = now
+                hintUntil = 0L
                 paintButton()
             }
-            val visible = !text.isNullOrBlank()
-            val rendered = translation.display(text.orEmpty(), captions)
+            val subtitle = translation.display(text.orEmpty(), captions)
+            // Status belongs only to the overlay, never the translator or the cue cache.
+            val rendered = when {
+                subtitle.isNotBlank() -> {
+                    firstResult = false
+                    hintUntil = 0L
+                    subtitle
+                }
+                pending -> if (firstResult || now - waitingSince > 1500)
+                    "正在识别${item.language.title}对白…" else ""
+                firstResult || now < hintUntil -> {
+                    val info = captions.info()
+                    if (firstResult) {
+                        firstResult = false
+                        hintUntil = now + 3500
+                    }
+                    when {
+                        info == null -> ""
+                        info.lines == 0 -> "本段未识别到${item.language.title}对白 · 长按 CC 核对语言"
+                        info.nextMs != null -> "已识别 ${info.lines} 条字幕 · 等待下一句"
+                        else -> "本段对白已结束 · 可回看字幕"
+                    }
+                }
+                else -> ""
+            }
+            val visible = rendered.isNotBlank()
             if (visible && line.text != rendered) {
                 line.maxLines = if ('\n' in rendered) 5 else 3
                 line.text = rendered

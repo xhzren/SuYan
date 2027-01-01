@@ -17,7 +17,8 @@ class PlaybackCaptions(
     private val app = context.applicationContext
     private val model = languages.single { it.code == language }
     private val main = Handler(Looper.getMainLooper())
-    private val timeline = CaptionTimeline()
+    private var timeline = CaptionTimeline()
+    private var audio = CaptionAudio(-1, 0)
     private var task: SpeechJob? = null
     private var active: CaptionWindow? = null
     private var closed = false
@@ -33,8 +34,15 @@ class PlaybackCaptions(
     }
 
     /** Main thread. Null means pending. An empty string is an actual silence interval. */
-    fun at(positionMs: Long, durationMs: Long): String? {
+    fun at(positionMs: Long, durationMs: Long, selected: Int = -1, count: Int = 0): String? {
         if (closed) return ""
+        // Media3 may publish its selection after the first layout. Ignore transient
+        // empty track lists during buffering but never reuse a different track's silence.
+        if (selected in 0 until count && (audio.selected != selected || audio.count != count)) {
+            audio = CaptionAudio(selected, count)
+            timeline = CaptionTimeline()
+            failedPrefetch = null
+        }
         position = positionMs.coerceAtLeast(0)
         val wanted = timeline.update(position, durationMs)
         if (wanted !== active) {
@@ -49,18 +57,25 @@ class PlaybackCaptions(
         return timeline.text(position)
     }
 
+    fun info(): CaptionInfo? = timeline.info(position)
+
     fun upcoming(): List<String> = if (closed) emptyList() else timeline.upcoming(position, joinJapanese = model.code == "ja")
 
     private fun start(window: CaptionWindow) {
         val job = SpeechJob()
         task = job
+        val selection = audio
         queue.execute {
             if (job.cancelled) return@execute
             val cues = ArrayList<Cue>()
+            var ordinal = 0
             val error = try {
-                transcribe(app, model, source, job, { _, _ -> }, {}, window) { cue ->
+                ordinal = transcribe(app, model, source, job, { _, _ -> }, {}, window, selection) { cue ->
                     if (model.code == "ja") cues.holdShortCueUntil(cue.startMs)
                     cues.add(cue)
+                    main.post {
+                        if (!closed && task === job && !job.cancelled) timeline.preview(window, cue)
+                    }
                 }
                 if (model.code == "ja") cues.holdShortCueUntil(window.endMs - window.startMs)
                 null
@@ -74,7 +89,7 @@ class PlaybackCaptions(
                 task = null
                 when {
                     error == null -> {
-                        timeline.complete(window, cues)
+                        timeline.complete(window, cues, ordinal)
                         active = null
                     }
                     position / PART_MS != window.part -> failedPrefetch = window.part

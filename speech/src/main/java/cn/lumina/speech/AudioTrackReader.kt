@@ -11,13 +11,20 @@ import java.io.OutputStream
 
 /** Decode one audio track only. No dependency on the app's player or its video pipeline. */
 internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
-                         job: SpeechJob, progress: (Long, Long) -> Unit, window: CaptionWindow? = null) {
+                         job: SpeechJob, progress: (Long, Long) -> Unit, window: CaptionWindow? = null,
+                         audio: CaptionAudio? = null): Int {
     val extractor = MediaExtractor()
     try {
         extractor.setDataSource(context, source, null)
-        val track = (0 until extractor.trackCount).firstOrNull {
+        val tracks = (0 until extractor.trackCount).filter {
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-        } ?: throw SpeechFailure("没有找到可读取的音轨")
+        }
+        if (tracks.isEmpty()) throw SpeechFailure("没有找到可读取的音轨")
+        val ordinal = audio?.resolve(tracks.map {
+            val format = extractor.getTrackFormat(it)
+            format.containsKey(MediaFormat.KEY_IS_DEFAULT) && format.getInteger(MediaFormat.KEY_IS_DEFAULT) == 1
+        }) ?: 0
+        val track = tracks[ordinal]
         val input = extractor.getTrackFormat(track)
         extractor.selectTrack(track)
         val duration = if (input.containsKey(MediaFormat.KEY_DURATION)) input.getLong(MediaFormat.KEY_DURATION) else 0L
@@ -91,6 +98,7 @@ internal fun decodeAudio(context: Context, source: Uri, output: OutputStream,
             }
             pcm.finish()
             if (pcm.samples == 0L && window == null) throw SpeechFailure("音轨中没有可解码的数据")
+            return ordinal
         } finally {
             codec.release()
         }

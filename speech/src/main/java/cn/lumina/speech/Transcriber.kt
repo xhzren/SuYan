@@ -9,7 +9,8 @@ internal class SpeechFailure(message: String) : Exception(message)
 
 internal fun transcribe(context: Context, model: Model, file: Uri, job: SpeechJob,
                         progress: (Long, Long) -> Unit, onDecoded: () -> Unit,
-                        window: CaptionWindow? = null, emit: (Cue) -> Unit) {
+                        window: CaptionWindow? = null, audio: CaptionAudio? = null,
+                        emit: (Cue) -> Unit): Int {
     val dir = File(context.noBackupFilesDir, "tinyasr")
     if (!model.ready(dir)) throw SpeechFailure("请先下载或导入对应的语言模型")
     if (!vad.ready(dir)) {
@@ -34,7 +35,9 @@ internal fun transcribe(context: Context, model: Model, file: Uri, job: SpeechJo
     try {
         Thread(reader, "SubRip reader").start()
         job.check()
-        process.outputStream.buffered(32000).use { decodeAudio(context, file, it, job, progress, window) }
+        val ordinal = process.outputStream.buffered(32000).use {
+            decodeAudio(context, file, it, job, progress, window, audio)
+        }
         // The decoder may finish well before the recognizer flushes its final segment.
         job.check()
         onDecoded()
@@ -42,6 +45,7 @@ internal fun transcribe(context: Context, model: Model, file: Uri, job: SpeechJo
         job.check()
         if (exit != 0) throw SpeechFailure("识别引擎已停止，请检查可用内存或重新导入模型")
         reader.get()
+        return ordinal
     } finally {
         if (process.isAlive) process.destroyForcibly()
         job.process = null
